@@ -440,6 +440,17 @@ class View : public std::enable_shared_from_this<View> {
   // 悬停 / 按下（事件分发维护；控件绘制时读）
   bool hovered = false;
   bool pressed = false;
+  // 悬停时换成这个前景色（0 = 不换，用 foreground）。
+  //
+  // 为什么需要它：底色一变，前景色可能就看不清了。最典型的是关闭按钮——
+  // 平时透明底 + 深色图标，悬停时红底，而深色图标压在红底上几乎看不见
+  // （对比度不足）。这种「底色换了、前景也得跟着换」的搭配只能显式声明，
+  // 算不出来：从 `#C42B1C` 反推「配白字」需要一组视觉规则，而那不该藏在
+  // 绘制代码里。
+  //
+  // 与 `background` 的悬停色都走「用户没设过才补」这条规矩，所以
+  // `<Button role="close" hover_foreground="#000000"/>` 仍然说了算。
+  Color hoverForeground = kNoColor;
   // 键盘焦点（只有 takesFocus() 为真的视图会拿到）
   bool focused = false;
 
@@ -498,6 +509,13 @@ class View : public std::enable_shared_from_this<View> {
   // 之间切。放成一个勾子而不是写在 `Button::drawSelf` 里，是因为它是
   // 「状态 → 外观」这一类的通例（将来还有「窗口失活时标题变灰」之类）。
   virtual void syncWindowState();
+  // 这一帧真正会用来画文字与图标的颜色。
+  //
+  // 抽出来不只是为了复用：它同时是**可断言的形式**。悬停变色这种事，
+  // 脚本层拿不到屏幕像素（没有截图能力），能手断言的只有「状态位对不对」
+  // 与「算出来的颜色对不对」。这里暴露后者——`drawSelf` 画的就是它，
+  // 不是另算一遍。
+  virtual Color effectiveForeground() const;
 
   Rect contentRect() const;
   // 扣掉 padding 后的可用空间
@@ -665,6 +683,7 @@ class Button : public View {
   bool setProperty(const std::string& name, const Value& value) override;
   void applyRoleDefaults() override;
   void syncWindowState() override;
+  Color effectiveForeground() const override;
 
  private:
   // 用户是否**显式**设过这两项。`role` 的默认外观只补没设过的，
@@ -681,6 +700,9 @@ class Button : public View {
   // 两者在绘制上必须分开——前者悬停时该浮出一层覆盖（那是系统按钮的行为），
   // 后者连悬停都不该画。
   bool explicitTransparent_ = false;
+  // 用户是否显式设过 `hover_foreground`。`role="close"` 会补白色前景，
+  // 但用户自己指定的颜色必须赢。
+  bool hoverForegroundSet_ = false;
   // 悬停底色是否由系统按钮的规矩给（close 红、其余灰），而不是从当前
   // background 的明暗推。`role` 补出透明底时它才为真——用户自己设了
   // 底色的按钮，悬停仍按那个底色的明暗走。

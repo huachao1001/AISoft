@@ -297,6 +297,37 @@ win.edgeless = True        # 真无边框：WS_POPUP，边框样式位全删
 系统画一个丑的按下态、而且不会真的最大化。所以 `WM_NCLBUTTONDOWN/UP` 消费
 `HTMAXBUTTON` 并调 `toggleMaximize()`——悬停的贴靠浮层要的只是那个命中码。
 
+**贴靠浮层要求客户区顶部就是窗口顶部**，也就是必须 `system_frame = False`。
+这条是实测出来的 Ground Truth，不是文档结论：用 ctypes 直接建两个窗口、
+窗口过程逐字相同（客户区一块矩形返回 `HTMAXBUTTON`），只改 caption 带的有无——
+
+| 窗口 | 客户区顶部 | 悬停结果 |
+|---|---|---|
+| `WS_OVERLAPPEDWINDOW`（caption 带 31px） | 在 caption 下面 | **无浮层**（像素差 0） |
+| 同上去掉 caption 带（`WM_NCCALCSIZE` 把 top 抬到窗口顶） | 与窗口顶齐平 | **有浮层**（像素差约 90000） |
+
+两者的 `WM_NCHITTEST` 都返回 9。所以「返回了 `HTMAXBUTTON` 却不弹浮层」不是
+命中测试写错了——Windows 只在客户区顶边与窗口顶边重合时才为它开浮层，而
+`system_frame = False` 做的恰好就是这件事（`WM_NCCALCSIZE` 里只抬 top）。
+
+因此**拼标题栏的示例必须同时写 `win.system_frame = False`**。不写时窗口顶部
+并排出现两条标题栏、两个最大化按钮，其中自绘的那个永远不弹浮层——用户看到
+的就是「dashboard 没有贴靠浮层、titlebar 有」。那不是缺陷，是那一份示例忘了
+关系统栏。
+
+**两条标题栏并排、两者都弹浮层，在 Windows 上做不到。** 用户明确要求过这个
+形态，四条路都试过、都失败：`DwmExtendFrameIntoClientArea(-1,-1,-1,-1)`（Chrome
+/Electron 那条）、伪造 `WM_GETTITLEBARINFOEX` 里的最大化按钮矩形、把自绘按钮
+挪到客户区任何高度、只把 caption 带抬一半。只要 caption 带真的存在，客户区里
+的 `HTMAXBUTTON` 就不开浮层。
+
+所以两份示例现在分工明确，不再重叠：
+
+| 示例 | 标题栏 | 演示什么 |
+|---|---|---|
+| `dashboard` | 系统的（`system_frame` 默认 True） | 布局来自 XML、`weight`、输入框、`on_paint` |
+| `titlebar` | 自己拼的（`system_frame = False`） | 三种图标来源、`role` 自带外观、悬停红底白叉、贴靠浮层 |
+
 **不做脏区优化**，整窗重画。900x620 在 GDI+ 上是零点几毫秒，而脏区写错的
 症状是「某个角落停在旧画面上」——只在特定悬停路径出现，极难复现。先要
 正确，再谈优化。
@@ -374,7 +405,7 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 
 | 情况 | 悬停时 |
 |---|---|
-| `role` 补出来的透明 | 按 role 选色：`close` 红 `#C42B1C`，其余灰 `#E5E5E5` |
+| `role` 补出来的透明 | 按 role 选色：`close` 红 `#C42B1C` + 白图标，其余灰 `#E5E5E5` |
 | 用户显式 `background = "transparent"` | 什么都不画（脚本说了算） |
 
 **这个颜色不能「按明暗算」。** 中间试过统一叠一层半透明黑，结果是「关闭
@@ -385,6 +416,26 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 
 **红色只在该出现的时候出现。** 不悬停时底色仍是 `kNoColor`（整块透明），
 所以「鼠标不进去不会变红」是构造上成立的，不是靠一个额外条件。
+
+**底色换了，前景也得跟着换。** 红底上必须有白叉：`foreground` 默认
+`#202020`，压在 `#C42B1C` 上对比度只有 2.4:1，几乎看不见。这一条同样不能
+「按底色算」——从红底反推「配白字」需要一组视觉规则，那不该藏在绘制代码
+里。所以它是一个普通属性：
+
+```xml
+<Button role="close"/>                             <!-- role 补白叉 -->
+<Button role="close" hoverForeground="#000000"/>   <!-- 用户说了算 -->
+```
+
+`role="close"` 补出红底时顺带补 `hoverForeground = #FFFFFF`；min/max 不补，
+因为它们悬停是浅灰底，深色图标本来就够。用户显式设过的不会被盖回去
+（`hoverForegroundSet_`）。
+
+**`ink` 是只读属性，专门为了可断言。** 它是「这一帧真正会画出来的颜色」，
+由 `effectiveForeground()` 算、`drawSelf` 直接采用（不是另算一遍）。为什么
+需要它：悬停变色这件事脚本层验不了像素（没有截图能力），能断言的只有状态
+位与算出来的颜色。`check_ui.py` 因此能钉住四条——close 悬停变白、移开恢复
+深色、max 不变白（只验中间一条的话，一个「永远白」的实现也能通过）。
 
 **最大化按钮的图标要跟着窗口状态变。** 点了最大化之后那个方框要变成
 「叠层方框」（restore），否则图标与窗口真实状态矛盾。做法不是「点击时切
@@ -463,7 +514,7 @@ GDI+ 的全局状态只有几十 KB，进程退出由系统回收。少一个收
 ### XML 布局：编成资源，运行时解析
 
 ```python
-root = ui.load("main")     # assets/main.xml 在打包时进了 exe
+root = ui.load("dashboard")   # assets/dashboard.xml 在打包时进了 exe
 win.set_content(root)
 ```
 
@@ -474,8 +525,8 @@ win.set_content(root)
 解析。付微秒级开销，换「改布局不碰 C++」。
 
 **资源跟着脚本走，位置就是身份。** `pcc --exe app.py` 会去 `app.py` 旁边的
-`assets/` 递归收集，资源名 = 相对路径去掉扩展名（`assets/pages/main.xml` →
-`pages/main`）。所以没有 `--resource` 选项：多一个就等于允许「脚本在这、
+`assets/` 递归收集，资源名 = 相对路径去掉扩展名（`assets/pages/home.xml` →
+`pages/home`）。所以没有 `--resource` 选项：多一个就等于允许「脚本在这、
 资源在那」，而那种分裂只会多一份要维护的清单。
 
 **格式：资源区插在字节码前面**（`[launcher][资源区][资源头 12B][字节码][尾部 16B]`）。

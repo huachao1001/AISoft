@@ -180,6 +180,13 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("align"),
     AIPY_UI_PROP("background"),
     AIPY_UI_PROP("foreground"),
+    // 悬停时换的前景色。底色一变前景就可能看不清（红底 + 深色叉），
+    // 而这种搭配算不出来，只能显式声明。
+    AIPY_UI_PROP("hover_foreground"),
+    // 这一帧真正用来画文字/图标的颜色（悬停时会换）。只读：它是算出来的
+    // 结果。为什么暴露它——悬停变色这种事脚本层没法验像素（没有截图能力），
+    // 能断言的只有「算出来的颜色对不对」，而 drawSelf 画的就是这一个值。
+    {"ink", [](const Value& self) { return readViewProp(self, "ink"); }, nullptr},
     AIPY_UI_PROP("border_color"),
     AIPY_UI_PROP("border_width"),
     AIPY_UI_PROP("border_radius"),

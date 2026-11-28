@@ -600,12 +600,102 @@ print("hover_off:" + str(hbtn.hovered))
 # 不是「叠一层半透明黑」：close 的悬停是 Windows 的品牌红 #C42B1C，
 # min/max 是中性灰 #E5E5E5。统一叠黑会得到「关闭按钮悬停变灰」——
 # 那与系统里任何一个窗口都不一样，一眼就能看出错。
-#
-# 这里验的是**状态位**：颜色本身要像素级验证，而脚本层拿不到屏幕。
-# 悬停色由 `Button::drawSelf` 按 role 选，所以「role 还是 close」+
-# 「hovered 能置位」两条一起就覆盖了它。像素判据在宿主侧截图里做。
 print("close_role:" + hbtn.role)
 print("close_bg:" + hbtn.background)
+
+# ── 悬停时前景色也要跟着换 ──
+#
+# 红底上必须有白叉：深色前景（默认 #202020）压在 #C42B1C 上对比度只有
+# 2.4:1，几乎看不见。这条不能「按底色算」——从红底反推「配白字」需要一组
+# 视觉规则，那不该藏在绘制代码里，所以让 `role="close"` 顺带补
+# `hover_foreground`。
+#
+# 判据用 `ink`（这一帧真正会画出来的颜色，由 drawSelf 直接采用），而不是
+# 像素：脚本层没有截图能力，而「算出来的颜色」正是绘制用的那个值。
+ink_win = ui.window("ink")
+ink_win.width = 400
+ink_win.height = 200
+ink_root = ui.group()
+ink_root.orientation = "horizontal"
+ink_close = ui.button()
+ink_close.role = "close"
+ink_close.width = 46
+ink_close.height = 32
+ink_root.add(ink_close)
+ink_max = ui.button()
+ink_max.role = "maximize"
+ink_max.width = 46
+ink_max.height = 32
+ink_root.add(ink_max)
+ink_win.set_content(ink_root)
+ink_win.layout()
+
+ink_win.mouse_move(5000, 5000)
+print("ink_close_base:" + ink_close.ink)
+# close 悬停 → 白叉（红底）
+ink_win.mouse_move(23, 16)
+print("ink_close_hover:" + ink_close.ink)
+# max 悬停 → 仍是深色（浅灰底配深色图标就够，不该跟着变白）
+ink_win.mouse_move(46 + 23, 16)
+print("ink_max_hover:" + ink_max.ink)
+# 移开 → 恢复深色。只验中间一步的话，一个「永远白」的实现也能通过。
+ink_win.mouse_move(5000, 5000)
+print("ink_close_after:" + ink_close.ink)
+
+# 用户显式指定的前景色必须赢，两种赋值顺序都要成立。
+own = ui.button()
+own.role = "close"
+own.hover_foreground = "#00FF00"
+print("own_hover_fg:" + own.hover_foreground)
+own2 = ui.button()
+own2.hover_foreground = "#0000FF"
+own2.role = "close"
+print("own2_hover_fg:" + own2.hover_foreground)
+
+# ── 贴靠浮层的前提：客户区顶部必须是窗口顶部 ──
+#
+# `role="maximize"` 的按钮返回 `HTMAXBUTTON` 只是浮层的必要条件，不是充分
+# 条件：Windows 只在「客户区顶边 == 窗口顶边」时才会为它开浮层。实测（不经过
+# 本库，ctypes 直接建窗口、窗口过程逐字相同）：有 caption 带的那个不弹，去掉
+# caption 带的那个弹；两者 WM_NCHITTEST 都是 9。
+#
+# 脚本层验不了浮层（那是 explorer 的窗口，也没有截图能力），能验的是它的
+# **前置条件**：拼标题栏时必须 `system_frame = False`，于是 `frame_insets()`
+# 的上边为 0（caption 那一条已经让给客户区），而左右下三条仍然 > 0（边框还在）。
+#
+# 这三条一起成立，「客户区顶到窗口顶 + 边框保留」就都钉住了。注意必须在
+# `show()` 的回调里读——窗口没建时 `frame_insets()` 全是 0，那会让判据
+# 假通过成「边框一条都没有」。
+snap_win = ui.window("snap")
+snap_win.width = 400
+snap_win.height = 300
+snap_win.system_frame = False
+snap_bar = ui.group()
+snap_bar.orientation = "horizontal"
+snap_bar.width = "match"
+snap_bar.height = 32
+snap_bar.dragable = True
+snap_max = ui.button()
+snap_max.role = "maximize"
+snap_max.width = 46
+snap_max.height = 32
+snap_bar.add(snap_max)
+snap_win.set_content(snap_bar)
+
+
+def report_snap(_):
+    print("snap_system_frame:" + str(snap_win.system_frame))
+    # 命中码只走视图树，与窗口是否创建无关，先验它。
+    print("snap_hit:" + snap_win.hit_test(23, 16))
+    insets = snap_win.frame_insets()
+    print("snap_inset_top:" + str(insets[1]))
+    print("snap_insets_kept:" +
+          str(insets[0] > 0 and insets[2] > 0 and insets[3] > 0))
+    snap_win.close()
+
+
+snap_win.after(150, report_snap)
+snap_win.show()
 
 # ── 最大化按钮的图标随窗口状态切 ──
 #
@@ -856,6 +946,23 @@ def main(argv):
                 # 这一条同时钉住「底色仍是透明」——变红是悬停时才发生。
                 'close_role:close\n'
                 'close_bg:transparent\n'
+                # 红底白叉：close 悬停时 ink 换成 #FFFFFF，移开恢复深色；
+                # max 的浅灰底不换前景。四条一起钉住「只在需要时换」。
+                'ink_close_base:#202020\n'
+                'ink_close_hover:#FFFFFF\n'
+                'ink_max_hover:#202020\n'
+                'ink_close_after:#202020\n'
+                # 用户显式指定的悬停前景色必须赢，两种赋值顺序都成立。
+                'own_hover_fg:#00FF00\n'
+                'own2_hover_fg:#0000FF\n'
+                # 贴靠浮层的前提：拼标题栏时 system_frame=False，于是
+                # 客户区顶边就是窗口顶边（inset top = 0），而左右下三条边框
+                # 还在（> 0）。取消隐藏时 caption 带会把客户区推下去，浮层
+                # 就不弹——这条钉住「示例别忘写这句」。
+                'snap_system_frame:False\n'
+                'snap_hit:maximize\n'
+                'snap_inset_top:0\n'
+                'snap_insets_kept:True\n'
                 # 最大化按钮的初始图标是 maximize（方框），来源是系统字形。
                 # 点了最大化之后会换成 restore（叠层方框），那条判据要真窗口，
                 # 在宿主侧截图里验。
@@ -995,15 +1102,22 @@ print("ok")
         # bug 而不是通过。曾经为了测试方便给示例加 `win.after(2000, close)`，
         # 结果人手双击看到窗口闪一下就消失——而那正是用户报的现象。
         #
-        # 这两份示例都用 `ui.load()` 读 `assets/` 里的 XML，所以它们同时是
+        # 这份示例用 `ui.load()` 读 `assets/` 里的 XML，所以它同时是
         # 「XML 编成资源、运行时加载」这条链路的端到端验收。
+        #
+        # 早先有两份几乎一样的 XML 示例（`main.xml` / `dashboard.xml`），
+        # 已合成一份——两份同质的示例不会多教一件事，只会让「改哪一个」
+        # 变成一个问题，而重复文件最后总有一份先过期。
+        #
+        # dashboard 用**系统标题栏**（`system_frame:True`）：它演示的是「内容区
+        # 怎么写进 XML」。自绘标题栏在 titlebar 那份（`system_frame:False`），
+        # 两者不能并存——贴靠浮层要求客户区顶边就是窗口顶边，留着系统 caption
+        # 时客户区里的 HTMAXBUTTON 不开浮层（实测，见 AGENTS.md）。
         libtest.check_examples(
             pcc, 'ui', os.path.join(scratch, 'examples'),
             build_dir, lib_dir,
             {'dashboard.py': ['loaded:group', 'field:在这里打字',
-                              'bar_dragable:True'],
-             'xml_layout.py': ['loaded:group', 'field:在这里打字',
-                               'bar_dragable:True'],
+                              'system_frame:True', 'body_kind:group'],
              # 自定义标题栏那个示例同时验四件事：标题栏是 XML 里拼的
              # （`bar_kind:group`——没有专门的标题栏类型）、关闭按钮带
              # role、role 补上了系统图标、SVG 被识别成 vector。

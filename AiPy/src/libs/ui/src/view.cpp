@@ -564,6 +564,9 @@ void View::applyRoleDefaults() {}
 
 void View::syncWindowState() {}
 
+// 默认就是 foreground：只有 Button 会按悬停换成另一色。
+Color View::effectiveForeground() const { return foreground; }
+
 // ── 属性 ──
 //
 // 一层 switch。为什么不查表：字段是直接成员，switch 不会有悬垂指针，而且
@@ -668,6 +671,8 @@ bool View::setProperty(const std::string& name, const Value& value) {
     background = colorFromValue(value);
   } else if (name == "foreground") {
     foreground = colorFromValue(value);
+  } else if (name == "hover_foreground") {
+    hoverForeground = colorFromValue(value);
   } else if (name == "border_color") {
     borderColor = colorFromValue(value);
   } else if (name == "border_width") {
@@ -761,6 +766,10 @@ Value View::getProperty(const std::string& name) const {
   }
   if (name == "background") return Value(formatColor(background));
   if (name == "foreground") return Value(formatColor(foreground));
+  if (name == "hover_foreground") return Value(formatColor(hoverForeground));
+  // 这一帧真正用来画文字/图标的颜色（悬停时会换）。只读——它是算出来的
+  // 结果，不是可设的输入。
+  if (name == "ink") return Value(formatColor(effectiveForeground()));
   if (name == "border_color") return Value(formatColor(borderColor));
   if (name == "border_width") return Value(static_cast<long long>(borderWidth));
   if (name == "border_radius") return Value(static_cast<long long>(borderRadius));
@@ -1033,12 +1042,13 @@ bool Button::setProperty(const std::string& name, const Value& value) {
         (value.type() == Value::Type::kString && value.toString() == "transparent");
   }
   if (name == "icon_placement") placementSet_ = true;
+  if (name == "hover_foreground") hoverForegroundSet_ = true;
   const bool handled = View::setProperty(name, value);
-  // 用户改完这两项之后，role 的默认外观不该再把它盖回去。举例：
+  // 用户改完这几项之后，role 的默认外观不该再把它盖回去。举例：
   // `<Button role="close" background="#E81123"/>`——红色底是刻意的，
   // 不该因为「系统按钮默认透明」而变回透明。
   if (handled && (name == "icon" || name == "background" ||
-                  name == "icon_placement")) {
+                  name == "icon_placement" || name == "hover_foreground")) {
     applyRoleDefaults();
   }
   return handled;
@@ -1079,6 +1089,13 @@ void Button::applyRoleDefaults() {
     // 悬停底色归系统规矩管：close 是红的（#C42B1C），另两个是浅灰。
     // 不从 background 推明暗——那个底是透明的，推不出颜色。
     systemHover_ = true;
+    // 红底上必须配白图标。
+    //
+    // 这一条早先漏了：底色变红但前景仍是深色（`foreground` 默认 #202020），
+    // 于是「悬停时那个叉几乎看不见」——红底黑叉的对比度只有 2.4:1，而系统
+    // 自己的关闭按钮是红底白叉。min/max 的浅灰底配深色图标本来就够，所以
+    // 只有 close 需要它。
+    if (!hoverForegroundSet_ && role == "close") hoverForeground = 0xFFFFFFFF;
   }
   requestLayout();
 }
@@ -1131,6 +1148,21 @@ Size Button::measureSelf(const Size& available) {
     }
   }
   return Size{buttonWidth, buttonHeight};
+}
+
+Color Button::effectiveForeground() const {
+  // 前景色：悬停时可能换成另一色，因为底色变了之后原来的前景可能看不见。
+  //
+  // 判据只有两条：`hover_foreground` 设过、且现在悬停/按下。不做「底色
+  // 真的变了才换」这类推断——这个属性本来就是显式声明「悬停时要这个色」，
+  // 再加一层条件只会让人猜不到它为什么没生效（而「设了没生效」是最难查的
+  // 一类 bug）。
+  //
+  // 系统按钮走同一条路：`role="close"` 补出红底时顺带补白色前景（见
+  // `applyRoleDefaults`），于是「红底黑叉」不会出现。
+  if (!enabled) return 0xFF9A9A9A;
+  if (hoverForeground != kNoColor && (hovered || pressed)) return hoverForeground;
+  return foreground;
 }
 
 void Button::drawSelf(Canvas& canvas) {
@@ -1187,7 +1219,9 @@ void Button::drawSelf(Canvas& canvas) {
     canvas.fillRoundRect(all, scale(borderRadius), overlay);
   }
 
-  const Color ink = enabled ? foreground : 0xFF9A9A9A;
+  // 前景色由 `effectiveForeground()` 决定（悬停时可能换色，见那里的注释）。
+  // 这里只取一次，图标与文字用同一个。
+  const Color ink = effectiveForeground();
   const Rect content = contentRect();
   Rect box = content;
   if (icon != nullptr) {

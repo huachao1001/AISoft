@@ -44,16 +44,21 @@ root = ui.load("titlebar")
 bar = root.find("bar")
 close = root.find("close")
 
-# 证明标题栏里的按钮就是一个普通按钮：改它和改别的按钮完全一样。
-close.foreground = "#FFFFFF"
-close.background = "#E81123"
-
 # 打印证据（必须在 show() 之前——show() 阻塞在消息循环里）。
 print("bar_dragable:" + str(bar.dragable))
 print("bar_kind:" + bar.kind)
 print("close_role:" + str(close.role))
 print("close_icon:" + close.icon.source)
 print("close_placement:" + close.icon_placement)
+# 关闭按钮**平时是透明的**：底色由 role 补成 kNoColor，只有鼠标移上去才会
+# 出现红底（#C42B1C）与白色图标。这条是「对齐系统」的判据——系统的关闭
+# 按钮也不会一直挂在红色上。
+#
+# 早先这里有两行 `close.background = "#E81123"`，为了演示「它就是个普通
+# 按钮」，代价是关闭按钮**永远红着**，与系统完全不一样。演示「属性驱动」
+# 不需要靠违反系统外观来做。
+print("close_bg:" + close.background)
+print("close_ink:" + close.ink)
 print("icon_source:" + ui.icon("logo.svg").source)
 print("glyph_source:" + ui.icon("close").source)
 print("icon_count:" + str(len(ui.icons())))

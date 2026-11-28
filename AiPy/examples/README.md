@@ -74,10 +74,10 @@ Windows 加载器只按节表映射镜像，尾部多余字节不参与加载，
 也不需要任何编译器参与打包。**打包全过程是文件复制。**
 
 **脚本旁边的 `assets/` 会一起进产物。** 资源名 = 相对路径去掉扩展名：
-`assets/main.xml` → `main`，`assets/pages/main.xml` → `pages/main`。脚本里
-用 `ui.load("main")` 取出来。资源区插在字节码**前面**——尾部那 16 字节是
-「字节码在哪」的唯一答案，`--unbundle` 靠它定位，资源插在后面会让那个偏移
-指到资源中间（踩过：症状是双击后弹「读不到自己的映像文件」）。
+`assets/pages/home.xml` → `pages/home`。脚本里用 `ui.load("pages/home")`
+取出来。资源区插在字节码**前面**——尾部那 16 字节是「字节码在哪」的唯一
+答案，`--unbundle` 靠它定位，资源插在后面会让那个偏移指到资源中间（踩过：
+症状是双击后弹「读不到自己的映像文件」）。
 
 **图标也是同样的资源。** `assets/logo.svg` → 资源名 `logo`，脚本写
 `ui.icon("logo.svg")` 或 `ui.icon("logo")`——两种写法都行。不带后缀时会看
@@ -86,7 +86,7 @@ Windows 加载器只按节表映射镜像，尾部多余字节不参与加载，
 
 ```bat
 :: 看产物里到底带了哪些资源
-build\pcc.exe --resources build\examples\ui\xml_layout.exe
+build\pcc.exe --resources build\examples\ui\dashboard.exe
 ```
 
 为什么不把脚本编成 C++ 数组再编译：那要求每次改脚本都重新编译并链接，而
@@ -136,7 +136,7 @@ launcher 却以为是新脚本的问题。
 | `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
 | `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
 | `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
-| `ui/` | `dashboard.py` `xml_layout.py` `titlebar.py` + `assets/*.xml` `assets/logo.svg` | 界面写进 XML、打包成资源、运行时加载；`titlebar.py` 演示隐藏系统标题栏（边框保留）+ 在 XML 里自己拼标题栏 + 图标三种来源；三个系统按钮只写 `role`，图标由系统给；三份都关窗前不退出 |
+| `ui/` | `dashboard.py` `titlebar.py` + `assets/dashboard.xml` `assets/titlebar.xml` `assets/logo.svg` | 界面写进 XML、打包成资源、运行时加载；`titlebar.py` 演示隐藏系统标题栏（边框保留）+ 在 XML 里自己拼标题栏 + 图标三种来源；三个系统按钮只写 `role`，图标与悬停红底白叉由系统给；两份都关窗前不退出 |
 | `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
 ## 库的示例在哪

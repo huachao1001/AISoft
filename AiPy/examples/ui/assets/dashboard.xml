@@ -2,51 +2,43 @@
 <!--
   `ui.load("dashboard")` 读的就是这一份。
 
-  ── 与 main.xml 的分工 ──
+  ── 这个文件演示什么 ──
 
-  `main.xml` 是「最小的 XML 布局」，演示属性映射与实体解码。
-  这一份是「一个真的能用的界面」，演示**同一套 XML 怎么写复杂结构**：
-  标题栏、可分摊的空间、输入区、按钮、自绘区域，全在一个文件里。
+  一个普通窗口的内容区：会分摊空间的容器、输入框、按钮、自绘区域。
 
-  ── 这个文件刻意演示的事 ──
+  1. **标题栏用系统的**：这里没有 `id="bar"` 那一条，窗口顶部就是 Windows
+     自己的 caption。所以最大化按钮悬停弹贴靠浮层、双击标题栏最大化、右键
+     弹系统菜单，全部由系统提供，一个字都不用写。
 
-  1. **标题栏仍然是拼出来的**：下面是「一个 dragable 的容器 + 三个带 role
-     的按钮」，没有任何「标题栏控件」。把 id="bar" 那个 LinearLayout 换成
-     FrameLayout、竖着放、或者拆成两段，拖动照样能用。
+     想看「自绘标题栏」怎么写：同目录的 `assets/titlebar.xml`。那份配
+     `win.system_frame = False`，把系统 caption 让出来自己画。
 
-  2. **role 同时管外观与行为**：`role="maximize"` 的那个按钮不只被系统当成
-     最大化按钮（悬停弹贴靠浮层），它的图标、透明底、尺寸也由 role 补齐——
-     一个字都不用写。另两个的点击由本库执行。
+     为什么两者不能并存：贴靠浮层要求**客户区顶边就是窗口顶边**。留着系统
+     caption 时，自绘按钮所在的客户区在它下面，Windows 不会为客户区里的
+     `HTMAXBUTTON` 开浮层——实测过 `DwmExtendFrameIntoClientArea`、伪造
+     `WM_GETTITLEBARINFOEX`、调整按钮位置，全部无效（见 AGENTS.md）。
 
-  3. **weight="1" 是唯一的「占满剩余空间」写法**：内容区吃掉标题栏之外的全部
+  2. **weight="1" 是唯一的「占满剩余空间」写法**：内容区吃掉标题栏之外的全部
      高度，所以窗口拉伸时它跟着变。
 
-  4. **XML 只描述结构与外观**：回调在 dashboard.py 里按 id 找回控件再赋值。
+  3. **XML 只描述结构与外观**：回调在 dashboard.py 里按 id 找回控件再赋值。
+
+  4. **标签与属性都有两套名字**：Android 写法（`LinearLayout` / `TextView`、
+     `textSize`）与本库的小写写法（`group` / `label`、`font_size`）映射到
+     同一批字段，认哪个都行。
+
+  5. **长文案可以用文本节点**，不必挤在引号里（见 id="heading"）。
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7">
-
-  <!-- 标题栏：自己拼。一个 dragable 的横排容器 + 三个带 role 的按钮 -->
-  <LinearLayout id="bar" dragable="true" orientation="horizontal"
-                width="match" height="32" paddingLeft="8" align="center"
-                background="#FFFFFF">
-    <TextView id="title" text="属性驱动的窗口" weight="1"/>
-    <!--
-      三个系统按钮只声明 role，**图标由系统给**——最小化是一条横线、
-      最大化是一个方框、关闭是一个叉，都来自系统图标字体（`ui.icon`）。
-      早先这里写的是 text="—" / "□" / "×"，那等于让每个写标题栏的人
-      自己画一遍系统图标，而这正是 Icon 要解决的重复。
-    -->
-    <Button id="min" role="minimize" width="46" height="match"/>
-    <Button id="max" role="maximize" width="46" height="match"/>
-    <Button id="close" role="close" width="46" height="match"/>
-  </LinearLayout>
 
   <!-- 内容区：weight=1 吃掉标题栏之外的全部高度 -->
   <LinearLayout id="body" orientation="vertical" padding="20" weight="1"
                 background="#F7F7F7">
 
-    <TextView id="heading" text="在下面输入，点按钮把内容搬到这一行"
-              textSize="16"/>
+    <!-- 文本节点写法：长文案不用挤在引号里 -->
+    <TextView id="heading" textSize="16">
+      在下面输入，点按钮把内容搬到这一行
+    </TextView>
 
     <TextView id="status" text="" foreground="#1E88E5" marginTop="8"/>
 
@@ -55,7 +47,8 @@
               text="在这里打字"/>
 
     <Button id="action" text="把输入框的内容搬到标题" width="match"
-            height="40" marginTop="16"/>
+            height="40" marginTop="16" background="#1E88E5"
+            foreground="#FFFFFF" borderRadius="6"/>
 
     <!--
       自绘区域：XML 只给尺寸，画什么由 dashboard.py 的 on_paint 决定。
