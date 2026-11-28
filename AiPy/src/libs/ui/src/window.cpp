@@ -226,6 +226,11 @@ void Window::toggleMaximize() {
   if (handle_ != nullptr) native::toggleMaximize(handle_);
 }
 
+bool Window::isMaximized() const {
+  if (handle_ == nullptr) return false;
+  return native::isMaximized(handle_);
+}
+
 void Window::minimize() {
   if (handle_ != nullptr) native::minimize(handle_);
 }

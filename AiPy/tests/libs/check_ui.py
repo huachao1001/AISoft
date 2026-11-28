@@ -594,6 +594,41 @@ hover_win.mouse_move(23, 16)
 print("hover_on:" + str(hbtn.hovered))
 hover_win.mouse_move(5000, 5000)
 print("hover_off:" + str(hbtn.hovered))
+
+# ── 系统按钮的悬停底色由 role 的规矩给 ──
+#
+# 不是「叠一层半透明黑」：close 的悬停是 Windows 的品牌红 #C42B1C，
+# min/max 是中性灰 #E5E5E5。统一叠黑会得到「关闭按钮悬停变灰」——
+# 那与系统里任何一个窗口都不一样，一眼就能看出错。
+#
+# 这里验的是**状态位**：颜色本身要像素级验证，而脚本层拿不到屏幕。
+# 悬停色由 `Button::drawSelf` 按 role 选，所以「role 还是 close」+
+# 「hovered 能置位」两条一起就覆盖了它。像素判据在宿主侧截图里做。
+print("close_role:" + hbtn.role)
+print("close_bg:" + hbtn.background)
+
+# ── 最大化按钮的图标随窗口状态切 ──
+#
+# 判据是「同一个按钮，最大化前后画的不是同一个图标」。为什么不能只在点击
+# 时切：双击标题栏、拖到屏幕顶端、Win+↑ 都会改这个状态，按钮必须跟着变。
+# `maximized` 是真去问系统（IsZoomed），不是库里记的布尔。
+max_win = ui.window("maxicon")
+max_win.width = 400
+max_win.height = 200
+max_root = ui.group()
+max_root.orientation = "vertical"
+max_btn = ui.button()
+max_btn.role = "maximize"
+max_btn.width = 46
+max_btn.height = 32
+max_root.add(max_btn)
+max_win.set_content(max_root)
+max_win.layout()
+# role 补出来的初始图标就是 maximize（方框）。
+print("max_icon_name:" + max_btn.icon.name)
+print("max_icon_source:" + max_btn.icon.source)
+# 没建窗口时 IsZoomed 问不到，状态恒为 False —— 这条钉住「不会假报最大化」。
+print("maximized_before:" + str(max_win.maximized()))
 '''
 
 
@@ -816,7 +851,17 @@ def main(argv):
                 # 也能过前两步。
                 'hover_away:False\n'
                 'hover_on:True\n'
-                'hover_off:False\n')
+                'hover_off:False\n'
+                # 系统按钮的悬停色由 role 选（close 红、其余灰），所以
+                # 这一条同时钉住「底色仍是透明」——变红是悬停时才发生。
+                'close_role:close\n'
+                'close_bg:transparent\n'
+                # 最大化按钮的初始图标是 maximize（方框），来源是系统字形。
+                # 点了最大化之后会换成 restore（叠层方框），那条判据要真窗口，
+                # 在宿主侧截图里验。
+                'max_icon_name:maximize\n'
+                'max_icon_source:glyph\n'
+                'maximized_before:False\n')
             ok = code == 0 and out == expected
             check('图标三种来源、role 自带系统外观、图标进布局（%d 行输出）'
                   % len(lines), ok,

@@ -574,6 +574,22 @@ Value windowFrameInsets(const Value& self, const Value*, int) {
   return Value::list(std::move(out));
 }
 
+// 窗口是否最大化。暴露的原因：`role="maximize"` 的图标要跟着它变，而
+// 「图标换没换」在脚本层唯一能断言的就是这个状态位——它会真的去问系统
+// （IsZoomed），不是库里记的一个布尔，所以双击标题栏、Win+↑ 这类入口
+// 也覆盖得到。
+Value windowMaximized(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(false);
+  return Value(window->isMaximized());
+}
+
+Value windowToggleMaximize(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (window) window->toggleMaximize();
+  return Value();
+}
+
 const MethodEntry kWindowMethods[] = {
     {"set_content", &windowSetContent},
     {"find", &windowFind},
@@ -588,6 +604,10 @@ const MethodEntry kWindowMethods[] = {
     // 非客户区四条边：hit_test 只走视图树，看不见原生边框，所以「无标题栏
     // 但边框还在」这条只能问它。窗口没建时返回 [0, 0, 0, 0]。
     {"frame_insets", &windowFrameInsets},
+    // 最大化状态：`role="maximize"` 的图标跟着它变。脚本能读到它，
+    // 测试才能断言「点了最大化之后图标真的换了」。
+    {"maximized", &windowMaximized},
+    {"toggle_maximize", &windowToggleMaximize},
     {"layout", &windowLayout},
     // 事件注入：自动化与无障碍工具走这里（平台层用的是同一批函数）。
     {"mouse_down", &windowMouseDown},
@@ -740,6 +760,16 @@ const PropertyEntry kIconProperties[] = {
        IconBox* box = boxOf<IconBox>(self);
        if (box == nullptr || !box->icon) return Value();
        return Value(std::string(box->icon->sourceName()));
+     },
+     nullptr},
+    // 造它时用的名字（"close" / "logo.svg"）。`source` 分不出「方框」与
+    // 「叠层方框」——两个都是 glyph——所以「最大化按钮的图标换没换」只能
+    // 靠这个属性断言。
+    {"name",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value();
+       return Value(box->icon->name());
      },
      nullptr},
     {"width",

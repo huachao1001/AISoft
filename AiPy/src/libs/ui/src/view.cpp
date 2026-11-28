@@ -315,6 +315,14 @@ void View::draw(Canvas& canvas) {
   const Rect all = localRect();
   if (all.isEmpty()) return;
 
+  // 画之前先把「跟窗口状态绑定的外观」同步一次。
+  //
+  // 为什么在绘制时同步，而不是在点击时切图标：能改窗口最大化状态的不止
+  // 鼠标点那个按钮——双击标题栏、拖到屏幕顶端、Win+↑ 每一条都会改它，
+  // 而按钮必须跟着变，否则图标会与窗口真实状态矛盾。绘制时读一次是唯一
+  // 覆盖全部入口的位置，代价只是一次 IsZoomed。
+  syncWindowState();
+
   if (background != kNoColor) {
     if (borderRadius > 0) {
       canvas.fillRoundRect(all, scale(borderRadius), background);
@@ -337,7 +345,6 @@ void View::draw(Canvas& canvas) {
 
   drawSelf(canvas);
   drawChildren(canvas);
-
   if (borderWidth > 0 && borderColor != kNoColor) {
     canvas.strokeRoundRect(all, scale(borderRadius), std::max(1, scale(borderWidth)),
                            borderColor);
@@ -554,6 +561,8 @@ bool View::acceptsClick(int localX, int localY) const {
 // 长相）。View 上设了 `role` 仍然有用——它照样参与命中测试与
 // `performRole`，只是「外观」这件事轮不到一个普通容器去管。
 void View::applyRoleDefaults() {}
+
+void View::syncWindowState() {}
 
 // ── 属性 ──
 //
@@ -1067,8 +1076,36 @@ void Button::applyRoleDefaults() {
     // 系统按钮的宽度由标题栏给（默认 46）。`Button` 的 minWidth = 64 是为
     // 普通按钮留的「够按」，在标题栏上它会把三个按钮撑成一排砖头。
     minWidth = 0;
+    // 悬停底色归系统规矩管：close 是红的（#C42B1C），另两个是浅灰。
+    // 不从 background 推明暗——那个底是透明的，推不出颜色。
+    systemHover_ = true;
   }
   requestLayout();
+}
+
+void Button::syncWindowState() {
+  // 只有最大化按钮需要它：方框 ↔ 叠层方框。
+  if (role != "maximize") return;
+  // 用户自己给了图标就别插手——他可能画的是自己的「最大化」符号。
+  if (iconSet_) return;
+  Window* w = window();
+  if (w == nullptr) return;
+
+  const bool maximized = w->isMaximized();
+  if (maximizeStateKnown_ && lastMaximized_ == maximized) return;
+  maximizeStateKnown_ = true;
+  lastMaximized_ = maximized;
+
+  // 两个图标都预先造好：第一次切的时候不额外分配，之后只是换指针。
+  if (!maximizeIcon_) maximizeIcon_ = Icon::builtin("maximize");
+  if (!restoreIcon_) restoreIcon_ = Icon::builtin("restore");
+
+  const IconPtr& wanted = maximized ? restoreIcon_ : maximizeIcon_;
+  if (wanted) {
+    icon = wanted;
+    // 两个图标在同一个 24 单位网格里，尺寸保持一致，切换时不会跳。
+    iconSize = 14;
+  }
 }
 
 Size Button::measureSelf(const Size& available) {
@@ -1128,6 +1165,21 @@ void Button::drawSelf(Canvas& canvas) {
       fill = dark ? 0xFF2A2A2A : 0xFFF0F0F0;
     }
     canvas.fillRoundRect(all, scale(borderRadius), fill);
+  } else if (systemHover_ && enabled && (hovered || pressed)) {
+    // 系统按钮的悬停底色：close 是红的，另两个是浅灰。
+    //
+    // 这三个颜色不是「调一下明暗」能算出来的：close 的悬停是 Windows 的
+    // 品牌红（#C42B1C），而 min/max 是中性灰（#E5E5E5）。早先统一叠一层
+    // 半透明黑，结果是「关闭按钮悬停变灰」——一个用户一眼就能看出错的
+    // 细节，因为它与系统里任何一个窗口都不一样。
+    //
+    // close 的红色只在**鼠标真的在按钮上**时出现（hovered 或 pressed 为
+    // 真），鼠标不在上面时底色是 `kNoColor`，也就是整块透明——这正是
+    // 第一条要求：「不 hover 进去不能变红」。
+    Color hover = (role == "close") ? 0xFFC42B1C : 0xFFE5E5E5;
+    if (role == "close" && pressed) hover = 0xFFB02318;
+    if (role != "close" && pressed) hover = 0xFFD6D6D6;
+    canvas.fillRoundRect(all, scale(borderRadius), hover);
   } else if (enabled && (hovered || pressed) && !explicitTransparent_) {
     // 覆盖层用带 alpha 的颜色，GDI+ 会与底下的标题栏底色混合。
     // 按下比悬停深一档：没有这个差别，「点下去了吗」就没有答案。

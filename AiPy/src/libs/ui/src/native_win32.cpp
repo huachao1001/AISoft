@@ -394,10 +394,17 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
     // 这里自己转成客户区坐标交给视图树（标题栏那一条已经在客户区里了，
     // 所以换算就是减去窗口原点）。只做 hover，不接点击——点击由
     // WM_NCLBUTTONDOWN/UP 与系统的 HTCAPTION 各自处理。
+    //
+    // **`TME_NONCLIENT` 不能省。** 早先这里照抄了客户区那段
+    // `TrackMouseEvent({TME_LEAVE})`，而 `TME_LEAVE` 监听的是「离开**客户区**」。
+    // 最大化按钮在命中测试里是 `HTMAXBUTTON`（非客户区），所以挂上它的下一条
+    // 消息就是 `WM_MOUSELEAVE`——刚设上的 hover 立刻被清掉。症状正是用户报的
+    // 「最大化按钮移上去背景不变色」，而最小化/关闭按钮（客户区里的）是好的。
     case WM_NCMOUSEMOVE: {
       POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
       ScreenToClient(handle, &point);
-      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
+      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT,
+                            handle, 0};
       TrackMouseEvent(&track);
       window->mouseMove(point.x, point.y);
       return 0;
@@ -709,6 +716,11 @@ void minimize(void* handle) {
   ShowWindow(static_cast<HWND>(handle), SW_MINIMIZE);
 }
 
+bool isMaximized(void* handle) {
+  if (handle == nullptr) return false;
+  return IsZoomed(static_cast<HWND>(handle)) != FALSE;
+}
+
 void setTimer(void* handle, unsigned id, int milliseconds) {
   SetTimer(static_cast<HWND>(handle), static_cast<UINT_PTR>(id),
            static_cast<UINT>(milliseconds), nullptr);
@@ -796,6 +808,7 @@ void setTitle(void*, const std::string&) {}
 void invalidate(void*) {}
 void toggleMaximize(void*) {}
 void minimize(void*) {}
+bool isMaximized(void*) { return false; }
 void setTimer(void*, unsigned, int) {}
 void killTimer(void*, unsigned) {}
 // 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，

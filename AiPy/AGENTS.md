@@ -374,17 +374,37 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 
 | 情况 | 悬停时 |
 |---|---|
-| `role` 补出来的透明 | 叠一层半透明覆盖（`0x14000000`，按下 `0x28`） |
+| `role` 补出来的透明 | 按 role 选色：`close` 红 `#C42B1C`，其余灰 `#E5E5E5` |
 | 用户显式 `background = "transparent"` | 什么都不画（脚本说了算） |
 
-用覆盖层而不是「明暗整个底色」：透明底上算不出明暗，而叠一层不需要知道
-底下是什么颜色。
+**这个颜色不能「按明暗算」。** 中间试过统一叠一层半透明黑，结果是「关闭
+按钮悬停变灰」——与系统里任何一个窗口都不一样，而它是用户第一眼就会看的
+那个按钮。Windows 自己的规矩是两个颜色：品牌红与中性灰。所以
+`applyRoleDefaults` 里补出透明底时设一个 `systemHover_` 标志，
+`drawSelf` 见到它就直接按 role 取色。
+
+**红色只在该出现的时候出现。** 不悬停时底色仍是 `kNoColor`（整块透明），
+所以「鼠标不进去不会变红」是构造上成立的，不是靠一个额外条件。
+
+**最大化按钮的图标要跟着窗口状态变。** 点了最大化之后那个方框要变成
+「叠层方框」（restore），否则图标与窗口真实状态矛盾。做法不是「点击时切
+一次」——双击标题栏、拖到屏幕顶端、`Win+↑` 每一条都能改这个状态。所以
+`View::syncWindowState()` 在**每次绘制前**跑一次，`Button` 覆写它：问
+`window()->isMaximized()`（Windows 上是 `IsZoomed`，不是库里记的布尔），
+变了才换 `icon`。两个图标各预造一份存着，换的时候只是换指针。
 
 **非客户区的移动也要送到视图树。** 最大化按钮返回 `HTMAXBUTTON`（为了
 系统的贴靠浮层），而 `WM_NCHITTEST` 一旦给出非客户区命中码，Windows 之后
 发的是 `WM_NCMOUSEMOVE` 而不是 `WM_MOUSEMOVE`——那条消息不处理，悬停态
 就永远不亮。`native_win32.cpp` 里因此同时处理 `WM_NCMOUSEMOVE` 与
 `WM_NCMOUSELEAVE`，自己把屏幕坐标换成客户区坐标。
+
+**`TrackMouseEvent` 要用 `TME_NONCLIENT`。** 这里踩过一次：那条消息里
+照抄了客户区那段 `TrackMouseEvent({TME_LEAVE})`，而 `TME_LEAVE` 监听的是
+「离开**客户区**」。最大化按钮在命中测试里是 `HTMAXBUTTON`（非客户区），
+所以挂上它的下一条消息就是 `WM_MOUSELEAVE`——刚设上的 hover 立刻被清掉。
+症状是「最小化与关闭按钮悬停正常，只有最大化按钮不变色」，因为前两个在
+客户区里、走的是另一条消息。修法是加 `TME_NONCLIENT`，两个标志一起用。
 
 `hovered` / `pressed` / `focused` 是**只读**属性（setter 为 `nullptr`）。
 暴露它们的唯一理由是可断言：脚本层点不动真实鼠标（也没有截图能力），
@@ -491,6 +511,25 @@ win.set_content(root)
 副作用：证据（`loaded:` / `field:` 这类会被断言的输出）必须打在 `show()`
 **之前**。`show()` 阻塞在消息循环，写在它后面的输出只有在用户关窗之后才
 出现，而测试要的正是「窗口开着」那一刻的内容。
+
+### 示例 exe 必须依赖 `.pylib` 文件，不是 target 名
+
+`add_custom_command(DEPENDS ...)` 里写 `aipy_pylibs`（一个 custom target）
+只建立**顺序**依赖，**不建立文件级依赖**：库代码改了、`system.pylib` 重打
+了，示例 exe 仍然不会重新打包。
+
+症状是最难查的那一种：**改了库、构建通过、跑起来还是旧样子**。于是人会去
+怀疑绘制代码没生效，而实际上跑的是上一个版本的库。实测踩过——`view.cpp`
+21:45 就更新了，`dashboard.exe` 还停在 21:20，我在旧产物上量了三次图标尺寸，
+每一次都是错的。
+
+所以 `DEPENDS` 要写 `${AIPY_PYLIB_ARCHIVES} ${AIPY_CORE_ARCHIVE}`（真正的
+归档文件）。代价是那组变量必须在示例循环**之前**定义——这也是为什么
+`CMakeLists.txt` 里「打包 examples」那一段排在「打包 .pylib」之后。顺序看着
+像无关，其实是硬要求。
+
+判据：改一下 `src/libs/ui/src/view.cpp` 的时间戳，构建，然后看示例 exe 的
+mtime 有没有跟着变。没变就是依赖写错了。
 
 ## 铁律一：不认识界面
 

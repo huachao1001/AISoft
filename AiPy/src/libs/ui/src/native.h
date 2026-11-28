@@ -62,6 +62,10 @@ void invalidate(void* handle);
 // 窗口动作
 void toggleMaximize(void* handle);
 void minimize(void* handle);
+// 是否已最大化。`role="maximize"` 的按钮据它换图标（方框 ↔ 叠层方框）：
+// 那不是「点击时切一次」能覆盖的——用户还能双击标题栏、拖到屏幕顶、按
+// Win+↑，每一条都会改这个状态，而按钮必须跟着变。
+bool isMaximized(void* handle);
 
 // 按 `Window` 的字段重算窗口样式（system_frame / resizable / minimizable /
 // maximizable）。建窗口时调一次；脚本改 `system_frame` 之后再调一次。

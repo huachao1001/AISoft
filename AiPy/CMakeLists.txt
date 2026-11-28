@@ -561,88 +561,6 @@ endif()
 
 set_target_properties(aipy_pylib_system PROPERTIES OUTPUT_NAME "system_pylib")
 
-# ── 把 examples/ 下的每个脚本都打成 exe ──
-#
-# 这是交付形态的样板：构建一次就得到一批独立 exe，双击即可运行，不需要
-# Python、不需要 .bc 放在旁边。
-#
-# 目录约定：`examples/` 根上是**语言**示例（基础语法与内建，不 import 任何
-# `src/libs/` 下的库）；`examples/<模块>/` 是该库的示例，目录名就是脚本里写的
-# 模块名（`examples/os.path/`）。两者用同一个循环打包，因为「怎么打包」是
-# 同一件事，只有「判据」不同：语言示例与 CPython 逐字节对拍，库示例由那个
-# 库自己的测试断言关键输出。
-#
-# 打包走 `pcc --exe`（编译 + 按需链接 + 纯文件追加），**不编译 C++**。
-# 所以这里每加一个示例只是多一次几百 KB 的文件复制，而不是多一个编译单元。
-if(AIPY_PYTHON)
-  set(AIPY_EXAMPLE_DIR ${CMAKE_CURRENT_BINARY_DIR}/examples)
-  set(AIPY_EXAMPLE_EXES)
-
-  # 语言示例：examples/*.py
-  file(GLOB AIPY_LANGUAGE_EXAMPLES CONFIGURE_DEPENDS
-       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.py)
-  foreach(script ${AIPY_LANGUAGE_EXAMPLES})
-    get_filename_component(stem ${script} NAME_WE)
-    set(example_exe ${AIPY_EXAMPLE_DIR}/${stem}.exe)
-    add_custom_command(
-      OUTPUT ${example_exe}
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${AIPY_EXAMPLE_DIR}
-      COMMAND $<TARGET_FILE:pcc>
-              --exe ${script} ${example_exe}
-              --build-dir ${CMAKE_CURRENT_BINARY_DIR}
-              --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
-      DEPENDS ${script} pcc aipy_launcher aipy_pylibs
-      COMMENT "打包示例 ${stem}.exe"
-      VERBATIM)
-    list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
-  endforeach()
-
-  # 库示例：examples/<模块>/*.py
-  #
-  # 模块列表来自**目录名**而不是 `src/libs/` 下的目标名：`os.path` 与 `os_path`
-  # 是同一件事的两种写法，只认脚本里写的那个（读目录的人也不必对照表）。
-  #
-  # 先 GLOB 所有条目再筛目录：`file(GLOB ... examples/*/)` 的尾部斜杠在
-  # CMake 里匹配不到任何东西（实测：一个目录都没进列表，而构建零报错）。
-  file(GLOB AIPY_EXAMPLE_ENTRIES CONFIGURE_DEPENDS
-       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*)
-  foreach(dir ${AIPY_EXAMPLE_ENTRIES})
-    if(NOT IS_DIRECTORY ${dir})
-      continue()
-    endif()
-    get_filename_component(module ${dir} NAME)
-    file(GLOB lib_examples CONFIGURE_DEPENDS ${dir}/*.py)
-    if(NOT lib_examples)
-      continue()
-    endif()
-    set(out_dir ${AIPY_EXAMPLE_DIR}/${module})
-    # 资源目录也要进依赖：`examples/ui/assets/main.xml` 改了却不重新打包，
-    # 症状是「改了 XML 界面没变」——而人会怀疑是解析器缓存住了。
-    file(GLOB_RECURSE lib_assets CONFIGURE_DEPENDS
-         ${dir}/assets/*)
-    foreach(script ${lib_examples})
-      get_filename_component(stem ${script} NAME_WE)
-      set(example_exe ${out_dir}/${stem}.exe)
-      add_custom_command(
-        OUTPUT ${example_exe}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${out_dir}
-        COMMAND $<TARGET_FILE:pcc>
-                --exe ${script} ${example_exe}
-                --build-dir ${CMAKE_CURRENT_BINARY_DIR}
-                --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
-        DEPENDS ${script} ${lib_assets} pcc aipy_launcher aipy_pylibs
-        COMMENT "打包 ${module} 示例 ${stem}.exe"
-        VERBATIM)
-      list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
-    endforeach()
-  endforeach()
-
-  # ALL：默认构建就产出，不用记得单独跑一个目标。
-  add_custom_target(aipy_examples_exe ALL DEPENDS ${AIPY_EXAMPLE_EXES})
-else()
-  message(WARNING "找不到 Python，跳过示例打包（examples/*.exe 不会生成）")
-endif()
-
 # ── 版本发布：把交付件拷进 dist/ ──
 #
 # Design.md 第 3 节：发布包含「自己的 Python 编译器 + exe 打包 + .pylib 库
@@ -826,6 +744,100 @@ add_custom_command(
   COMMENT "打包 core.pylib（语言运行时）"
   VERBATIM)
 add_custom_target(aipy_core_pylib ALL DEPENDS ${AIPY_CORE_ARCHIVE})
+
+# ── 把 examples/ 下的每个脚本都打成 exe ──
+#
+# 这是交付形态的样板：构建一次就得到一批独立 exe，双击即可运行，不需要
+# Python、不需要 .bc 放在旁边。
+#
+# 目录约定：`examples/` 根上是**语言**示例（基础语法与内建，不 import 任何
+# `src/libs/` 下的库）；`examples/<模块>/` 是该库的示例，目录名就是脚本里写的
+# 模块名（`examples/os.path/`）。两者用同一个循环打包，因为「怎么打包」是
+# 同一件事，只有「判据」不同：语言示例与 CPython 逐字节对拍，库示例由那个
+# 库自己的测试断言关键输出。
+#
+# 打包走 `pcc --exe`（编译 + 按需链接 + 纯文件追加），**不编译 C++**。
+# 所以这里每加一个示例只是多一次几百 KB 的文件复制，而不是多一个编译单元。
+#
+# `DEPENDS` 必须是**归档文件**（`${AIPY_PYLIB_ARCHIVES}` /
+# `${AIPY_CORE_ARCHIVE}`），不能写 `aipy_pylibs` 这种 custom target 名。
+# CMake 对 custom target 只建立**顺序**依赖，不建立文件级依赖：库改了、
+# `system.pylib` 重打了，示例 exe 仍然不会重新打包。症状是「改了 ui 的绘制
+# 代码，跑示例看到的还是旧样子」——而人会去怀疑绘制代码没生效。实测踩过：
+# `view.cpp` 21:45 就更新了，`dashboard.exe` 还停在 21:20。
+#
+# 变量在这里才定义（归档块在上面），所以这个循环也必须在归档块之后。
+if(AIPY_PYTHON)
+  set(AIPY_EXAMPLE_DIR ${CMAKE_CURRENT_BINARY_DIR}/examples)
+  set(AIPY_EXAMPLE_EXES)
+
+  # 语言示例：examples/*.py
+  file(GLOB AIPY_LANGUAGE_EXAMPLES CONFIGURE_DEPENDS
+       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.py)
+  foreach(script ${AIPY_LANGUAGE_EXAMPLES})
+    get_filename_component(stem ${script} NAME_WE)
+    set(example_exe ${AIPY_EXAMPLE_DIR}/${stem}.exe)
+    add_custom_command(
+      OUTPUT ${example_exe}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${AIPY_EXAMPLE_DIR}
+      COMMAND $<TARGET_FILE:pcc>
+              --exe ${script} ${example_exe}
+              --build-dir ${CMAKE_CURRENT_BINARY_DIR}
+              --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
+      DEPENDS ${script} pcc aipy_launcher
+              ${AIPY_PYLIB_ARCHIVES} ${AIPY_CORE_ARCHIVE}
+      COMMENT "打包示例 ${stem}.exe"
+      VERBATIM)
+    list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
+  endforeach()
+
+  # 库示例：examples/<模块>/*.py
+  #
+  # 模块列表来自**目录名**而不是 `src/libs/` 下的目标名：`os.path` 与 `os_path`
+  # 是同一件事的两种写法，只认脚本里写的那个（读目录的人也不必对照表）。
+  #
+  # 先 GLOB 所有条目再筛目录：`file(GLOB ... examples/*/)` 的尾部斜杠在
+  # CMake 里匹配不到任何东西（实测：一个目录都没进列表，而构建零报错）。
+  file(GLOB AIPY_EXAMPLE_ENTRIES CONFIGURE_DEPENDS
+       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*)
+  foreach(dir ${AIPY_EXAMPLE_ENTRIES})
+    if(NOT IS_DIRECTORY ${dir})
+      continue()
+    endif()
+    get_filename_component(module ${dir} NAME)
+    file(GLOB lib_examples CONFIGURE_DEPENDS ${dir}/*.py)
+    if(NOT lib_examples)
+      continue()
+    endif()
+    set(out_dir ${AIPY_EXAMPLE_DIR}/${module})
+    # 资源目录也要进依赖：`examples/ui/assets/main.xml` 改了却不重新打包，
+    # 症状是「改了 XML 界面没变」——而人会怀疑是解析器缓存住了。
+    file(GLOB_RECURSE lib_assets CONFIGURE_DEPENDS
+         ${dir}/assets/*)
+    foreach(script ${lib_examples})
+      get_filename_component(stem ${script} NAME_WE)
+      set(example_exe ${out_dir}/${stem}.exe)
+      add_custom_command(
+        OUTPUT ${example_exe}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${out_dir}
+        COMMAND $<TARGET_FILE:pcc>
+                --exe ${script} ${example_exe}
+                --build-dir ${CMAKE_CURRENT_BINARY_DIR}
+                --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
+        DEPENDS ${script} ${lib_assets} pcc aipy_launcher
+                ${AIPY_PYLIB_ARCHIVES} ${AIPY_CORE_ARCHIVE}
+        COMMENT "打包 ${module} 示例 ${stem}.exe"
+        VERBATIM)
+      list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
+    endforeach()
+  endforeach()
+
+  # ALL：默认构建就产出，不用记得单独跑一个目标。
+  add_custom_target(aipy_examples_exe ALL DEPENDS ${AIPY_EXAMPLE_EXES})
+else()
+  message(WARNING "找不到 Python，跳过示例打包（examples/*.exe 不会生成）")
+endif()
+
 
 set(AIPY_DIST_COMMANDS)
 

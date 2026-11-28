@@ -346,6 +346,7 @@ IconPtr Icon::builtin(const std::string& name) {
   if (symbol == nullptr) return IconPtr();
 
   std::shared_ptr<Icon> icon(new Icon());
+  icon->name_ = name;
 
   // 先把兜底几何装好（每个符号都有），再决定主形态。
   if (symbol->fallback != nullptr) {

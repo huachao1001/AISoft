@@ -492,6 +492,12 @@ class View : public std::enable_shared_from_this<View> {
   // 只补「用户没设过的」：已经给了 `icon` 的不会被盖掉，所以
   // `role="close" icon="my.svg"` 仍然画自己的图。
   virtual void applyRoleDefaults();
+  // 把「由窗口状态决定的外观」同步到字段上，在每次绘制前调一次。
+  //
+  // 目前只有一件事：`role="maximize"` 的按钮图标要随窗口在「最大化 / 恢复」
+  // 之间切。放成一个勾子而不是写在 `Button::drawSelf` 里，是因为它是
+  // 「状态 → 外观」这一类的通例（将来还有「窗口失活时标题变灰」之类）。
+  virtual void syncWindowState();
 
   Rect contentRect() const;
   // 扣掉 padding 后的可用空间
@@ -583,6 +589,13 @@ class Icon {
 
   // ── 问 ──
   Source source() const { return source_; }
+  // 造它时用的名字（`"close"` / `"logo.svg"`）。空表示不是按名字造的
+  // （`fromVector` / `fromImage`）。
+  //
+  // 为什么要记它：`role="maximize"` 的按钮要在「最大化 / 恢复」之间换图标，
+  // 而「当前画的是哪一个」是脚本与测试唯一能断言的证据——`source` 都是
+  // `glyph`，光看它分不出方框与叠层方框。
+  const std::string& name() const { return name_; }
   // 内在尺寸（位图是像素，矢量/字形是设计网格）。位图用它算等比缩放。
   Size intrinsicSize() const { return intrinsic_; }
   // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
@@ -604,6 +617,8 @@ class Icon {
   Rect squareIn(const Rect& area) const;
 
   Source source_ = Source::kGlyph;
+  // 造它时用的名字（`fromVector` / `fromImage` 造的是空）。
+  std::string name_;
   Size intrinsic_{};
   // 矢量路径所在的网格尺寸（绘制时缩放基准）。与 intrinsic_ 分开是因为
   // 位图的内在尺寸就是像素，而矢量/字形有「设计网格」这一层。
@@ -649,6 +664,7 @@ class Button : public View {
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;
   void applyRoleDefaults() override;
+  void syncWindowState() override;
 
  private:
   // 用户是否**显式**设过这两项。`role` 的默认外观只补没设过的，
@@ -665,9 +681,21 @@ class Button : public View {
   // 两者在绘制上必须分开——前者悬停时该浮出一层覆盖（那是系统按钮的行为），
   // 后者连悬停都不该画。
   bool explicitTransparent_ = false;
-};
-
-// 单行输入框。真的能收字符、能显示并移动光标——「能打字」是输入框唯一的
+  // 悬停底色是否由系统按钮的规矩给（close 红、其余灰），而不是从当前
+  // background 的明暗推。`role` 补出透明底时它才为真——用户自己设了
+  // 底色的按钮，悬停仍按那个底色的明暗走。
+  bool systemHover_ = false;
+  // `role="maximize"` 专用的图标：两个都预先造好，按窗口状态换着用。
+  //
+  // 为什么不每次画的时候造一个：`Icon::builtin` 要查符号表、建兜底几何，
+  // 而绘制每帧都发生。两个按钮各存一份，代价只是几百字节。
+  IconPtr maximizeIcon_;
+  IconPtr restoreIcon_;
+  // 上一次同步时窗口是否最大化。只在状态变化时才换 icon，避免每帧都
+  // 走一遍 `applyRoleDefaults` 里的 requestLayout。
+  bool lastMaximized_ = false;
+  bool maximizeStateKnown_ = false;
+};// 单行输入框。真的能收字符、能显示并移动光标——「能打字」是输入框唯一的
 // 判据，一个只画方框的假输入框在示例里会立刻露馅。
 class Input : public View {
  public:
@@ -813,6 +841,8 @@ class Window : public std::enable_shared_from_this<Window> {
   void performRole(const std::string& role);
   void toggleMaximize();
   void minimize();
+  // 窗口当前是否最大化。`role="maximize"` 的按钮靠它决定画哪个图标。
+  bool isMaximized() const;
   void dispatchClose();
   void dispatchResize(int width, int height);
   // 到点的定时器；平台层在 WM_TIMER 里调
