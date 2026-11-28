@@ -316,7 +316,7 @@ LAYOUT_XML = '''<?xml version="1.0" encoding="utf-8"?>
   <LinearLayout id="bar" dragable="true" orientation="horizontal" padding="8"
                 align="center" background="#FFFFFF">
     <TextView id="title" text="标题" textSize="15" weight="1"/>
-    <Button id="max" text="□" role="maximize" width="36"/>
+    <Button id="max" role="maximize" width="46"/>
   </LinearLayout>
   <FrameLayout id="body" weight="1">
     <InputBox id="field" width="match" height="36" text="你好 &amp; 再见"/>
@@ -449,15 +449,15 @@ print("done")
 '''
 
 
-# ── 用例：图标的三种来源 + 现成标题栏 ──
+# ── 用例：图标的三种来源 + 系统按钮的默认外观 ──
 #
 # 判据分三层：
 #   1. **来源判定**：`ui.icon("close")` 是 glyph、`marks.svg` 是 vector、
 #      `markb.png` 是 bitmap。三者 `source` 不同，所以这一条证明「按名字 /
 #      内容分流」真的发生了——而不是三条路都落进位图解码。
-#   2. **TitleBar 只是填好默认值的容器**：`find("__tb_close")` 能拿到按钮、
-#      它的 `role` 是 close、容器本身 dragable。三条合起来就是「它不是黑盒」
-#      的可验证形式。
+#   2. **`role` 自带外观**：`<Button role="close"/>` 一个字符都不写，就该
+#      长得像系统那个叉（glyph 图标、只画图标、透明底）。这是「系统按钮
+#      不用自己画」的判据。
 #   3. **图标进布局**：带图标的标签必须比同文本的纯标签宽。写死数字会随
 #      字体与 DPI 变，所以只断言「变得更宽」。
 ICON_TEST = '''import ui
@@ -474,19 +474,41 @@ print("names_has_close:" + str("close" in names))
 print("names_has_minimize:" + str("minimize" in names))
 print("names_has_maximize:" + str("maximize" in names))
 
-bar = ui.title_bar("我的应用")
-print("bar_kind:" + bar.kind)
-print("bar_title:" + bar.title)
-print("bar_dragable:" + str(bar.dragable))
-close = bar.find("__tb_close")
-print("close_found:" + str(close is not None))
-print("close_role:" + str(close.role))
-print("close_width:" + str(close.width))
-print("title_found:" + str(bar.find("__tb_title") is not None))
+# ── role 自带系统外观 ──
+#
+# 这是「系统按钮不用自己画」的判据。`<Button role="close"/>` 一个字符都不写，
+# 就该长得像系统那个叉：图标来自系统字体、只画图标、透明底、不占最小宽度。
+# 早先示例里写的是 text="×"，那等于让每个人重画一遍系统图标。
+btn = ui.button()
+btn.role = "close"
+print("role_has_icon:" + str(btn.icon is not None))
+print("role_icon_source:" + btn.icon.source)
+print("role_placement:" + btn.icon_placement)
+print("role_min_width:" + str(btn.min_width))
+print("role_background:" + btn.background)
 
-bar.show_close = False
-print("close_hidden:" + str(bar.find("__tb_close") is None))
-print("bar_children:" + str(bar.child_count()))
+# 用户自己给的不能被 role 盖掉——两种顺序都要成立。
+# 用 SVG 而不是另一个系统字形：两者都是 glyph，`source` 分不出谁赢了；
+# vector 与 glyph 是两个不同的值，判据才有效。
+own = ui.button()
+own.icon = ui.icon("marks.svg")
+own.role = "close"
+print("own_icon_kept:" + own.icon.source)
+
+own_late = ui.button()
+own_late.role = "close"
+own_late.icon = ui.icon("marks.svg")
+print("own_icon_kept_late:" + own_late.icon.source)
+
+painted = ui.button()
+painted.role = "close"
+painted.background = "#E81123"
+print("own_background_kept:" + painted.background)
+
+# 没设 role 的普通按钮外观不变。
+plain_btn = ui.button()
+print("plain_placement:" + plain_btn.icon_placement)
+print("plain_min_width:" + str(plain_btn.min_width))
 
 # 图标进布局：带图标的标签必须比同文本的纯标签宽（图标 + 间距）。
 # 必须排布过才能读 bounds——没有窗口时 bounds 全是 0。
@@ -511,6 +533,24 @@ plain_w = plain.bounds[2] - plain.bounds[0]
 icon_w = with_icon.bounds[2] - with_icon.bounds[0]
 print("wider:" + str(icon_w > plain_w))
 print("placement:" + with_icon.icon_placement)
+
+# 标题栏在竖排容器里真的铺满：这是「用户在 XML 里拼」的关键一条——
+# `width="match"` 是用户自己写的，库不替他设默认值。这条验布局真的按
+# cross 轴的 match 给了整个宽度（而不是只按内容撑）。
+wide = ui.window("wide")
+wide.width = 640
+wide.height = 400
+column = ui.group()
+column.orientation = "vertical"
+wbar = ui.group()
+wbar.orientation = "horizontal"
+wbar.width = -2
+wbar.height = 32
+column.add(wbar)
+column.add(ui.view())
+wide.set_content(column)
+wide.layout()
+print("bar_fills_width:" + str((wbar.bounds[2] - wbar.bounds[0]) == 640))
 '''
 
 
@@ -709,20 +749,24 @@ def main(argv):
                 'names_has_close:True\n'
                 'names_has_minimize:True\n'
                 'names_has_maximize:True\n'
-                'bar_kind:titlebar\n'
-                'bar_title:我的应用\n'
-                'bar_dragable:True\n'
-                'close_found:True\n'
-                'close_role:close\n'
-                'close_width:46\n'
-                'title_found:True\n'
-                'close_hidden:True\n'
-                # 标题 + 最小化 + 最大化（关闭被摘掉了）
-                'bar_children:3\n'
+                # role 自带系统外观：这几行是「不用自己画系统按钮」的判据。
+                'role_has_icon:True\n'
+                'role_icon_source:glyph\n'
+                'role_placement:none\n'
+                'role_min_width:0\n'
+                'role_background:transparent\n'
+                # 用户自己给图标 / 底色时，role 的默认值不能盖回去。
+                'own_icon_kept:vector\n'
+                'own_icon_kept_late:vector\n'
+                'own_background_kept:#E81123\n'
+                # 没设 role 的普通按钮外观不变。
+                'plain_placement:left\n'
+                'plain_min_width:64\n'
                 'wider:True\n'
-                'placement:left\n')
+                'placement:left\n'
+                'bar_fills_width:True\n')
             ok = code == 0 and out == expected
-            check('图标三种来源、TitleBar 按钮、图标进布局（%d 行输出）'
+            check('图标三种来源、role 自带系统外观、图标进布局（%d 行输出）'
                   % len(lines), ok,
                   'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
 
@@ -760,7 +804,7 @@ def main(argv):
                 'bar_text:标题\n'
                 'field_text:你好 & 再见\n'
                 'hint_text:文本节点也认\n'
-                'number:37\n'
+                'number:47\n'
                 'weight:1.0\n')
             lines = out.splitlines()
             ok = code == 0 and all(
@@ -863,11 +907,12 @@ print("ok")
                               'bar_dragable:True'],
              'xml_layout.py': ['loaded:group', 'field:在这里打字',
                                'bar_dragable:True'],
-             # 自定义标题栏那个示例同时验三件事：TitleBar 造出了可拖动的
-             # 容器、关闭按钮带 role、SVG 图标被识别成 vector。
-             'titlebar.py': ['bar_kind:titlebar', 'bar_dragable:True',
-                             'close_role:close', 'icon_source:vector',
-                             'system_frame:False']},
+             # 自定义标题栏那个示例同时验四件事：标题栏是 XML 里拼的
+             # （`bar_kind:group`——没有专门的标题栏类型）、关闭按钮带
+             # role、role 补上了系统图标、SVG 被识别成 vector。
+             'titlebar.py': ['bar_kind:group', 'bar_dragable:True',
+                             'close_role:close', 'close_icon:glyph',
+                             'icon_source:vector', 'system_frame:False']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

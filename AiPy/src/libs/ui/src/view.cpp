@@ -536,6 +536,11 @@ bool View::acceptsClick(int localX, int localY) const {
   return localRect().contains(localX, localY);
 }
 
+// 默认什么都不做：`role` 的默认外观只对 Button 有意义（那是一个按钮的
+// 长相）。View 上设了 `role` 仍然有用——它照样参与命中测试与
+// `performRole`，只是「外观」这件事轮不到一个普通容器去管。
+void View::applyRoleDefaults() {}
+
 // ── 属性 ──
 //
 // 一层 switch。为什么不查表：字段是直接成员，switch 不会有悬垂指针，而且
@@ -662,6 +667,9 @@ bool View::setProperty(const std::string& name, const Value& value) {
     resize = value.toString();
   } else if (name == "role") {
     role = value.toString();
+    // 角色一变外观跟着变：`role = "close"` 之后这个按钮就该长成系统那个叉。
+    // 顺序是「赋值再补默认外观」，因为补的那一步要读 role。
+    applyRoleDefaults();
   } else if (name == "icon") {
     // 两个意思：Icon 对象（`v.icon = ui.icon("close")`），或者字符串名字
     // （`v.icon = "close"`，XML 里就是这样）。字符串走 Icon::create，所以
@@ -985,6 +993,55 @@ Button::Button() {
   minWidth = 64;
 }
 
+bool Button::setProperty(const std::string& name, const Value& value) {
+  // 先记「用户自己设过」，再交给基类。顺序不能反：基类会把值写进字段，
+  // 而 `applyRoleDefaults` 需要区分「用户设的」与「role 补的」。
+  if (name == "icon") iconSet_ = true;
+  if (name == "background") backgroundSet_ = true;
+  if (name == "icon_placement") placementSet_ = true;
+  const bool handled = View::setProperty(name, value);
+  // 用户改完这两项之后，role 的默认外观不该再把它盖回去。举例：
+  // `<Button role="close" background="#E81123"/>`——红色底是刻意的，
+  // 不该因为「系统按钮默认透明」而变回透明。
+  if (handled && (name == "icon" || name == "background" ||
+                  name == "icon_placement")) {
+    applyRoleDefaults();
+  }
+  return handled;
+}
+
+void Button::applyRoleDefaults() {
+  if (role.empty()) return;
+
+  // 系统按钮的三个特征，缺一个就不像原生：
+  //
+  //   1. 图标来自系统图标字体（`ui.icon("close")`），不是用户写的字符
+  //   2. 只画图标、不画文字（`iconPlacement = 0`）
+  //   3. 透明底、无圆角、无内边距——悬停时才浮出一块底色
+  //
+  // 这三条正是「一个最小化按钮」的全部外观。让每个写标题栏的人各拼一遍，
+  // 就是在让 `role` 只管一半的事。
+  if (!iconSet_) {
+    icon = Icon::builtin(role);
+    // 图标尺寸按 Windows 自己的规格：32 高的按钮里画 10px 的字形。
+    // `iconSize = 0` 会退回「跟随字号」，那在 14px 字号下画成 14px——
+    // 比原生的叉大一圈，三个按钮挤在一起时很明显。
+    if (icon) iconSize = 10;
+  }
+  // 只画图标：系统按钮上没有文字，用户自己给了图标也一样。
+  if (!placementSet_) iconPlacement = 0;
+  if (!backgroundSet_) {
+    background = kNoColor;
+    borderRadius = 0;
+    paddingLeft = paddingRight = 0;
+    paddingTop = paddingBottom = 0;
+    // 系统按钮的宽度由标题栏给（默认 46）。`Button` 的 minWidth = 64 是为
+    // 普通按钮留的「够按」，在标题栏上它会把三个按钮撑成一排砖头。
+    minWidth = 0;
+  }
+  requestLayout();
+}
+
 Size Button::measureSelf(const Size& available) {
   (void)available;
   const int pixelSize = scale(fontSize);
@@ -1041,6 +1098,12 @@ void Button::drawSelf(Canvas& canvas) {
     const int iconPixels = scale(iconSize > 0 ? iconSize : fontSize + 4);
     box = placeIcon(canvas, *icon, iconPlacement, iconPixels, iconGap, content,
                     ink, dpi());
+    // `iconPlacement == 0` 是「只画图标」：此时 placeIcon 已经把整个内容区
+    // 给了图标、返回空矩形。继续往下走会用空矩形去 drawText——文本会被裁在
+    // 一个零宽框里，看起来像「文字不见了但也没报错」。
+    //
+    // 系统按钮（role）走的就是这条路，所以它们在 XML 里连 text 都不用写。
+    if (iconPlacement == 0) return;
   }
   if (text.empty()) return;
   canvas.drawText(text, box, ink, scale(fontSize), bold, textAlign);

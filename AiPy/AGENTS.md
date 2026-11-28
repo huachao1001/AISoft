@@ -344,26 +344,55 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 `close` / `search` / `settings` …），`ui.icon(name).source` 返回
 `"glyph"` / `"bitmap"` / `"vector"`——那是「分流真的发生了」的可验证形式。
 
-### `TitleBar`：便捷构造，不是新机制
+**系统按钮不必自己画。** `role="minimize" / "maximize" / "close"` 除了声明
+点击行为，还补齐外观：图标取自系统图标字体、只画图标、透明底、无内边距、
+不占最小宽度。所以一个像原生的最小化按钮就是一行：
 
-```python
-bar = ui.title_bar("我的应用")   # 标题 + 三个 role 按钮 + dragable
-bar = ui.title_bar()             # 也能事后设
-bar.show_close = False           # 摘掉关闭（默认按钮宽度会重算）
+```xml
+<Button role="minimize" width="46"/>
 ```
 
-它造出来就是**一个填好默认值的 `LinearLayout`**：`dragable = True`、一个
-`__tb_title` 标签、三个 `role` 分别是 `minimize` / `maximize` / `close` 的
-按钮。之后照常 `find("__tb_close")` 改外观、`add()` 塞搜索框。
+早先示例里写的是 `text="—"` / `text="□"` / `text="×"`——那等于让每个写
+标题栏的人重画一遍系统图标，而 `role` 就只剩一半作用（声明了行为，却把
+外观留给每个人自己拼）。
 
-为什么不做成一个新控件类型：那样「想要一个长得不一样的标题栏」就得写新的
-C++（这正是 AiUI 的问题，也是这个库存在的理由）。现在的形状让「现成」与
-「完全自己拼」是同一条路——`ui.title_bar()` 只是省掉八行样板。
+补的只是**用户没设过的**：`<Button role="close" icon="my.svg"/>` 画自己的
+图，`<Button role="close" background="#E81123"/>` 保留自己的红底——两种
+赋值顺序都成立。`Button` 用 `iconSet_` / `backgroundSet_` / `placementSet_`
+记住「这项用户设过」，`applyRoleDefaults()` 据此决定补哪几项。
 
-`TitleBar` 拦截自己的键（`title` / `show_*` / `button_width` /
-`title_icon`），其余交给基类——所以 `View::setProperty` 是 `virtual`。
-`title_icon` 与 `View::icon` 刻意分开：前者进标题标签，后者是「这个控件
-整体画什么」；共用一个会互相覆盖。
+### 标题栏：用户在 XML 里拼，库里没有这个控件
+
+```xml
+<LinearLayout id="bar" dragable="true" orientation="horizontal"
+              width="match" height="32" paddingLeft="12" background="#FFFFFF">
+  <TextView id="title" text="我的应用" width="match" bold="true"/>
+  <Button id="min"   role="minimize" width="46" height="match"/>
+  <Button id="max"   role="maximize" width="46" height="match"/>
+  <Button id="close" role="close"    width="46" height="match"/>
+</LinearLayout>
+```
+
+**没有 `TitleBar` 控件，也没有 `ui.title_bar()`。** 标题栏是「一个
+`dragable` 的容器 + 几个带 `role` 的按钮」，如此而已——想改配色、换顺序、
+把标题换成搜索框，全都只是改 XML。
+
+这条和 AiUI 的分界线就在这里：AiUI 里「能拖窗口」是
+`View::setDragWindow`、「最大化按钮」是标题栏类内部硬编码的三个按钮之一，
+所以想要一个长得不一样的标题栏就得写一个新的 C++ 类。这里四个属性
+（`dragable` / `role` / `resize` / 普通布局）就覆盖了全部行为。
+
+**`width="match"` 要自己写。** 不写时容器按内容撑开，右边留一大片空、
+三个按钮也不在右上角——症状是「这个窗口看着不像 Windows」，而没人会想到
+是宽度没写。库不替用户设这个默认值，因为一个「横排容器」不该预设自己
+要铺满。
+
+早先这里有过一个 `TitleBar` 类 + `ui.title_bar()`（把高度、按钮宽、图标
+尺寸填好）。删掉它的理由：**它让「现成」与「自己拼」变成两条路**，而后者
+才是这个库存在的意义；同时它让 `View::setProperty` 变成 `virtual`、在
+XML 里加了 `<TitleBar>` 标签、在属性表里加了七个只有它认的键——为一个
+便捷构造函数付了四条穿透整层的代价。现在 `role` 补外观（见上一节），
+那八行样板本身也不再需要背下来了。
 
 ### GDI+ 只启动、不关闭
 
@@ -904,7 +933,7 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`TitleBar`、示例关窗前不退出 |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

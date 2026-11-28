@@ -15,7 +15,7 @@
 // ── 与 AiUI 最本质的差别：行为是属性，不是子类 ──
 //
 // AiUI 里「能拖窗口」是 `View::setDragWindow`，「最大化按钮悬停弹吸附」是
-// `TitleBar` 内部硬编码的三个按钮之一。结果是：想要一个长得不一样的标题栏，
+// 标题栏类内部硬编码的三个按钮之一。结果是：想要一个长得不一样的标题栏，
 // 你得写一个新的 C++ 类。
 //
 // 这里反过来——**任何 View 都可以靠属性获得系统行为**：
@@ -377,9 +377,9 @@ class View : public std::enable_shared_from_this<View> {
   // 赋值要**做点事**（比如 `width = "wrap"` 要解析成 kWrapSize，改了要
   // requestLayout）。表里只放名字，语义留在这里。
   //
-  // virtual 是给 `TitleBar` 的：它有 `title` / `show_close` 这些字段，
-  // 而它们不属于「任何视图」，只属于「现成的标题栏」。表里仍然只有一份
-  // （`kViewProperties`），子类拦下来处理自己的键、其余交给基类。
+  // virtual 是给「子类拦自己的键」留的：`Button` 用它把 `role` 的默认外观
+  // 补齐。表里仍然只有一份（`kViewProperties`），子类拦下来处理自己的键、
+  // 其余交给基类。
   virtual bool setProperty(const std::string& name, const Value& value);
   virtual Value getProperty(const std::string& name) const;
 
@@ -482,6 +482,16 @@ class View : public std::enable_shared_from_this<View> {
   virtual void layoutChildren(const Rect& content);
   // 点击是否算命中本控件（按钮可在松开时确认仍在内部）
   virtual bool acceptsClick(int localX, int localY) const;
+  // `role` 被赋成一个系统按钮角色之后的外观补偿。
+  //
+  // 为什么放在这里而不是让脚本自己写：一个「最小化按钮」的全部意义就是
+  // 「长得像系统的最小化按钮、点了会最小化」。前半句不该由用户重复三遍
+  // （图标 + 只用图标 + 透明底 + 去掉内边距…），否则 `role` 就只是一半的
+  // 属性——**声明了行为，却把外观留给每个人自己拼**。
+  //
+  // 只补「用户没设过的」：已经给了 `icon` 的不会被盖掉，所以
+  // `role="close" icon="my.svg"` 仍然画自己的图。
+  virtual void applyRoleDefaults();
 
   Rect contentRect() const;
   // 扣掉 padding 后的可用空间
@@ -619,50 +629,6 @@ std::vector<std::string> iconNames();
 // `Icon::Source` 的脚本可见名字
 const char* iconSourceName(Icon::Source source);
 
-// ── TitleBar：现成的标题栏 ──
-//
-// ── 为什么它存在，而「标题栏该是拼出来的」仍然成立 ──
-//
-// 核心承诺是「任何 dragable 的容器 + 几个 role 按钮」就是一个标题栏，不需要
-// 专门类型。但**每一个应用都要写那八行**，而八行里有五个数值（高度、按钮
-// 宽度、图标尺寸、间距、图标位置）需要一致才像原生窗口。抄错一个的症状是
-// 「按钮偏了一点」，没人会为此报告。
-//
-// 所以它是一个**便捷构造函数**，不是新机制：它只是把那些字段填好、把按钮
-// 摆好，之后就是一个普通 GroupView。脚本照样能 `bar.find("close")` 拿到
-// 按钮改外观、`bar.add(...)` 塞进搜索框。不想要它就自己拼一个。
-class TitleBar : public GroupView {
- public:
-  TitleBar();
-  const char* kind() const override { return "titlebar"; }
-
-  // 按当前字段重建按钮。改 `show_minimize` / `show_maximize` / `show_close`
-  // 之后调它（构造时会调一次）。
-  void rebuildButtons();
-
-  // 标题栏自己的属性（`title` / `show_minimize` / `show_maximize` /
-  // `show_close` / `button_width` / `icon`）。其余交给 `GroupView`。
-  bool setProperty(const std::string& name, const Value& value) override;
-  Value getProperty(const std::string& name) const override;
-
-  // 按钮是否出现。为什么是三个布尔而不是「一个列表」：这三个是固定的系统
-  // 角色，脚本里只会问「要不要关窗按钮」，不会问「第四个自定义按钮」——
-  // 后者直接 `add` 一个普通按钮并设 role 即可。
-  bool showMinimize = true;
-  bool showMaximize = true;
-  bool showClose = true;
-
-  // 标题文字。改它比 `find("title").text = ...` 短，而这是最常见的操作。
-  std::string title;
-
-  // 按钮宽度（设计值）。高度恒等于标题栏高度，所以只给一个。
-  int buttonWidth = 46;
-  // 标题左侧的图标（应用图标）。空表示只有文字。
-  IconPtr titleIcon;
-  // 标题图标尺寸（0 = 不显示）。
-  int titleIconSize = 16;
-};
-
 // ── 叶子控件 ──
 
 // 纯文本。`text` 里的 "\n" 换行（每行独立测宽，取最大）。
@@ -681,6 +647,17 @@ class Button : public View {
   const char* kind() const override { return "button"; }
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  void applyRoleDefaults() override;
+
+ private:
+  // 用户是否**显式**设过这两项。`role` 的默认外观只补没设过的，
+  // 所以 `<Button icon="x.svg" role="close"/>` 与
+  // `<Button role="close" icon="x.svg"/>` 结果相同——两种顺序都该赢的
+  // 是用户写的那个值。
+  bool iconSet_ = false;
+  bool backgroundSet_ = false;
+  bool placementSet_ = false;
 };
 
 // 单行输入框。真的能收字符、能显示并移动光标——「能打字」是输入框唯一的
@@ -758,8 +735,8 @@ class Window : public std::enable_shared_from_this<Window> {
   // `WM_NCCALCSIZE` 把标题栏那条收回客户区——后者与边框无关。
   //
   // 所以现在的语义：True = 系统标题栏（显示标题文字与系统按钮）；
-  // False = 隐藏系统标题栏，客户区从窗口最顶端开始，由 `TitleBar` 或任意
-  // `dragable` 容器自己画。
+  // False = 隐藏系统标题栏，客户区从窗口最顶端开始，由任意 `dragable`
+  // 容器自己画。
   bool systemFrame = true;
   // 无边框窗口：真的去掉 WM_CAPTION/WS_THICKFRAME（全屏、弹窗、启动画面）。
   // 与 systemFrame 正交：`edgeless = True` 时边框与标题栏都没了，拖动与

@@ -197,15 +197,6 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("icon_size"),
     AIPY_UI_PROP("icon_gap"),
     AIPY_UI_PROP("icon_placement"),
-    // ── TitleBar（其余视图上它们没有效果，写进来不报错只是为了 XML/脚本
-    //    用同一个属性表；具体语义在 `TitleBar::setProperty` 里）──
-    AIPY_UI_PROP("title"),
-    AIPY_UI_PROP("show_minimize"),
-    AIPY_UI_PROP("show_maximize"),
-    AIPY_UI_PROP("show_close"),
-    AIPY_UI_PROP("button_width"),
-    AIPY_UI_PROP("title_icon"),
-    AIPY_UI_PROP("title_icon_size"),
     // ── 只读几何 ──
     {"bounds", [](const Value& self) {
        ViewPtr view = viewOf(self);
@@ -822,7 +813,6 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "label") return std::make_shared<Label>();
   if (kind == "button") return std::make_shared<Button>();
   if (kind == "input") return std::make_shared<Input>();
-  if (kind == "titlebar") return std::make_shared<TitleBar>();
   return ViewPtr();
 }
 

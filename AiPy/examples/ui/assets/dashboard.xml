@@ -14,9 +14,9 @@
      的按钮」，没有任何「标题栏控件」。把 id="bar" 那个 LinearLayout 换成
      FrameLayout、竖着放、或者拆成两段，拖动照样能用。
 
-  2. **role 就是系统按钮的声明**：`role="maximize"` 的那个按钮会被系统当成
-     最大化按钮（悬停弹贴靠浮层），另两个由本库在点击时执行。不需要在脚本里
-     写 on_click。
+  2. **role 同时管外观与行为**：`role="maximize"` 的那个按钮不只被系统当成
+     最大化按钮（悬停弹贴靠浮层），它的图标、透明底、尺寸也由 role 补齐——
+     一个字都不用写。另两个的点击由本库执行。
 
   3. **weight="1" 是唯一的「占满剩余空间」写法**：内容区吃掉标题栏之外的全部
      高度，所以窗口拉伸时它跟着变。
@@ -25,14 +25,20 @@
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7">
 
-  <!-- 标题栏 -->
+  <!-- 标题栏：自己拼。一个 dragable 的横排容器 + 三个带 role 的按钮 -->
   <LinearLayout id="bar" dragable="true" orientation="horizontal"
-                padding="8" align="center" background="#FFFFFF">
+                width="match" height="32" paddingLeft="8" align="center"
+                background="#FFFFFF">
     <TextView id="title" text="属性驱动的窗口" weight="1"/>
-    <!-- role 只在 XML 里声明，点击由窗口执行，脚本一行都不用写 -->
-    <Button id="min" text="—" role="minimize" width="36"/>
-    <Button id="max" text="□" role="maximize" width="36"/>
-    <Button id="close" text="×" role="close" width="36"/>
+    <!--
+      三个系统按钮只声明 role，**图标由系统给**——最小化是一条横线、
+      最大化是一个方框、关闭是一个叉，都来自系统图标字体（`ui.icon`）。
+      早先这里写的是 text="—" / "□" / "×"，那等于让每个写标题栏的人
+      自己画一遍系统图标，而这正是 Icon 要解决的重复。
+    -->
+    <Button id="min" role="minimize" width="46" height="match"/>
+    <Button id="max" role="maximize" width="46" height="match"/>
+    <Button id="close" role="close" width="46" height="match"/>
   </LinearLayout>
 
   <!-- 内容区：weight=1 吃掉标题栏之外的全部高度 -->

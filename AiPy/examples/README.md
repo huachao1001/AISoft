@@ -136,7 +136,7 @@ launcher 却以为是新脚本的问题。
 | `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
 | `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
 | `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
-| `ui/` | `dashboard.py` `xml_layout.py` `titlebar.py` + `assets/*.xml` `assets/logo.svg` | 界面写进 XML、打包成资源、运行时加载；`titlebar.py` 演示隐藏系统标题栏（边框保留）+ `ui.title_bar()` + 图标三种来源；三份都关窗前不退出 |
+| `ui/` | `dashboard.py` `xml_layout.py` `titlebar.py` + `assets/*.xml` `assets/logo.svg` | 界面写进 XML、打包成资源、运行时加载；`titlebar.py` 演示隐藏系统标题栏（边框保留）+ 在 XML 里自己拼标题栏 + 图标三种来源；三个系统按钮只写 `role`，图标由系统给；三份都关窗前不退出 |
 | `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
 ## 库的示例在哪

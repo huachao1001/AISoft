@@ -17,16 +17,20 @@
      这条边界是刻意的：XML 里塞不进函数，硬加一套「事件名到函数名」的
      映射等于发明一个只有半截能力的语言。
   4. `dragable="true"` 与 `role="maximize"` 也是属性——标题栏照样是拼出来的。
+     `role` 连外观一起管：三个系统按钮的图标来自系统图标字体，不用自己写
+     字符（早先写的是 `text="×"`，那等于每个人重画一遍系统图标）。
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7">
 
-  <!-- 标题栏：一个 dragable 的容器 + 三个带 role 的按钮 -->
+  <!-- 标题栏：自己拼。一个 dragable 的容器 + 三个带 role 的按钮 -->
   <LinearLayout id="bar" dragable="true" orientation="horizontal"
-                padding="8" align="center" background="#FFFFFF">
+                width="match" height="32" paddingLeft="8" align="center"
+                background="#FFFFFF">
     <TextView id="title" text="XML 布局" textSize="15" weight="1"/>
-    <Button id="min" text="—" role="minimize" width="36"/>
-    <Button id="max" text="□" role="maximize" width="36"/>
-    <Button id="close" text="×" role="close" width="36"/>
+    <!-- role 同时决定外观与行为：图标来自系统字体，点击由窗口执行 -->
+    <Button id="min" role="minimize" width="46" height="match"/>
+    <Button id="max" role="maximize" width="46" height="match"/>
+    <Button id="close" role="close" width="46" height="match"/>
   </LinearLayout>
 
   <!-- 内容区：吃掉剩下的高度 -->
