@@ -250,18 +250,48 @@ AiUI 里「能拖窗口」是 `View::setDragWindow`、「最大化按钮」是�
 `GroupView` 是 Linear（按主轴排队），两者的差别只有 `layoutChildren`。没有
 `ViewGroup` ——「有没有子视图」是数据，不是类型。
 
-**平台切分**：`view.cpp` / `window.cpp` 是纯 C++（布局、命中、事件、属性），
-`ui.h` 里的 `Canvas` 是抽象绘制接口，`native_win32.cpp` 是唯一的平台文件
-（HWND、消息循环、GDI+）。换平台写一个新的 `native_*.cpp` 即可。
+**平台切分是两组入口，不是一个文件**（`src/libs/ui/src/native.h`）：
 
-绘制后端当前只有 GDI+（Windows 专有）。**「跨平台」与「基于 GDI+」不能同时
-成立**，这是刻意的取舍：先把 Windows 上做到能用，接口留干净，将来需要 Linux
-时再写 `native_cairo.cpp`。
+| 层 | 入口 | 平台文件 |
+|---|---|---|
+| 窗口 | `createWindow` / `runLoop` / `setTitle` / `applyFrame` / `setWindowIcon` / `setTimer` / `frameInsets` / `hitTest` | `native_win32.cpp` |
+| 绘制 | `Offscreen` / `Canvas` / `measureText` / `lineHeight` / `Image` / `platformIcon` / `rasterizeIcon` | `native_gdiplus.cpp` |
 
-**保留系统外框**（`WS_CAPTION` + `WS_THICKFRAME`），只在 `WM_NCCALCSIZE` 里
-把标题栏那一条划进客户区。这样投影、圆角、贴边吸附、边缘缩放全部由系统
-提供，只需自绘内容。改成 `WS_POPUP` 全自绘意味着上面那些都要自己重做，而
-它们正是用户对「一个窗口」的全部肌肉记忆。
+一个平台 = **两个文件**。为什么切开：这两层换的理由完全不同——从 GDI+ 换到
+Cairo/Skia 只动绘制层，从 Win32 换到 X11 只动窗口层。合成一个文件时那条
+边界只存在于注释里，实际改动永远会越界。
+
+`Image` 声明在 `aipy::ui` 而不是 `aipy::ui::native`：它是 `Canvas::drawImage`
+的参数类型，而 `Canvas` 是 `ui` 的**契约**——放在 namespace 里会让契约依赖
+实现。`native::loadImage` 返回 `std::shared_ptr<Image>`：`Image` 在
+`native.h` 里是不完整类型，删除器必须在定义它的那个编译单元生成。
+
+`native_gdiplus.cpp` 是全库**唯一** include `<gdiplus.h>` 的文件。绘制后端
+当前只有 GDI+（Windows 专有）——**「跨平台」与「基于 GDI+」不能同时成立**，
+这是刻意的取舍：先把 Windows 上做到能用，接口留干净，将来需要 Linux 时再写
+`native_cairo.cpp`，窗口层一行都不用动。
+
+**「无标题栏」与「无边框」是两个开关。**
+
+```python
+win.system_frame = False   # 隐藏系统标题栏：那一条还给客户区
+win.edgeless = True        # 真无边框：WS_POPUP，边框样式位全删
+```
+
+前者保留 `WS_CAPTION | WS_THICKFRAME`，只让 `WM_NCCALCSIZE` 把 `rc.top` 让出来
+（先调 `DefWindowProcW` 算出默认客户区，再**只改 top**）。所以投影、圆角、
+贴边吸附、八向缩放全部由系统提供，只需自绘那条标题栏。后者才是全屏/启动
+画面要的东西——代价是上面那些全要自己重做。
+
+这条踩过：一开始把 `system_frame = False` 实现成 `WS_POPUP`，用户当场报
+「我说的无标题栏，不是无边框啊」。两个语义混在一个开关里，实现方会自然选
+更"彻底"的那个，而那是错的。顶部那 8 像素缩放带因此要自补
+（`topResizeWidth`）——标题栏让出去之后系统不再给那一带。
+
+**`win.frame_insets()` 才是「边框还在」的可验证形式**，不是 `hit_test`。
+`hit_test` 只遍历 View 树，看不见原生边框——`system_frame = False` 之后边缘
+坐标照样返回 `client`。`frame_insets()` 返回系统真的扣了多少（左/上/右/下）：
+隐藏标题栏后上为 0，其余三条**必须仍然 > 0**。`aipy_lib_ui` 用它钉住这条。
 
 **最大化按钮走 `HTMAXBUTTON`，但点击自己接住**：交给 `DefWindowProc` 会让
 系统画一个丑的按下态、而且不会真的最大化。所以 `WM_NCLBUTTONDOWN/UP` 消费
@@ -285,6 +315,72 @@ AiUI 里「能拖窗口」是 `View::setDragWindow`、「最大化按钮」是�
 `L"EDIT"` 之类的系统控件窗口类就报错并说明原因。为什么不跑起来看有几个
 原生控件：那要看窗口树，而原生控件的外观在不同 Windows 版本上不同，测试里
 没法定量；静态判据在这里恰好更准。
+
+### 图标：三种来源，一个属性
+
+```python
+btn.icon = ui.icon("close")      # 系统图标字体里的码位
+btn.icon = ui.icon("logo.png")   # 位图（WIC 解码）
+btn.icon = ui.icon("logo.svg")   # 矢量（SVG 路径子集）
+win.icon = ui.icon("logo.svg")   # 任务栏图标，同一套类型
+```
+
+**一个 `Icon` 类型装三种来源**（`kGlyph` / `kBitmap` / `kVector`），因为对
+使用者来说它们没有区别：都是「一个可以画进矩形的东西」。分成三个类型会
+逼脚本记住「这个属性接受哪种」——而 `icon="close"` 与 `icon="logo.svg"`
+在同一次赋值里应该长得一样。
+
+分流规则只有一条：**先按原名查，再按去后缀的名字查**。`logo.png` →
+资源 `logo`；无后缀时看内容首字节 `<` 判 SVG，否则走位图解码。
+
+**系统字形优先、内置矢量兜底**：`Canvas::drawGlyph` 返回 `bool`，用
+Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失或字形
+不存在时退回手搓几何（`Symbol::fallback`）。为什么不像常见做法那样只用手
+搓：系统字体是矢量的、随 DPI 自动缩放、与系统其他应用的按钮视觉一致；但
+它**不能是唯一路径**——Windows Server Core 与精简镜像里没有那个字体，
+那时候图标会全变成空白方块。
+
+`ui.icons()` 列的是全部内置名（`minimize` / `maximize` / `restore` /
+`close` / `search` / `settings` …），`ui.icon(name).source` 返回
+`"glyph"` / `"bitmap"` / `"vector"`——那是「分流真的发生了」的可验证形式。
+
+### `TitleBar`：便捷构造，不是新机制
+
+```python
+bar = ui.title_bar("我的应用")   # 标题 + 三个 role 按钮 + dragable
+bar = ui.title_bar()             # 也能事后设
+bar.show_close = False           # 摘掉关闭（默认按钮宽度会重算）
+```
+
+它造出来就是**一个填好默认值的 `LinearLayout`**：`dragable = True`、一个
+`__tb_title` 标签、三个 `role` 分别是 `minimize` / `maximize` / `close` 的
+按钮。之后照常 `find("__tb_close")` 改外观、`add()` 塞搜索框。
+
+为什么不做成一个新控件类型：那样「想要一个长得不一样的标题栏」就得写新的
+C++（这正是 AiUI 的问题，也是这个库存在的理由）。现在的形状让「现成」与
+「完全自己拼」是同一条路——`ui.title_bar()` 只是省掉八行样板。
+
+`TitleBar` 拦截自己的键（`title` / `show_*` / `button_width` /
+`title_icon`），其余交给基类——所以 `View::setProperty` 是 `virtual`。
+`title_icon` 与 `View::icon` 刻意分开：前者进标题标签，后者是「这个控件
+整体画什么」；共用一个会互相覆盖。
+
+### GDI+ 只启动、不关闭
+
+`GdiplusStartup` 每进程一次；**不调 `GdiplusShutdown`**。
+
+一开始用 `std::atexit` 收尾，结果产物退出时 `0xC0000005`：`atexit` 的处理
+函数与静态析构按反序跑，GDI+ 收尾先跑，随后脚本持有的 `Icon`（内含
+`Gdiplus::Bitmap`）析构进一个已经关掉的 GDI+。也不能挂在「最后一个窗口销毁
+时」——窗口关掉之后脚本还要打印、写文件，那时任何一次文本度量都会崩。
+
+GDI+ 的全局状态只有几十 KB，进程退出由系统回收。少一个收尾函数，换掉一整类
+只在退出时出现的崩溃。
+
+同一处还踩了一个：**WIC 是 COM 组件**，没有 `CoInitializeEx` 时
+`CoCreateInstance` 返回 `CO_E_NOTINITIALIZED`，症状是「PNG 图标一造就崩，
+没有任何错误消息」（异常在脚本层之外）。所以 `ensureRuntime` 里连 COM 一起
+初始化，用 `RPC_E_CHANGED_MODE` 容忍脚本已经在 STA 里。
 
 ### XML 布局：编成资源，运行时解析
 
@@ -808,7 +904,7 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、示例关窗前不退出 |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`TitleBar`、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

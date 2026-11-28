@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `ui.icon("logo.svg")` 读的就是这一份。
+
+  ── 为什么图标示例用矢量而不是 PNG ──
+
+  PNG 在仓库里是一坨二进制，看 diff 只能看出「文件变了」；而这里的 SVG 是
+  十几行文本，改一个数字就能看出形状怎么变。两种都支持（`icon="x.png"`
+  走位图），但示例选能读的那一种。
+
+  ── 这个解析器支持的子集 ──
+
+  `M L H V C S Q T A Z`（大小写都认，`A` 拆成三次贝塞尔），加上
+  `<rect>` / `<circle>` / `<line>` / `<polyline>` / `<polygon>`。
+  `fill="none"` 表示描边，颜色由控件的 `foreground` 决定——所以同一个图标
+  在深色主题里自动变白。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <!-- 一个盒子：外框 + 盖子上的一条缝 -->
+  <path d="M4 9 L4 19 L20 19 L20 9"/>
+  <path d="M3 5 L21 5 L21 9 L3 9 Z"/>
+  <path d="M12 5 L12 9"/>
+</svg>

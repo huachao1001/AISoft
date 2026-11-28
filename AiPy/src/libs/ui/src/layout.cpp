@@ -366,6 +366,9 @@ const Tag kTags[] = {
     {"TextView", "label"},    {"Label", "label"},  {"Text", "label"},
     {"Button", "button"},     {"InputBox", "input"}, {"EditText", "input"},
     {"Input", "input"},
+    // 现成的标题栏：标签名与 ui.title_bar() 同一个词。它只是个填好了
+    // 默认值的 GroupView，所以 XML 里能直接写子节点（搜索框、菜单按钮）。
+    {"TitleBar", "titlebar"}, {"titlebar", "titlebar"},
 };
 
 const char* kindOf(const std::string& name) {
@@ -422,6 +425,18 @@ const char* propertyOf(const std::string& name) {
       {"role", "role"},               {"x", "x"},
       {"y", "y"},                     {"padding", "padding"},
       {"margin", "margin"},
+      // ── 图标 ──
+      {"icon", "icon"},               {"iconSize", "icon_size"},
+      {"icon_size", "icon_size"},     {"iconGap", "icon_gap"},
+      {"icon_gap", "icon_gap"},       {"iconPlacement", "icon_placement"},
+      {"icon_placement", "icon_placement"},
+      // ── TitleBar ──
+      {"title", "title"},             {"showMinimize", "show_minimize"},
+      {"show_minimize", "show_minimize"},
+      {"showMaximize", "show_maximize"},
+      {"show_maximize", "show_maximize"},
+      {"showClose", "show_close"},     {"show_close", "show_close"},
+      {"buttonWidth", "button_width"}, {"button_width", "button_width"},
   };
   for (const auto& entry : kAliases) {
     if (name == entry.alias) return entry.canonical;
@@ -437,7 +452,8 @@ const char* propertyOf(const std::string& name) {
 // `"false"` 这个非空字符串在 `toBool()` 里是 True。这是一个真实会踩的坑。
 Value attributeValue(const std::string& name, const std::string& text) {
   if (name == "bold" || name == "visible" || name == "enabled" ||
-      name == "dragable") {
+      name == "dragable" || name == "show_minimize" ||
+      name == "show_maximize" || name == "show_close") {
     if (text == "false" || text == "0" || text == "no") return Value(false);
     return Value(true);
   }
@@ -542,7 +558,15 @@ ViewPtr buildNode(const Node& node, const std::string& origin,
   if (!sawText) {
     // 去首尾空白，但保留内部换行：多行文案只能靠子文本节点写。
     const std::string text = trim(node.text);
-    if (!text.empty()) view->text = text;
+    if (!text.empty()) {
+      // <TitleBar>我的应用</TitleBar> 写的是**标题**而不是控件文字：
+      // 标题栏自己不画字（它交给子标签），所以 	ext 在这里没有意义。
+      if (kind == std::string("titlebar")) {
+        view->setProperty("title", Value(text));
+      } else {
+        view->text = text;
+      }
+    }
   }
 
   for (const Node& child : node.children) {

@@ -1,36 +1,39 @@
-// Win32 后端：建窗口、翻译消息、GDI+ 绘制。
+// Win32 窗口后端：建窗口、翻译消息、设置外框。
 //
-// ── 全线宽字符 API ──
+// ── 这个文件只管「窗口」，不管「画」 ──
 //
-// 脚本里的文本是 UTF-8，而 ANSI 版 API（CreateWindowExA 等）按系统代码页
-// 解释，中文用户名、中文标题都会失败或乱码。所以这里一律 W 版，UTF-8 只在
-// 进出脚本的边界上转换。
+// 绘制（`Canvas`、离屏位图、字体、PNG 解码）全在 `native_gdiplus.cpp`。这里
+// 出现 `HDC` / `HBITMAP` / `Gdiplus::` 就说明职责又漏回来了——那些东西属于
+// 图形 API，不属于 HWND 与消息循环。
 //
-// ── 保留系统外框，只把标题栏划给客户区 ──
+// ── 无标题栏 ≠ 无边框 ──
 //
-// 样式保留 `WS_CAPTION | WS_THICKFRAME`，只在 `WM_NCCALCSIZE` 里把标题栏那
-// 一条划进客户区。这样投影、圆角、贴边吸附、边缘缩放全部由系统提供，我们只
-// 需自绘内容。
+// 这是本文件最容易被误解的一处，也是踩过的坑：
 //
-// 不要改成 `WS_POPUP` 全自绘：上面那些都要自己重做，而它们正是用户对「一个
-// 窗口」的全部肌肉记忆。
+//   `system_frame = True`   系统标题栏（显示标题与系统按钮）
+//   `system_frame = False`  隐藏**标题栏**，保留**边框**
+//   `edgeless = True`       真的无边框（WS_POPUP）
+//
+// 三者完全正交。默认样式保留 `WS_CAPTION | WS_THICKFRAME`——DWM 靠它给
+// 投影、系统圆角、贴边吸附，窗口过程靠它拿到八向缩放的非客户区。**隐藏
+// 标题栏的做法是在 `WM_NCCALCSIZE` 里让客户区顶边对齐窗口顶边**，不是删
+// 样式位。删了样式位，投影与圆角一起消失，而那正是用户对「一个窗口」的
+// 全部肌肉记忆。
+//
+// 样板是 AiUI / PyUI 的 `adjustClient`：先让 `DefWindowProc` 按样式算出默认
+// 客户区（四边已扣掉边框），再把顶边抬到窗口顶。左右与底部仍是非客户区，
+// 所以缩放、光标、阴影一个都不用自己实现。
 #include "native.h"
 
 #include <algorithm>
 #include <string>
-#include <vector>
 
 #if defined(_WIN32)
 
 #include <windows.h>
-// GDI+ 的头要用 objidl.h 里的 IStream，而 WIN32_LEAN_AND_MEAN 把 ole2.h
-// 排除了，所以必须先自己 include 它——否则 GdiplusFlat.h 里几十个
-// 「未定义的标识符 IStream」。
-#include <objidl.h>
-#include <gdiplus.h>
 #include <windowsx.h>
 
-#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "user32.lib")
 
 namespace aipy {
 namespace ui {
@@ -42,8 +45,8 @@ constexpr const wchar_t* kStateProp = L"AiPyUiState";
 
 // ── UTF-8 ⇄ UTF-16 ──
 //
-// 不复用 fsutil 里的那份：那语义上是「路径转换」，这里要的是「界面文本」，
-// 两者将来可能分道（界面要做 IDN 归一之类）。重复几十字节，换两个库各自演进。
+// 脚本里的文本是 UTF-8，而 ANSI 版 API（CreateWindowExA 等）按系统代码页
+// 解释，中文用户名、中文标题都会失败或乱码。所以这里一律 W 版。
 std::wstring toWide(const std::string& utf8) {
   if (utf8.empty()) return std::wstring();
   const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
@@ -55,217 +58,17 @@ std::wstring toWide(const std::string& utf8) {
   return wide;
 }
 
-std::string toUtf8(const std::wstring& wide) {
-  if (wide.empty()) return std::string();
-  const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
-                                         static_cast<int>(wide.size()), nullptr, 0,
-                                         nullptr, nullptr);
-  if (needed <= 0) return std::string();
-  std::string narrow(static_cast<std::size_t>(needed), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
-                      &narrow[0], needed, nullptr, nullptr);
-  return narrow;
-}
-
 int scaleFor(int dpi) { return dpi <= 0 ? 96 : dpi; }
 int px(int design, int dpi) {
   return static_cast<int>(static_cast<long long>(design) * scaleFor(dpi) / 96);
 }
-
-// ── GDI+ 生命周期 ──
-//
-// GdiplusStartup 每进程一次。多个窗口各自 startup/shutdown 会互相踩（后一个
-// shutdown 把前一个的 token 弄失效）。
-ULONG_PTR g_token = 0;
-bool g_started = false;
-
-// 进程退出时收尾。放在 atexit 而不是「最后一个窗口销毁时」：窗口关掉之后
-// 脚本可能还要写文件、弹诊断，那时不该把 GDI+ 拆掉——而拆早了任何一次文本
-// 度量都会崩。
-void shutdownGdiplus() {
-  if (!g_started) return;
-  Gdiplus::GdiplusShutdown(g_token);
-  g_token = 0;
-  g_started = false;
-}
-
-Gdiplus::Color toGdi(Color color) {
-  // 我们的 Color 是 0xAARRGGBB；GDI+ 的构造函数参数顺序也是 a,r,g,b。
-  return Gdiplus::Color(static_cast<BYTE>((color >> 24) & 0xFF),
-                        static_cast<BYTE>((color >> 16) & 0xFF),
-                        static_cast<BYTE>((color >> 8) & 0xFF),
-                        static_cast<BYTE>(color & 0xFF));
-}
-
-BYTE alphaOf(Color color) { return static_cast<BYTE>((color >> 24) & 0xFF); }
-
-// 字体族：优先中文界面字体，退回系统默认。
-//
-// 为什么写死几个候选：`FontFamily(L"Segoe UI")` 在只装了中文语言包的机器上
-// 建不出来（GDI+ 会返回失败，字体退化成默认），字号看起来偏小。微软雅黑是
-// Windows 7 之后的中文界面标准字体，先试它。
-const wchar_t* pickFamily() {
-  static const wchar_t* kCandidates[] = {L"Microsoft YaHei UI",
-                                         L"Microsoft YaHei", L"Segoe UI",
-                                         L"SimSun"};
-  static const wchar_t* chosen = nullptr;
-  if (chosen != nullptr) return chosen;
-  for (const wchar_t* candidate : kCandidates) {
-    Gdiplus::FontFamily family(candidate);
-    if (family.IsAvailable()) {
-      chosen = candidate;
-      return chosen;
-    }
-  }
-  chosen = L"Segoe UI";
-  return chosen;
-}
-
-// 像素字号 → GDI+ 的磅值。
-//
-// 这是个经典错位：GDI+ 的 Font 用磅（1/72 英寸），而设计值给的是 96 DPI 下的
-// 像素。直接拿像素当磅会让字看着小 25%。
-Gdiplus::REAL pointsFor(int pixelSize) {
-  return static_cast<Gdiplus::REAL>(pixelSize) * 72.0f / 96.0f;
-}
-
-// ── 画布的 GDI+ 实现 ──
-
-class GdiplusCanvas : public Canvas {
- public:
-  explicit GdiplusCanvas(Gdiplus::Graphics* graphics) : graphics_(graphics) {}
-
-  void fillRect(const Rect& area, Color color) override {
-    if (area.isEmpty() || alphaOf(color) == 0) return;
-    Gdiplus::SolidBrush brush(toGdi(color));
-    graphics_->FillRectangle(&brush, area.left, area.top, area.width(), area.height());
-  }
-
-  void fillRoundRect(const Rect& area, int radius, Color color) override {
-    if (area.isEmpty() || alphaOf(color) == 0) return;
-    // radius <= 0 时退化成直角：调用方可能把 borderRadius 设为 0。
-    const int arc = std::min({std::max(0, radius) * 2, area.width(), area.height()});
-    if (arc <= 0) {
-      fillRect(area, color);
-      return;
-    }
-    Gdiplus::SolidBrush brush(toGdi(color));
-    Gdiplus::GraphicsPath path;
-    addRoundRect(path, area, arc);
-    graphics_->FillPath(&brush, &path);
-  }
-
-  void strokeRoundRect(const Rect& area, int radius, int thickness,
-                       Color color) override {
-    if (area.isEmpty() || alphaOf(color) == 0 || thickness <= 0) return;
-    Gdiplus::Pen pen(toGdi(color), static_cast<Gdiplus::REAL>(thickness));
-    // 描边往内收半个线宽，否则线会压到相邻视图上。
-    const int half = thickness / 2;
-    Rect box = area.inset(half, half, half, half);
-    if (box.isEmpty()) return;
-
-    const int arc = std::min({std::max(0, radius) * 2, box.width(), box.height()});
-    if (arc <= 0) {
-      graphics_->DrawRectangle(&pen, box.left, box.top, box.width(), box.height());
-      return;
-    }
-    Gdiplus::GraphicsPath path;
-    addRoundRect(path, box, arc);
-    graphics_->DrawPath(&pen, &path);
-  }
-
-  void drawLine(int x1, int y1, int x2, int y2, int thickness,
-                Color color) override {
-    if (alphaOf(color) == 0 || thickness <= 0) return;
-    Gdiplus::Pen pen(toGdi(color), static_cast<Gdiplus::REAL>(thickness));
-    graphics_->DrawLine(&pen, x1, y1, x2, y2);
-  }
-
-  void drawText(const std::string& utf8, const Rect& box, Color color,
-                int fontSize, bool bold, int align) override {
-    if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
-    const std::wstring wide = toWide(utf8);
-    if (wide.empty()) return;
-
-    Gdiplus::Font font(pickFamily(), pointsFor(fontSize),
-                       bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                       Gdiplus::UnitPoint);
-    if (!font.IsAvailable()) return;
-    Gdiplus::SolidBrush brush(toGdi(color));
-
-    Gdiplus::StringFormat format;
-    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    format.SetAlignment(align == 1 ? Gdiplus::StringAlignmentCenter
-                                   : (align == 2 ? Gdiplus::StringAlignmentFar
-                                                 : Gdiplus::StringAlignmentNear));
-    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    // 不裁字：超出 box 的文本仍要画出来（调用方已用 pushClip 控范围）。
-    // 让 GDI+ 自己截断会把「最后一行只差一个像素」变成「整个字没了」。
-    format.SetTrimming(Gdiplus::StringTrimmingNone);
-
-    const Gdiplus::RectF layout(
-        static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
-        static_cast<Gdiplus::REAL>(box.width()), static_cast<Gdiplus::REAL>(box.height()));
-    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), &font,
-                          layout, &format, &brush);
-  }
-
-  void fillEllipse(const Rect& area, Color color) override {
-    if (area.isEmpty() || alphaOf(color) == 0) return;
-    Gdiplus::SolidBrush brush(toGdi(color));
-    graphics_->FillEllipse(&brush, area.left, area.top, area.width(), area.height());
-  }
-
-  void pushClip(const Rect& area) override {
-    states_.push_back(graphics_->Save());
-    if (area.isEmpty()) {
-      // 空裁剪：initon 成「什么都不画」。GDI+ 里宽高 0 的 SetClip 行为未定义，
-      // 所以给一个空的矩形区域（坐标在窗口外）。
-      graphics_->SetClip(Gdiplus::Rect(0, 0, 0, 0), Gdiplus::CombineModeIntersect);
-      return;
-    }
-    graphics_->SetClip(Gdiplus::Rect(area.left, area.top, area.width(), area.height()),
-                       Gdiplus::CombineModeIntersect);
-  }
-
-  void popClip() override {
-    if (states_.empty()) return;
-    graphics_->Restore(states_.back());
-    states_.pop_back();
-  }
-
-  void translate(int dx, int dy) override {
-    graphics_->TranslateTransform(static_cast<Gdiplus::REAL>(dx),
-                                  static_cast<Gdiplus::REAL>(dy));
-  }
-
- private:
-  // 四段弧 + 四条直线。用整型半径避免弧与直线接缝处露白（GDI+ 的浮点弧在
-  // 小数坐标上会留半个像素的缝）。
-  static void addRoundRect(Gdiplus::GraphicsPath& path, const Rect& area, int arc) {
-    const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(area.left);
-    const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(area.top);
-    const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(area.width());
-    const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(area.height());
-    const Gdiplus::REAL d = static_cast<Gdiplus::REAL>(arc);
-    path.AddArc(x, y, d, d, 180.0f, 90.0f);
-    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
-    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
-  }
-
-  Gdiplus::Graphics* graphics_;
-  std::vector<Gdiplus::GraphicsState> states_;
-};
 
 // ── 窗口状态 ──
 
 struct WindowState {
   Window* window = nullptr;
   HWND handle = nullptr;
-  HDC memoryDc = nullptr;
-  HBITMAP bitmap = nullptr;
+  Offscreen* offscreen = nullptr;
   int width = 0;
   int height = 0;
   bool running = true;
@@ -276,6 +79,8 @@ struct WindowState {
   // 不交给 DefWindowProc——它会把按钮画成一个系统按下态（看起来像多出一个丑
   // 按钮），而且不会真的最大化。
   bool maxButtonDown = false;
+  // 当前窗口图标。换图标时先设新的、再销毁旧的，所以两个指针分开。
+  void* icon = nullptr;
 };
 
 // 从 HWND 取回 WindowState。用 SetProp 而不是全局 map：窗口销毁时属性自动
@@ -285,17 +90,45 @@ WindowState* stateOf(HWND handle) {
 }
 
 // 释放一份窗口状态。只由「窗口已经销毁、消息循环也已经退出」的两处调用，
-// 所以不需要幂等——但也不做 RemovePropW：窗口销毁时系统已经把属性摘掉了，
-// 而此刻那个 HWND 值理论上可能被复用给别的窗口，再去摘会摘错人。
+// 所以不做 RemovePropW：窗口销毁时系统已经把属性摘掉了，而此刻那个 HWND 值
+// 理论上可能被复用给别的窗口，再去摘会摘错人。
 void destroyState(WindowState* state) {
   if (state == nullptr) return;
   if (state->window != nullptr) state->window->setNativeHandle(nullptr);
   state->window = nullptr;
-  if (state->bitmap != nullptr) DeleteObject(state->bitmap);
-  if (state->memoryDc != nullptr) DeleteDC(state->memoryDc);
-  state->bitmap = nullptr;
-  state->memoryDc = nullptr;
+  destroyOffscreen(state->offscreen);
+  state->offscreen = nullptr;
+  if (state->icon != nullptr) destroyPlatformIcon(state->icon);
+  state->icon = nullptr;
   delete state;
+}
+
+// 整窗重画。绘制本身全在绘制后端，这里只负责「什么时候画」。
+void repaint(HWND handle, WindowState* state) {
+  if (state == nullptr || state->window == nullptr) return;
+  presentOffscreen(state->offscreen, handle, state->window);
+}
+
+// ── 窗口样式 ──
+//
+// 三个开关组合成样式位。抽成函数是因为它有两处调用：建窗口时，以及脚本改
+// `system_frame` / `edgeless` 之后重设时。两处各写一遍必然有一处漏掉某个位。
+DWORD windowStyle(const Window* window) {
+  if (window->edgeless) {
+    DWORD style = WS_POPUP | WS_CLIPCHILDREN;
+    if (window->resizable) style |= WS_THICKFRAME;
+    if (window->minimizable) style |= WS_MINIMIZEBOX;
+    if (window->maximizable) style |= WS_MAXIMIZEBOX;
+    if (window->maximizable || window->minimizable) style |= WS_SYSMENU;
+    return style;
+  }
+  // WS_CAPTION 必须保留：它是 DWM 提供投影与系统圆角的**依据**，也是
+  // WM_NCCALCSIZE 让位的前提。隐藏标题栏靠让位，不靠删样式位。
+  DWORD style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+  if (window->resizable) style |= WS_THICKFRAME;
+  if (window->minimizable) style |= WS_MINIMIZEBOX;
+  if (window->maximizable) style |= WS_MAXIMIZEBOX;
+  return style;
 }
 
 LRESULT hitCode(Hit hit) {
@@ -315,44 +148,50 @@ LRESULT hitCode(Hit hit) {
   return HTCLIENT;
 }
 
-// 客户区尺寸变化时重建离屏位图。
-void recreateBacking(HDC referenceDc, WindowState* state) {
-  if (state->width <= 0 || state->height <= 0) return;
-  if (state->bitmap != nullptr) {
-    if (state->memoryDc != nullptr) SelectObject(state->memoryDc, nullptr);
-    DeleteObject(state->bitmap);
-    state->bitmap = nullptr;
-  }
-  state->bitmap = CreateCompatibleBitmap(referenceDc, state->width, state->height);
-  if (state->bitmap == nullptr || state->memoryDc == nullptr) return;
-  SelectObject(state->memoryDc, state->bitmap);
-}
-
-// 整窗重画。
-void repaint(HWND handle, WindowState* state) {
-  if (state == nullptr || state->window == nullptr) return;
-  if (state->memoryDc == nullptr || state->bitmap == nullptr) return;
-
-  // 双缓冲：先画到内存位图，再一次性 BitBlt。直接画窗口 DC 会在
-  // WM_ERASEBKGND 与 WM_PAINT 之间闪一下黑。
-  {
-    Gdiplus::Graphics graphics(state->memoryDc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-    GdiplusCanvas canvas(&graphics);
-    state->window->paintInto(canvas);
-  }
-
-  HDC windowDc = GetDC(handle);
-  if (windowDc != nullptr) {
-    BitBlt(windowDc, 0, 0, state->width, state->height, state->memoryDc, 0, 0, SRCCOPY);
-    ReleaseDC(handle, windowDc);
-  }
-}
-
-// ── WM_NCHITTEST 的实现 ──
+// ── WM_NCCALCSIZE 的实现 ──
 //
-// 这里是「属性驱动」与系统之间的桥。三条属性各自映射成系统的命中码：
+// 标准做法：先让系统按 WS_CAPTION 算出默认客户区（四边已扣掉边框），再把
+// 顶部整条（边框 + 标题栏）收回给自绘。左右与底部边框仍由系统绘制，所以
+// 投影、圆角、左右下三条边的缩放都不变。
+//
+// **这是「无标题栏 ≠ 无边框」的唯一实现点。** 早先这里写的是
+// `if (wparam == TRUE) return 0;`——那直接把客户区设成整个窗口，边框一起
+// 吃掉，看起来像无边框窗口（投影、圆角全没）。
+
+// 顶部缩放带：标题栏在顶上，缩放带因此落在内侧，比其它三边宽。
+//
+// 为什么需要它：系统给的四条边缩放带在**非客户区**，而隐藏标题栏之后那条
+// 非客户区被划进了客户区。不补的话顶部恰好是「最想拖动的 8px」，用户会
+// 发现自己抓不到上边缘——而那与「窗口坏了」是同一感受。
+int topResizeWidth(const Window* window, int dpi) {
+  if (!window->resizable) return 0;
+  return px(8, dpi);
+}
+
+// WM_NCCALCSIZE 的共用实现（wparam 为 TRUE/FALSE 两种形状都要它）。
+//
+// 顺序是这一段唯一重要的事：**先 DefWindowProc，再改顶边**。系统要按
+// WS_CAPTION | WS_THICKFRAME 算出「四边都扣掉边框」的客户区，我们只把
+// 顶边抬到窗口顶。自己算边框厚度会在「可缩放 / 固定尺寸」「有无 WS_EX_*」
+// 的组合上全部错一遍。
+void adjustClient(HWND handle, RECT* client, const RECT& windowRect) {
+  if (client == nullptr) return;
+  // 最大化时窗口被外扩到屏幕外（每边 -8），客户区要对齐工作区，
+  // 否则自绘标题栏会被裁掉一条。
+  if (IsZoomed(handle)) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST),
+                        &info)) {
+      *client = info.rcWork;
+    }
+    return;
+  }
+  // 隐藏标题栏：客户区顶对齐窗口顶。左右与底部保持系统算出来的值。
+  client->top = windowRect.top;
+}
+
+// 命中测试与系统之间的桥。三条属性各自映射成系统的命中码：
 //
 //   dragable = True            → HTCAPTION（拖动、双击最大化、系统菜单）
 //   resize = "left"            → HTLEFT（边缘缩放）
@@ -365,7 +204,19 @@ LRESULT hitTest(HWND handle, WindowState* state, LPARAM lparam) {
   ScreenToClient(handle, &client);
   Window* window = state->window;
 
+  RECT clientRect{};
+  GetClientRect(handle, &clientRect);
+  // 客户区之外一律交给系统：边框、四角、标题栏外沿都是非客户区，系统
+  // 会给出正确的 HTLEFT/HTBOTTOM 之类，连阴影都不用我们管。
+  if (!PtInRect(&clientRect, client)) {
+    state->maxButtonDown = false;
+    return DefWindowProcW(handle, WM_NCHITTEST, 0, lparam);
+  }
+
   // 1) 先问视图树：它声明了什么系统行为。
+  //
+  // 顺序很关键：最大化按钮在标题栏区域内，必须**先**问视图树，否则顶部
+  // 缩放带会把它吃掉，贴靠浮层永远弹不出来。
   const Hit declared = window->hitTest(client.x, client.y);
   if (declared != Hit::kClient) {
     // 声明了系统行为，但若那一点上有要交互的控件，仍要留成客户区——否则
@@ -373,24 +224,17 @@ LRESULT hitTest(HWND handle, WindowState* state, LPARAM lparam) {
     if (!window->wantsPointer(client.x, client.y)) return hitCode(declared);
   }
 
-  // 2) 没人声明时按窗口边框处理：贴着客户区外沿的几像素交给缩放。
-  //    只有 systemFrame 为真（保留系统外框）时才做——无边框窗口的缩放必须
-  //    显式用 resize 属性声明，那是刻意的（无边框时用户不知道边界在哪）。
-  if (window->systemFrame && window->resizable) {
-    const int border = px(4, window->dpi());
-    const Size size = window->clientSize();
-    const bool left = client.x < border;
-    const bool right = client.x >= size.width - border;
-    const bool top = client.y < border;
-    const bool bottom = client.y >= size.height - border;
-    if (top && left) return HTTOPLEFT;
-    if (top && right) return HTTOPRIGHT;
-    if (bottom && left) return HTBOTTOMLEFT;
-    if (bottom && right) return HTBOTTOMRIGHT;
-    if (left) return HTLEFT;
-    if (right) return HTRIGHT;
-    if (top) return HTTOP;
-    if (bottom) return HTBOTTOM;
+  // 2) 顶部缩放带：标题栏已收进客户区，所以它落在**内侧**。
+  //
+  // 只有隐藏系统标题栏时才需要自己补——否则那条是标题栏，用户期望拖动。
+  if (!window->systemFrame && window->resizable) {
+    const int band = topResizeWidth(window, window->dpi());
+    if (band > 0 && client.y >= 0 && client.y < band) {
+      // 左右两角仍优先（那样能斜着缩放）
+      if (client.x < band) return HTTOPLEFT;
+      if (client.x >= clientRect.right - band) return HTTOPRIGHT;
+      if (declared == Hit::kClient) return HTTOP;
+    }
   }
   return HTCLIENT;
 }
@@ -410,8 +254,6 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
   // 于是 WM_DESTROY 到达时窗口对象已经不在了——如果这里对 `window == nullptr`
   // 一律走 DefWindowProc，`running` 就永远不会被清，`runLoop` 的 `GetMessage`
   // 会一直阻塞：现象是「窗口关掉了，进程还在」。
-  //
-  // 所以这三个消息不看 `window`，只要 state 还在就处理。
   switch (message) {
     case WM_DESTROY:
       state->running = false;
@@ -431,10 +273,41 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
   Window* window = state->window;
 
   switch (message) {
-    // 把标题栏整条划进客户区（然后自己画）。左右与底部边框仍是非客户区，
-    // 系统照常绘制边框、阴影并处理缩放。
-    case WM_NCCALCSIZE:
-      if (wparam == TRUE) return 0;
+    // 把标题栏那一条划进客户区（只在隐藏系统标题栏时），其余边框保持原样。
+    //
+    // edgeless 走 WS_POPUP，系统本来就没有标题栏与边框，这条消息不需要
+    // 干预——所以两个开关的条件是不同的，不能合成一个。
+    case WM_NCCALCSIZE: {
+      if (window->edgeless || window->systemFrame) break;
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        const RECT windowRect = params->rgrc[0];
+        // 先让系统算出「四边都扣掉边框」的客户区
+        DefWindowProcW(handle, message, wparam, lparam);
+        adjustClient(handle, &params->rgrc[0], windowRect);
+        return 0;
+      }
+      auto* rect = reinterpret_cast<RECT*>(lparam);
+      if (rect != nullptr) {
+        const RECT windowRect = *rect;
+        DefWindowProcW(handle, message, wparam, lparam);
+        adjustClient(handle, rect, windowRect);
+        return 0;
+      }
+      break;
+    }
+
+    // 激活/失活时系统会把标题栏重画一遍（经典蓝框就是这么冒出来的）。
+    // 只在「标题栏归我们画」时接管：系统标题栏还在时必须交给 DefWindowProc，
+    // 否则标题文字不会跟着焦点变灰。
+    case WM_NCACTIVATE:
+      if (!window->systemFrame && !window->edgeless) {
+        if (lparam != -1) {
+          RedrawWindow(handle, nullptr, nullptr,
+                       RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        return TRUE;
+      }
       break;
 
     case WM_NCHITTEST:
@@ -472,9 +345,7 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       if (width > 0 && height > 0) {
         state->width = width;
         state->height = height;
-        HDC screen = GetDC(handle);
-        recreateBacking(screen, state);
-        ReleaseDC(handle, screen);
+        resizeOffscreen(state->offscreen, handle, width, height);
         window->dispatchResize(width, height);
         repaint(handle, state);
       }
@@ -537,7 +408,14 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       const wchar_t unit = static_cast<wchar_t>(wparam);
       if (unit >= 0x20 || unit == L'\t') {
         const std::wstring one(1, unit);
-        if (window->textInput(toUtf8(one))) repaint(handle, state);
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, one.c_str(), 1,
+                                              nullptr, 0, nullptr, nullptr);
+        if (needed > 0) {
+          std::string utf8(static_cast<std::size_t>(needed), '\0');
+          WideCharToMultiByte(CP_UTF8, 0, one.c_str(), 1, &utf8[0], needed,
+                              nullptr, nullptr);
+          if (window->textInput(utf8)) repaint(handle, state);
+        }
       }
       return 0;
     }
@@ -603,36 +481,14 @@ bool registerClass(HINSTANCE instance) {
 
 // ── 对外接口 ──
 
-bool ensureRuntime() {
-  if (g_started) return true;
-  Gdiplus::GdiplusStartupInput input;
-  if (Gdiplus::GdiplusStartup(&g_token, &input, nullptr) != Gdiplus::Ok) {
-    return false;
-  }
-  g_started = true;
-  std::atexit(&shutdownGdiplus);
-  return true;
-}
-
 bool createWindow(Window* window) {
+  // 绘制后端要先起来：文本度量与位图都在它那边。
   if (!ensureRuntime()) return false;
 
   HINSTANCE instance = GetModuleHandleW(nullptr);
   if (!registerClass(instance)) return false;
 
-  // 保留 WS_CAPTION（DWM 靠它给投影与系统圆角），再在 WM_NCCALCSIZE 里把
-  // 标题栏那一条收回客户区。WS_CLIPCHILDREN 让重画不闪。
-  DWORD style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-  if (window->resizable) style |= WS_THICKFRAME;
-  if (window->minimizable) style |= WS_MINIMIZEBOX;
-  if (window->maximizable) style |= WS_MAXIMIZEBOX;
-  if (!window->systemFrame) {
-    style = WS_POPUP | WS_CLIPCHILDREN;
-    if (window->resizable) style |= WS_THICKFRAME;
-    if (window->minimizable) style |= WS_MINIMIZEBOX;
-    if (window->maximizable) style |= WS_MAXIMIZEBOX;
-    if (window->maximizable || window->minimizable) style |= WS_SYSMENU;
-  }
+  const DWORD style = windowStyle(window);
 
   RECT rect{0, 0, px(window->initialWidth, 96), px(window->initialHeight, 96)};
   AdjustWindowRectEx(&rect, style, FALSE, 0);
@@ -659,12 +515,14 @@ bool createWindow(Window* window) {
   state->width = client.right - client.left;
   state->height = client.bottom - client.top;
 
-  HDC screen = GetDC(handle);
-  state->memoryDc = CreateCompatibleDC(screen);
-  recreateBacking(screen, state);
-  ReleaseDC(handle, screen);
+  state->offscreen = createOffscreen(handle);
+  resizeOffscreen(state->offscreen, handle, state->width, state->height);
 
   window->setNativeHandle(handle);
+  applyFrame(handle, window);
+  // 图标要在显示之前设好：否则任务栏会先用 exe 的嵌入图标画一下，再换成
+  // 我们这张，看得出闪。
+  if (window->icon) setWindowIcon(handle, window->icon->platformHandle());
 
   // 先显示：一个建好但看不见的窗口没办法验证布局对不对。show() 与 create()
   // 都走这里，差别只在要不要进消息循环。
@@ -718,6 +576,50 @@ void closeWindow(void* handle) {
   if (state != nullptr && !state->looping) destroyState(state);
 }
 
+// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而
+// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
+// **顺序依赖**，而顺序依赖正是属性驱动要消灭的东西。
+void applyFrame(void* handle, Window* window) {
+  if (handle == nullptr || window == nullptr) return;
+  HWND hwnd = static_cast<HWND>(handle);
+  const DWORD style = windowStyle(window);
+  const DWORD current = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+  if (current == style) return;
+  SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
+  // SWP_FRAMECHANGED 让系统重算非客户区并发一次 WM_NCCALCSIZE——那条消息
+  // 才是真正把标题栏划进客户区的地方。
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  RECT client{};
+  GetClientRect(hwnd, &client);
+  WindowState* state = stateOf(hwnd);
+  if (state != nullptr) {
+    state->width = client.right - client.left;
+    state->height = client.bottom - client.top;
+    resizeOffscreen(state->offscreen, hwnd, state->width, state->height);
+  }
+  repaint(hwnd, stateOf(hwnd));
+}
+
+void setWindowIcon(void* handle, void* platformIconHandle) {
+  if (handle == nullptr) return;
+  HWND hwnd = static_cast<HWND>(handle);
+  WindowState* state = stateOf(hwnd);
+  // 先设新的（大图标给 Alt+Tab，小图标给标题栏），再销毁旧的：顺序反了会
+  // 让窗口瞬间持有已销毁的 HICON。
+  if (platformIconHandle != nullptr) {
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG,
+                 reinterpret_cast<LPARAM>(platformIconHandle));
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
+                 reinterpret_cast<LPARAM>(platformIconHandle));
+  }
+  if (state != nullptr) {
+    if (state->icon != nullptr) destroyPlatformIcon(state->icon);
+    state->icon = platformIconHandle;
+  }
+}
+
 void clientSize(void* handle, int* width, int* height, int* dpi) {
   HWND window = static_cast<HWND>(handle);
   RECT client{};
@@ -739,6 +641,34 @@ void clientSize(void* handle, int* width, int* height, int* dpi) {
 
 void setTitle(void* handle, const std::string& utf8Title) {
   SetWindowTextW(static_cast<HWND>(handle), toWide(utf8Title).c_str());
+}
+
+// 非客户区内边距。为什么自己算而不是问 `GetClientRect` 与窗口矩形之差：
+// 那两者之差包含了「最大化时外扩到屏幕外」的那 8 像素，算出来的不是边框。
+// 这里用 `WM_NCCALCSIZE` 的**同一条消息**问系统「你会扣多少」——它给出的
+// 答案与真正生效的那次调用一致，包括 DWM 在 150% DPI 上补的那一位。
+void frameInsets(void* handle, int* left, int* top, int* right, int* bottom) {
+  int l = 0, t = 0, r = 0, b = 0;
+  HWND hwnd = static_cast<HWND>(handle);
+  if (hwnd != nullptr) {
+    // 以窗口矩形为基准问系统「客户区会从哪开始」。最大化时窗口外扩到屏幕外，
+    // 那时客户区等于工作区，四条边都会算出 8——所以先还原成正常尺寸再问，
+    // 否则「最大化窗口的边框」这个读数没有意义。
+    RECT window{};
+    GetWindowRect(hwnd, &window);
+    RECT client = window;
+    if (SendMessageW(hwnd, WM_NCCALCSIZE, FALSE,
+                     reinterpret_cast<LPARAM>(&client)) == 0) {
+      l = client.left - window.left;
+      t = client.top - window.top;
+      r = window.right - client.right;
+      b = window.bottom - client.bottom;
+    }
+  }
+  if (left != nullptr) *left = l;
+  if (top != nullptr) *top = t;
+  if (right != nullptr) *right = r;
+  if (bottom != nullptr) *bottom = b;
 }
 
 void invalidate(void* handle) {
@@ -763,42 +693,6 @@ void killTimer(void* handle, unsigned id) {
   KillTimer(static_cast<HWND>(handle), static_cast<UINT_PTR>(id));
 }
 
-Size measureText(const std::string& utf8, int pixelSize, bool bold) {
-  const int fallback = lineHeight(pixelSize, bold);
-  if (utf8.empty()) return Size{0, fallback};
-  if (!ensureRuntime()) return Size{0, fallback};
-
-  const std::wstring wide = toWide(utf8);
-  if (wide.empty()) return Size{0, fallback};
-
-  // GDI+ 的 MeasureString 需要一个 Graphics；用 1x1 位图当目标，它不画任何
-  // 东西，只量。代价是每次建一个 Bitmap，所以 measureTextSize 只在布局里按
-  // 控件调用，不在逐字符循环里用。
-  Gdiplus::Bitmap bitmap(1, 1, PixelFormat32bppARGB);
-  Gdiplus::Graphics graphics(&bitmap);
-  Gdiplus::Font font(pickFamily(), pointsFor(pixelSize),
-                     bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                     Gdiplus::UnitPoint);
-  if (!font.IsAvailable()) return Size{0, fallback};
-
-  Gdiplus::StringFormat format;
-  format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-  Gdiplus::RectF box;
-  Gdiplus::RectF measured;
-  graphics.MeasureString(wide.c_str(), static_cast<INT>(wide.size()), &font, box,
-                         &format, &measured);
-  // 向上取整：宽了只是留白，窄了会把最后一个字裁掉。
-  return Size{static_cast<int>(measured.Width + 0.999f),
-              static_cast<int>(measured.Height + 0.999f)};
-}
-
-int lineHeight(int pixelSize, bool bold) {
-  // 行高用一个固定比例而不是每次都问 GDI+：布局阶段每行都问一次会明显变慢
-  // （每次都要建 Bitmap + Graphics）。1.45 倍是微软雅黑在 96 DPI 下的自然行距。
-  (void)bold;
-  return static_cast<int>(pixelSize * 1.45f + 0.5f);
-}
-
 // 读自己。`GetModuleFileNameW` 是内核记录的真实映像路径——argv[0] 可能是
 // 相对路径、可能没有扩展名、从快捷方式启动时还可能是别的东西。
 bool readSelfImage(std::vector<std::uint8_t>* out) {
@@ -807,8 +701,8 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
 
   std::vector<wchar_t> path(MAX_PATH);
   for (;;) {
-    const DWORD length = GetModuleFileNameW(
-        nullptr, path.data(), static_cast<DWORD>(path.size()));
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(),
+                                            static_cast<DWORD>(path.size()));
     if (length == 0) return false;
     // 返回值等于缓冲区大小：路径被截断了，换个大一倍的再问。
     // 注意**不要** resize 到 length——那样会把结尾的 L'\0' 也截掉，
@@ -848,17 +742,26 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
 
 #else
 
-// 非 Windows：没有实现。所有入口返回失败，调用方报「不支持这个平台」。
+// 非 Windows：没有窗口实现。所有入口返回失败，调用方报「不支持这个平台」。
 #include <cstdlib>
+#include <cstdint>
+#include <vector>
 
 namespace aipy {
 namespace ui {
 namespace native {
 
-bool ensureRuntime() { return false; }
 bool createWindow(Window*) { return false; }
 int runLoop(void*) { return 1; }
 void closeWindow(void*) {}
+void applyFrame(void*, Window*) {}
+void setWindowIcon(void*, void*) {}
+void frameInsets(void*, int* left, int* top, int* right, int* bottom) {
+  if (left != nullptr) *left = 0;
+  if (top != nullptr) *top = 0;
+  if (right != nullptr) *right = 0;
+  if (bottom != nullptr) *bottom = 0;
+}
 void clientSize(void*, int* width, int* height, int* dpi) {
   if (width != nullptr) *width = 0;
   if (height != nullptr) *height = 0;
@@ -870,12 +773,6 @@ void toggleMaximize(void*) {}
 void minimize(void*) {}
 void setTimer(void*, unsigned, int) {}
 void killTimer(void*, unsigned) {}
-Size measureText(const std::string&, int pixelSize, bool bold) {
-  return Size{0, lineHeight(pixelSize, bold)};
-}
-int lineHeight(int pixelSize, bool) {
-  return static_cast<int>(pixelSize * 1.45f + 0.5f);
-}
 // 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，
 // 而不是让脚本拿到一份空数据去解析。
 bool readSelfImage(std::vector<std::uint8_t>*) { return false; }

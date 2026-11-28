@@ -151,6 +151,41 @@ LOCAL_OK = {
     'src/libs/ui/src/native_win32.cpp::toggleMaximize': '每次点最大化一次',
     'src/libs/ui/src/native_win32.cpp::minimize': '每次点最小化一次',
     'src/libs/ui/src/native_win32.cpp::measureText': '每个文本控件量一次（布局阶段）',
+    # ── 绘制后端（native_gdiplus.cpp）──
+    #
+    # 这些是「窗口层与绘制层」拆开之后必然出现的单调用点：`native_win32.cpp`
+    # 是唯一知道自己有一帧要重画的地方，所以离屏目标与图标句柄的四个入口都
+    # 只有它一个调用者。**拆开的价值不在调用次数**，而在「换绘制后端不用动
+    # 窗口层」——合并回窗口层等于把那条边界重新抹掉。
+    'src/libs/ui/src/native_gdiplus.cpp::createOffscreen':
+        '窗口层建窗口时一次（绘制层的生命周期入口）',
+    'src/libs/ui/src/native_gdiplus.cpp::destroyOffscreen':
+        '窗口层销毁时一次（与 createOffscreen 成对）',
+    'src/libs/ui/src/native_gdiplus.cpp::resizeOffscreen':
+        '每次 WM_SIZE 一次（不是逐个控件）',
+    'src/libs/ui/src/native_gdiplus.cpp::presentOffscreen':
+        '每次重画一次（整帧，不分脏区）',
+    'src/libs/ui/src/native_gdiplus.cpp::measureText':
+        '每个文本控件量一次（布局阶段）',
+    'src/libs/ui/src/native_gdiplus.cpp::lineHeight':
+        '每次文本布局一次（不是每个字）',
+    'src/libs/ui/src/native_gdiplus.cpp::imageSize':
+        '造图标时一次（取位图内在尺寸）',
+    'src/libs/ui/src/native_gdiplus.cpp::platformIcon':
+        '设置窗口图标时一次（换图标时）',
+    'src/libs/ui/src/native_gdiplus.cpp::rasterizeIcon':
+        '设置窗口图标时一次（矢量图标渲成 HICON）',
+    'src/libs/ui/src/native_gdiplus.cpp::destroyPlatformIcon':
+        '换图标/销毁窗口时一次（与 platformIcon 成对）',
+    'src/libs/ui/src/native_gdiplus.cpp::ensureRuntime':
+        '每进程一次（幂等，后续是读一个 bool）',
+    # 图标：内置几何与资源加载是两个编译单元，各自只有一个上游。
+    'src/libs/ui/src/icon.cpp::iconSourceName':
+        '属性读取时一次（把 Source 翻成脚本名字）',
+    'src/libs/ui/src/icon_resource.cpp::loadIconResource':
+        'ui.icon 调一次（`icon.cpp` 的两条造图标路径共用）',
+    'src/libs/ui/src/icon_resource.cpp::parseSvgIcon':
+        '每个 SVG 图标解析一次（结果缓存在 Icon 里）',
 }
 
 # ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──

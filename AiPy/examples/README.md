@@ -79,6 +79,11 @@ Windows 加载器只按节表映射镜像，尾部多余字节不参与加载，
 「字节码在哪」的唯一答案，`--unbundle` 靠它定位，资源插在后面会让那个偏移
 指到资源中间（踩过：症状是双击后弹「读不到自己的映像文件」）。
 
+**图标也是同样的资源。** `assets/logo.svg` → 资源名 `logo`，脚本写
+`ui.icon("logo.svg")` 或 `ui.icon("logo")`——两种写法都行。不带后缀时会看
+内容首字节判断是 SVG 还是位图。所以图标不需要单独的打包选项：它和 XML
+一样是「脚本旁边的文件」。
+
 ```bat
 :: 看产物里到底带了哪些资源
 build\pcc.exe --resources build\examples\ui\xml_layout.exe
@@ -131,7 +136,7 @@ launcher 却以为是新脚本的问题。
 | `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
 | `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
 | `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
-| `ui/` | `dashboard.py` `xml_layout.py` + `assets/*.xml` | 界面写进 XML、打包成资源、运行时加载；两份都关窗前不退出 |
+| `ui/` | `dashboard.py` `xml_layout.py` `titlebar.py` + `assets/*.xml` `assets/logo.svg` | 界面写进 XML、打包成资源、运行时加载；`titlebar.py` 演示隐藏系统标题栏（边框保留）+ `ui.title_bar()` + 图标三种来源；三份都关窗前不退出 |
 | `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
 ## 库的示例在哪

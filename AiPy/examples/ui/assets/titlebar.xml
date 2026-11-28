@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `ui.load("titlebar")` 读的就是这一份。
+
+  ── 这个文件演示「无标题栏」到底是什么意思 ──
+
+  `system_frame = False`（在脚本里设）只做一件事：**把系统标题栏那一条
+  还给客户区**。边框、圆角、投影、贴边吸附、八向缩放全部还在——它们是
+  `WS_CAPTION | WS_THICKFRAME` 带来的，而那两个样式位一个都没删。
+
+  所以这里的 `<TitleBar>` 不是「替代边框」，它只是填满了那条本来属于系统的
+  位置。想验证边框还在，可以把窗口拖到屏幕边缘看它吸附，或者拉右下角缩放。
+
+  ── 为什么标题栏可以直接写标签 ──
+
+  `TitleBar` 是一个填好默认值的普通 `LinearLayout`（dragable + 三个 role
+  按钮 + 一个标题 Label）。所以它下面照样能塞子节点——下面塞了一个按钮。
+  脚本那边 `bar.find("close")` 也能拿到那个 × 改外观。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7">
+
+  <TitleBar id="bar" title="自定义标题栏" background="#FFFFFF"/>
+
+  <!-- 内容区：weight="1" 吃掉标题栏之外的全部高度 -->
+  <LinearLayout id="body" orientation="vertical" padding="24" weight="1">
+
+    <TextView id="heading" text="系统标题栏已隐藏，这一条是我画的" textSize="18"/>
+
+    <TextView id="hint" marginTop="12" foreground="#555555" text="边框、投影、贴边吸附、八向缩放都还在——拖到屏幕边缘试一下。"/>
+
+    <!--
+      图标有三种来源，下面三种都在用：
+        icon="close"      系统图标字体里的码位（Win10/11 同值）
+        icon="logo.svg"   矢量（SVG 路径子集）
+      位图（PNG/JPG）也是同一个属性，`icon="logo.png"` 就行。
+    -->
+    <Button id="action" text="带图标的按钮" icon="logo.svg" iconPlacement="left"
+            width="match" height="42" marginTop="20"/>
+
+    <LinearLayout id="row" orientation="horizontal" marginTop="12">
+      <Button id="gear" text="设置" icon="settings" iconPlacement="left"
+              width="120" height="38"/>
+      <Button id="search" text="搜索" icon="search" iconPlacement="left"
+              width="120" height="38" marginLeft="12"/>
+    </LinearLayout>
+
+    <FrameLayout id="chip" width="match" height="44" marginTop="20"/>
+  </LinearLayout>
+</LinearLayout>

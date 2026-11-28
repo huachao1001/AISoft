@@ -64,6 +64,16 @@ Size Window::clientSize() const { return Size{impl_->width, impl_->height}; }
 int Window::dpi() const { return impl_->dpi; }
 bool Window::isOpen() const { return impl_->open; }
 
+Rect Window::frameInsets() const {
+  if (handle_ == nullptr) return Rect{};
+  int left = 0, top = 0, right = 0, bottom = 0;
+  native::frameInsets(handle_, &left, &top, &right, &bottom);
+  // 复用 Rect 装四条边（left / top / right / bottom 一一对应）。为什么
+  // 不新造一个 Insets 类型：这四个数只在「验证边框还在」时读一次，多一个
+  // 类型进 `ui.h` 是净负担。
+  return Rect{left, top, right, bottom};
+}
+
 void Window::invalidate() {
   if (handle_ != nullptr) native::invalidate(handle_);
 }
@@ -335,17 +345,44 @@ bool Window::setProperty(const std::string& name, const Value& value) {
     background = colorFromValue(value);
     invalidate();
   } else if (name == "system_frame") {
-    // 建好之后再改外框需要重建窗口；脚本模型里没有「重建」，所以只对之后
-    // 创建的窗口生效。这是刻意的：静默无效比不复位更糟，所以这里改成会报错
-    // 的那种——不，报错会打断脚本。退回「只影响还没建的窗口」，并在示例里
-    // 只用创建前设置。
+    // 改的是「要不要系统标题栏」，**不是**边框。窗口已建好时重算样式并让
+    // 系统重发一次 WM_NCCALCSIZE，所以效果在同一行之后就可见——不必把设置
+    // 挪到 show() 之前。顺序依赖正是属性驱动要消灭的东西。
     systemFrame = value.toBool();
+    if (handle_ != nullptr) {
+      native::applyFrame(handle_, this);
+      requestLayout();
+    }
+  } else if (name == "edgeless") {
+    edgeless = value.toBool();
+    if (handle_ != nullptr) {
+      native::applyFrame(handle_, this);
+      requestLayout();
+    }
+  } else if (name == "icon") {
+    if (value.type() == Value::Type::kObject) {
+      icon = unwrapIcon(value);
+    } else if (value.isNone()) {
+      icon.reset();
+    } else {
+      std::string error;
+      icon = Icon::create(value.toString(), &error);
+      if (!icon) diagnose("ui: " + error);
+    }
+    if (handle_ != nullptr) {
+      // 先把旧 HICON 摘下来，换新的，再销毁旧的——`setWindowIcon` 内部按
+      // 这个顺序做（窗口若还持有已销毁的句柄，Alt+Tab 会读到野指针）。
+      native::setWindowIcon(handle_, icon ? icon->platformHandle() : nullptr);
+    }
   } else if (name == "resizable") {
     resizable = value.toBool();
+    if (handle_ != nullptr) native::applyFrame(handle_, this);
   } else if (name == "minimizable") {
     minimizable = value.toBool();
+    if (handle_ != nullptr) native::applyFrame(handle_, this);
   } else if (name == "maximizable") {
     maximizable = value.toBool();
+    if (handle_ != nullptr) native::applyFrame(handle_, this);
   } else if (name == "width") {
     initialWidth = std::max(1, static_cast<int>(value.toInt()));
   } else if (name == "height") {
@@ -364,6 +401,11 @@ Value Window::getProperty(const std::string& name) const {
   if (name == "title") return Value(title);
   if (name == "background") return Value(formatColor(background));
   if (name == "system_frame") return Value(systemFrame);
+  if (name == "edgeless") return Value(edgeless);
+  if (name == "icon") {
+    if (!icon) return Value();
+    return wrapIcon(icon);
+  }
   if (name == "resizable") return Value(resizable);
   if (name == "minimizable") return Value(minimizable);
   if (name == "maximizable") return Value(maximizable);

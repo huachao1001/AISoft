@@ -401,6 +401,119 @@ except RuntimeError as error:
 '''
 
 
+# ── 用例：无标题栏 ≠ 无边框 ──
+#
+# 用户报过的一句话是「我说的无标题栏，不是无边框啊」。这两件事在 Win32 上
+# 是**两个完全不同的实现**：
+#
+#   system_frame = False   隐藏标题栏 → WM_NCCALCSIZE 把那条还给客户区
+#   edgeless = True        真无边框   → WS_POPUP，边框样式位全删
+#
+# 判据只能是**系统真的扣了多少非客户区**。`hit_test` 在这里帮不上忙：它只
+# 遍历 View 树，看不见原生边框——`system_frame = False` 之后边缘坐标仍然
+# 返回 `client`，无论边框在不在。所以这条走 `win.frame_insets()`，它问的是
+# `WM_NCCALCSIZE` 本身。
+#
+# 为什么不用截图比对：截图会随 Windows 版本、主题、DPI 变，而「系统扣了几
+# 像素边框」在同一套样式位上是稳定的，且失败时直接指向那三个样式位。
+BORDER_TEST = '''import ui
+
+# 先记一次「还有系统标题栏」时的读数，作为对照：那时上边 > 0。
+win = ui.window("frame")
+win.width = 480
+win.height = 360
+
+root = ui.view()
+win.set_content(root)
+
+
+def report(_):
+    # 回调恒定收到一个参数（事件值），所以签名必须带形参——无参函数被
+    # 调一次会抛 TypeError，而那个错误发生在消息循环里，症状是「窗口开了
+    # 但什么都不打印，测试超时」。
+    with_frame = win.frame_insets()
+    print("with_frame_top_positive:" + str(with_frame[1] > 0))
+    # 隐藏系统标题栏：那一条还给客户区，所以上边必须变成 0；
+    # 而左 / 右 / 下必须仍然 > 0——它们就是「边框还在」的直接证据。
+    # 曾经这里实现成 WS_POPUP，四条会一起变成 0，症状是投影与缩放全没了。
+    win.system_frame = False
+    without = win.frame_insets()
+    print("without_frame_top:" + str(without[1]))
+    print("border_kept:" + str(without[0] > 0 and without[3] > 0))
+    win.close()
+
+
+win.after(150, report)
+win.show()
+print("done")
+'''
+
+
+# ── 用例：图标的三种来源 + 现成标题栏 ──
+#
+# 判据分三层：
+#   1. **来源判定**：`ui.icon("close")` 是 glyph、`marks.svg` 是 vector、
+#      `markb.png` 是 bitmap。三者 `source` 不同，所以这一条证明「按名字 /
+#      内容分流」真的发生了——而不是三条路都落进位图解码。
+#   2. **TitleBar 只是填好默认值的容器**：`find("__tb_close")` 能拿到按钮、
+#      它的 `role` 是 close、容器本身 dragable。三条合起来就是「它不是黑盒」
+#      的可验证形式。
+#   3. **图标进布局**：带图标的标签必须比同文本的纯标签宽。写死数字会随
+#      字体与 DPI 变，所以只断言「变得更宽」。
+ICON_TEST = '''import ui
+
+print("glyph:" + ui.icon("close").source)
+print("vector:" + ui.icon("marks.svg").source)
+print("vector_size:" + str(ui.icon("marks.svg").width))
+print("bitmap:" + ui.icon("markb.png").source)
+print("bitmap_size:" + str(ui.icon("markb.png").width))
+print("bitmap_height:" + str(ui.icon("markb.png").height))
+
+names = ui.icons()
+print("names_has_close:" + str("close" in names))
+print("names_has_minimize:" + str("minimize" in names))
+print("names_has_maximize:" + str("maximize" in names))
+
+bar = ui.title_bar("我的应用")
+print("bar_kind:" + bar.kind)
+print("bar_title:" + bar.title)
+print("bar_dragable:" + str(bar.dragable))
+close = bar.find("__tb_close")
+print("close_found:" + str(close is not None))
+print("close_role:" + str(close.role))
+print("close_width:" + str(close.width))
+print("title_found:" + str(bar.find("__tb_title") is not None))
+
+bar.show_close = False
+print("close_hidden:" + str(bar.find("__tb_close") is None))
+print("bar_children:" + str(bar.child_count()))
+
+# 图标进布局：带图标的标签必须比同文本的纯标签宽（图标 + 间距）。
+# 必须排布过才能读 bounds——没有窗口时 bounds 全是 0。
+win = ui.window("icon")
+win.width = 400
+win.height = 200
+row = ui.group()
+row.orientation = "horizontal"
+plain = ui.label("设置")
+plain.font_size = 14
+with_icon = ui.label("设置")
+with_icon.font_size = 14
+with_icon.icon = ui.icon("settings")
+with_icon.icon_size = 16
+with_icon.icon_gap = 6
+row.add(plain)
+row.add(with_icon)
+win.set_content(row)
+win.layout()
+
+plain_w = plain.bounds[2] - plain.bounds[0]
+icon_w = with_icon.bounds[2] - with_icon.bounds[0]
+print("wider:" + str(icon_w > plain_w))
+print("placement:" + with_icon.icon_placement)
+'''
+
+
 def write_assets(folder, files):
     """在 `<folder>/assets/` 下写一组资源，返回脚本应放的位置。
 
@@ -416,6 +529,39 @@ def write_assets(folder, files):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(text)
+
+
+def png_bytes(width, height, rgba):
+    """造一张最小的 RGBA PNG（8 位，无调色板）。
+
+    为什么不把一张 PNG 塞进仓库：一坨二进制在 diff 里看不出任何东西，而
+    这个用例要的只是「能解码、尺寸对」。现场按 IHDR/IDAT/IEND 拼一张，
+    依赖只有 `zlib` 与 `struct`——两者都是标准库。
+    """
+    import struct
+    import zlib
+
+    def chunk(kind, payload):
+        return (struct.pack('>I', len(payload)) + kind + payload +
+                struct.pack('>I', zlib.crc32(kind + payload) & 0xFFFFFFFF))
+
+    raw = b''
+    for _ in range(height):
+        raw += b'\x00'  # 每行一个过滤类型字节（0 = None）
+        for _ in range(width):
+            raw += bytes(rgba)
+    header = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) +
+            chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+def write_binary_assets(folder, files):
+    """与 write_assets 相同，但内容是 bytes（图标用）。"""
+    root = os.path.join(folder, 'assets')
+    os.makedirs(root, exist_ok=True)
+    for name, payload in files.items():
+        with open(os.path.join(root, name), 'wb') as handle:
+            handle.write(payload)
 
 
 def main(argv):
@@ -503,6 +649,82 @@ def main(argv):
             code, out, err = libtest.run_exe(exe)
             libtest.check_linked(pcc, '错误用例', exe, [('ui', 'window'),
                                                        ('ui', 'view')])
+
+        print()
+        print('── 无标题栏 ≠ 无边框 ──')
+        #
+        # 这一条要读平台真的扣了多少非客户区，所以必须建真窗口。
+        # `check_case` 会 `show()`，用例自己在定时器里关窗。
+        #
+        # 三行期望值合起来是一条判据：上边从 >0 变成 0（标题栏让出来了），
+        # 而左/下仍然 >0（边框一个样式位都没删）。若哪天有人把
+        # `system_frame = False` 实现回 `WS_POPUP`，第三条会红——那正是用户
+        # 报过的症状（投影、圆角、缩放全没了）。
+        libtest.check_case(
+            pcc, scratch, '隐藏标题栏后边框仍在', 'border', BORDER_TEST,
+            'with_frame_top_positive:True\n'
+            'without_frame_top:0\n'
+            'border_kept:True\n'
+            # `show()` 返回了才走到这一行：消息循环能起能停（WM_DESTROY
+            # 漏掉就是永远不返回）。
+            'done\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 图标与现成标题栏 ──')
+        #
+        # 三种来源各要一张不同的资源：SVG 是文本、PNG 是二进制、字形什么
+        # 都不需要。所以这个用例自己建 assets/，不走 check_case。
+        icon_dir = os.path.join(scratch, 'icon')
+        os.makedirs(icon_dir, exist_ok=True)
+        write_assets(icon_dir, {
+            'marks.svg': ('<svg viewBox="0 0 32 32" fill="none">'
+                         '<path d="M4 8 L28 8 L28 24 L4 24 Z"/></svg>\n'),
+        })
+        # 一张 32x24 的纯色图：宽高不同才能证明「内在尺寸」是从位图问出来的
+        # （方形图的宽高相等，写死 24 也能骗过判据）。
+        write_binary_assets(icon_dir, {'markb.png': png_bytes(32, 24,
+                                                            (0x20, 0x88, 0xE5,
+                                                             0xFF))})
+        script = os.path.join(icon_dir, 'icon.py')
+        with open(script, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(ICON_TEST)
+        exe = os.path.join(icon_dir, 'icon.exe')
+        built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
+        if built.returncode != 0:
+            check('图标用例能打包', False,
+                  built.stderr.strip() or built.stdout.strip())
+        else:
+            code, out, err = libtest.run_exe(exe)
+            lines = out.splitlines()
+            expected = (
+                'glyph:glyph\n'
+                'vector:vector\n'
+                'vector_size:32\n'
+                'bitmap:bitmap\n'
+                'bitmap_size:32\n'
+                # 位图高度是 24 而不是 32：宽高取错一个在方图上完全看不出来，
+                # 所以这里刻意用一张非方形图，而这一行就是那条判据。
+                'bitmap_height:24\n'
+                'names_has_close:True\n'
+                'names_has_minimize:True\n'
+                'names_has_maximize:True\n'
+                'bar_kind:titlebar\n'
+                'bar_title:我的应用\n'
+                'bar_dragable:True\n'
+                'close_found:True\n'
+                'close_role:close\n'
+                'close_width:46\n'
+                'title_found:True\n'
+                'close_hidden:True\n'
+                # 标题 + 最小化 + 最大化（关闭被摘掉了）
+                'bar_children:3\n'
+                'wider:True\n'
+                'placement:left\n')
+            ok = code == 0 and out == expected
+            check('图标三种来源、TitleBar 按钮、图标进布局（%d 行输出）'
+                  % len(lines), ok,
+                  'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
 
         print()
         print('── XML 布局资源 ──')
@@ -640,7 +862,12 @@ print("ok")
             {'dashboard.py': ['loaded:group', 'field:在这里打字',
                               'bar_dragable:True'],
              'xml_layout.py': ['loaded:group', 'field:在这里打字',
-                               'bar_dragable:True']},
+                               'bar_dragable:True'],
+             # 自定义标题栏那个示例同时验三件事：TitleBar 造出了可拖动的
+             # 容器、关闭按钮带 role、SVG 图标被识别成 vector。
+             'titlebar.py': ['bar_kind:titlebar', 'bar_dragable:True',
+                             'close_role:close', 'icon_source:vector',
+                             'system_frame:False']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

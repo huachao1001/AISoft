@@ -21,32 +21,11 @@
 #include "aipy/bytecode.h"
 
 #include "native.h"
+#include "resource_internal.h"
 
 namespace aipy {
 namespace ui {
 namespace {
-
-// 进程级缓存自己映像。
-//
-// 为什么缓存：一个窗口可能 `load()` 好几份布局（主界面 + 标题栏 + 对话框），
-// 每次重读几百 KB 的 exe 是纯浪费。也**不能**释放后再读——映像在进程存活的
-// 整个期间都不会变，读一次就是它全部的样子。
-//
-// 为什么用函数内静态而不是全局对象：静态局部变量的构造是线程安全的（C++11），
-// 而 ui 的回调有可能从子线程里调进来（`threading` 会在后台线程跑脚本函数）。
-bool selfImage(const std::uint8_t** data, std::size_t* size) {
-  static std::vector<std::uint8_t> image;
-  static bool loaded = false;
-  static bool ok = false;
-  if (!loaded) {
-    loaded = true;
-    ok = native::readSelfImage(&image);
-  }
-  if (!ok || image.empty()) return false;
-  *data = image.data();
-  *size = image.size();
-  return true;
-}
 
 std::string joinNames(const std::vector<std::string>& names) {
   if (names.empty()) return "（一个都没有）";
@@ -60,11 +39,32 @@ std::string joinNames(const std::vector<std::string>& names) {
 
 }  // namespace
 
+// 进程级缓存自己映像。
+//
+// 为什么缓存：一个窗口可能 `load()` 好几份布局（主界面 + 标题栏 + 对话框），
+// 每份布局里的图标又要从同一份映像里取。每次重读几百 KB 的 exe 是纯浪费。
+//
+// 为什么用函数内静态而不是全局对象：静态局部变量的构造是线程安全的（C++11），
+// 而 ui 的回调有可能从子线程里调进来（`threading` 会在后台线程跑脚本函数）。
+bool selfImageBytes(const std::uint8_t** data, std::size_t* size) {
+  static std::vector<std::uint8_t> image;
+  static bool loaded = false;
+  static bool ok = false;
+  if (!loaded) {
+    loaded = true;
+    ok = native::readSelfImage(&image);
+  }
+  if (!ok || image.empty()) return false;
+  *data = image.data();
+  *size = image.size();
+  return true;
+}
+
 bool loadResourceLayout(const std::string& name, ViewPtr* root,
                         std::string* error) {
   const std::uint8_t* image = nullptr;
   std::size_t imageSize = 0;
-  if (!selfImage(&image, &imageSize)) {
+  if (!selfImageBytes(&image, &imageSize)) {
     *error = "ui.load: 读不到自己的可执行文件（裸 launcher 没有资源区）";
     return false;
   }
@@ -86,7 +86,7 @@ bool loadResourceLayout(const std::string& name, ViewPtr* root,
 std::vector<std::string> layoutResourceNames() {
   const std::uint8_t* image = nullptr;
   std::size_t imageSize = 0;
-  if (!selfImage(&image, &imageSize)) return std::vector<std::string>();
+  if (!selfImageBytes(&image, &imageSize)) return std::vector<std::string>();
   return bytecode::resourceNames(image, imageSize);
 }
 

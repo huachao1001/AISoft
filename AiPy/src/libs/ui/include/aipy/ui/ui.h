@@ -82,6 +82,53 @@ struct Size {
   int height = 0;
 };
 
+// 折线/多边形的顶点。为什么不用 `std::vector<Rect>` 或「一串 x,y 交错」：
+// 前者表达不了任意形状，后者在 C++ 侧每次都要按 2 取模——脚本侧交错是不得已
+// （没有元组），C++ 侧就该给它一个真类型。
+struct Point {
+  int x = 0;
+  int y = 0;
+};
+
+// ── 路径 ──
+//
+// 图标与自定义绘制要它。坐标是 float：图标按 24 单位的网格设计，缩放到 16px
+// 时每个单位只有 0.67 像素，取整会让线条抖动；而路径只在绘制那一刻有值，
+// 不参与布局，所以不必为了整数丢掉精度。
+//
+// 只暴露四种段：直线、二次、三次、闭合。圆弧（SVG 的 `A`）在解析时先拆成
+// 三次贝塞尔——那一步只在加载图标时做一次，而 Canvas 接口因此少一个方法。
+struct Path {
+  struct Command {
+    enum class Kind : std::uint8_t { kMove, kLine, kQuad, kCubic, kClose };
+    Kind kind = Kind::kMove;
+    // kMove/kLine 用 x1,y1；kQuad 用控制点 (x1,y1) + 终点 (x2,y2)；
+    // kCubic 用两个控制点 + 终点。
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    float x2 = 0.0f;
+    float y2 = 0.0f;
+    float x3 = 0.0f;
+    float y3 = 0.0f;
+  };
+
+  std::vector<Command> commands;
+
+  void moveTo(float x, float y);
+  void lineTo(float x, float y);
+  void quadTo(float cx, float cy, float x, float y);
+  void cubicTo(float c1x, float c1y, float c2x, float c2y, float x, float y);
+  void close();
+  bool empty() const { return commands.empty(); }
+
+  // 缩放到边长为 side 的正方形，再整体平移到 (dx, dy)。
+  // 为什么缩放放在路径上而不是 Canvas 里：图标是「几何 + 一个比例」，
+  // 在绘制时缩放会把每一次描边线宽也一起缩，而线宽应当独立于尺寸。
+  Path scaled(float factor, float dx, float dy) const;
+  // 几何包围盒（用于把设计网格居中到目标矩形）
+  Rect boundsF() const;
+};
+
 // 32 位 ARGB；0 表示「不画」（不是黑色）
 using Color = std::uint32_t;
 constexpr Color kNoColor = 0;
@@ -133,7 +180,23 @@ const char* hitName(Hit hit);
 // ── 绘制 ──
 //
 // 视图只通过这个抽象画东西，所以 `view.cpp` / `window.cpp` 里没有一行 Win32。
-// 后端在 `native_win32.cpp`（GDI+）。脚本自定义绘制也用同一个接口。
+// 后端在 `native_gdiplus.cpp`（GDI+）。脚本自定义绘制也用同一个接口。
+//
+// ── 为什么这里只有「画什么」，没有「怎么画」──
+//
+// 每个方法的参数都是**后端的语言**：矩形、颜色、路径、字号。没有 `HPEN`、
+// 没有 `GraphicsPath`、没有画刷对象。换一个图形 API（Cairo / Skia / Core
+// Graphics）时，这个头一个字都不用改——那正是「绘制方式跨平台」的唯一判据。
+//
+// ── 位图为什么不在这里定义 ──
+//
+// 解码 PNG / SVG / ICO 是平台的事（Windows 用 WIC + GDI+），而 `Image` 只要
+// 「能被画、能问尺寸、能变成窗口图标」。所以它是一个前向声明的类型，定义在
+// `native.h`——即**契约在本文件、实现在后端**。这比把 GDI+ 的 `Bitmap*`
+// 摆进对外头多一层间接，换来 `icon.cpp`（矢量图标、系统字形、缓存）完全
+// 不必知道图形 API 是谁。
+struct Image;
+
 class Canvas {
  public:
   virtual ~Canvas() = default;
@@ -149,6 +212,34 @@ class Canvas {
                         int fontSize, bool bold, int align) = 0;
   virtual void fillEllipse(const Rect& area, Color color) = 0;
 
+  // ── 任意路径 ──
+  //
+  // 图标需要它：一个「叉」「齿轮」都是若干折线与曲线。为什么不在 Canvas 上
+  // 再加 fillPolygon / strokePolyline：多段闭合路径中间带洞（字母 O、齿轮
+  // 中心孔）用单轮廓多边形填不出来。路径 + 后端的奇偶填充规则是唯一能表达
+  // 它的形状，而后者只多两个方法。
+  virtual void fillPath(const Path& path, Color color) = 0;
+  virtual void strokePath(const Path& path, int thickness, Color color) = 0;
+
+  // ── 位图 ──
+  //
+  // 整张图画进 area（不等比；等比与居中由 Icon 算好后传一个正方形容器）。
+  // 缩放交给后端：GDI+ 的高质量插值在图标这种小图上比脚本里手算像素更好。
+  virtual void drawImage(const Image& image, const Rect& area) = 0;
+
+  // ── 系统图标字形 ──
+  //
+  // 最小化 / 最大化 / 关闭这些符号，Windows 自己画在标题栏上。它们的**唯一
+  // 权威来源**是系统字体（Win10 的 "Segoe MDL2 Assets"，Win11 的
+  // "Segoe Fluent Icons"）——手搓矢量线在 100% 缩放下看着还行，到 150% 就
+  // 与原生的粗细对不上。所以这里按码点画一个字，字体由后端挑。
+  //
+  // 返回 false 表示「这个后端画不了这个码点」（系统没装图标字体、或者换了
+  // 一个完全没有这种字体的平台）。调用方据此退回内置矢量几何——**这条返回值
+  // 是「图标永远画得出来」的唯一保证**。
+  virtual bool drawGlyph(int codepoint, const Rect& box, Color color,
+                         int pixelSize) = 0;
+
   virtual void pushClip(const Rect& area) = 0;
   virtual void popClip() = 0;
   // 把原点平移到 (dx, dy)。子视图绘制前用它，配合 pushClip 实现局部坐标。
@@ -163,8 +254,12 @@ class Canvas {
 class View;
 class Window;
 class Painter;
+class Icon;
 
 using ViewPtr = std::shared_ptr<View>;
+// 图标在脚本里是一个对象（`ui.icon("close")`），可以赋给按钮与窗口。
+// 用 shared_ptr<const>：图标造出来之后不变，多个控件共用一个实例。
+using IconPtr = std::shared_ptr<Icon>;
 
 // 事件回调。参数按形状分（脚本侧只看得到这个）：
 //   坐标事件 → [x, y]      （`def on_click(ev): ev[0] / ev[1]`）
@@ -281,8 +376,12 @@ class View : public std::enable_shared_from_this<View> {
   // 为什么不用 `MethodTable::properties` 直接指到字段：字段是直接成员，属性
   // 赋值要**做点事**（比如 `width = "wrap"` 要解析成 kWrapSize，改了要
   // requestLayout）。表里只放名字，语义留在这里。
-  bool setProperty(const std::string& name, const Value& value);
-  Value getProperty(const std::string& name) const;
+  //
+  // virtual 是给 `TitleBar` 的：它有 `title` / `show_close` 这些字段，
+  // 而它们不属于「任何视图」，只属于「现成的标题栏」。表里仍然只有一份
+  // （`kViewProperties`），子类拦下来处理自己的键、其余交给基类。
+  virtual bool setProperty(const std::string& name, const Value& value);
+  virtual Value getProperty(const std::string& name) const;
 
   // ── 字段（属性表直接读写，所以是 public）──
   std::string id;
@@ -321,6 +420,20 @@ class View : public std::enable_shared_from_this<View> {
   bool bold = false;
   // 文本水平对齐：0 左、1 中、2 右
   int textAlign = 0;
+
+  // ── 图标 ──
+  //
+  // 叶子控件画内容时用它，文本控件把它放在文字左边/上边。为什么是 View 的
+  // 字段而不是 Button 的：`icon` 是一个**外观**，任何控件都可能有——一个
+  // 带图标的标签、一个带齿轮的输入框右端。挂在基类上，加控件不必重抄一遍。
+  IconPtr icon;
+  // 图标尺寸（设计值，0 = 跟随字号）。图标与文字的间距由 iconGap 给。
+  int iconSize = 0;
+  int iconGap = 6;
+  // 图标相对文字的位置：0 只画图标、1 左、2 上、3 右。
+  // 为什么不用枚举字符串：它在脚本里是 `icon_placement = "left"`，但 C++
+  // 侧要在一个 switch 里用，整数最省事；字符串解析在 setProperty 收敛。
+  int iconPlacement = 1;
 
   bool visible = true;
   bool enabled = true;
@@ -401,6 +514,153 @@ class GroupView : public View {
 
   Size measureSelf(const Size& available) override;
   void layoutChildren(const Rect& content) override;
+};
+
+// ── Icon：一个能画出来的符号 ──
+//
+// ── 三种来源，一个类型 ──
+//
+// 1. **系统字形**（`ui.icon("close")`）：最小化 / 最大化 / 还原 / 关闭。
+//    这些符号 Windows 自己画在标题栏上，唯一权威来源是系统图标字体
+//    （Win10 "Segoe MDL2 Assets"、Win11 "Segoe Fluent Icons"）。手搓矢量
+//    在 100% 缩放下看着像，到 150% 就与原生的粗细对不上——而标题栏按钮恰好
+//    是用户对照「原生窗口」最直接的那一处。
+//
+// 2. **位图**（`ui.icon("logo.png")`）：PNG / JPG / BMP / ICO。打包时进
+//    `assets/`，运行时从资源区读出来解码。这是用户自己图形的通道。
+//
+// 3. **矢量**（`ui.icon("gear.svg")`）：SVG 的路径子集（`M L H V C S Q T Z`
+//    与 `A`，拆成三次贝塞尔）。为什么手写解析器：SVG 是文本格式，需要的那
+//    一小组命令不到两百行，而拖进一个完整 SVG 引擎（几十万行 + 一整套
+//    CSS）只为画一个图标不划算——与 `json` 自己做编解码同一个判断。
+//
+// ── 为什么三种要合成一个类型 ──
+//
+// 脚本写 `b.icon = ui.icon("close")`，不该关心它是字形还是位图。`drawInto`
+// 里一个 switch 把三种情况收敛掉，于是「给按钮加图标」「给窗口设任务栏
+// 图标」是同一件事的两种用法。
+class Icon {
+ public:
+  enum class Source : std::uint8_t {
+    kGlyph,    // 系统字体里的一个码点
+    kBitmap,   // 解码好的位图
+    kVector,   // 一组路径（SVG 或内置几何）
+  };
+
+  Icon();
+  ~Icon();
+  Icon(const Icon&) = delete;
+  Icon& operator=(const Icon&) = delete;
+
+  // ── 造 ──
+  // 名字对应的内置图标。认得的名字见 `iconNames()`；不认识返回空。
+  // 这里只造内置几何与系统字形，不碰资源——所以失败是「拼错名字」而不是
+  // 「资源没打进产物」，两种错分开说。
+  static IconPtr builtin(const std::string& name);
+  // 从打包产物里的资源造。`name` 是资源名（`assets/` 相对路径去扩展名）。
+  // 失败时 `error` 说明是「没这个资源」还是「解码失败」。
+  static IconPtr fromResource(const std::string& name, std::string* error);
+  // 按文件名后缀选：认得的图片/SVG 后缀走解码，其余当内置名字。
+  // `ui.icon("close")` 与 `ui.icon("logo.png")` 共用这一个入口。
+  static IconPtr create(const std::string& name, std::string* error);
+  // 从几何直接造（SVG 解析、测试、以及将来从代码生成图标）。
+  // `gridWidth`/`gridHeight` 是这些路径坐标所在的网格，绘制时按它等比缩放。
+  static IconPtr fromVector(std::vector<Path> paths, float gridWidth,
+                            float gridHeight, bool stroke);
+  // 从解码好的位图造。`image` 由平台层给（`native::loadImage`），
+  // 内在尺寸从它那里问。
+  static IconPtr fromImage(std::shared_ptr<Image> image);
+
+  // ── 问 ──
+  Source source() const { return source_; }
+  // 内在尺寸（位图是像素，矢量/字形是设计网格）。位图用它算等比缩放。
+  Size intrinsicSize() const { return intrinsic_; }
+  // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
+  const char* sourceName() const;
+
+  // ── 画 ──
+  // 把图标等比缩放进 area 并居中。为什么不等比拉满：图标被拉成椭圆比留白
+  // 难看得多，而留白在按钮里本来就由 padding 控制。
+  void drawInto(Canvas& canvas, const Rect& area, Color tint) const;
+  // 造平台图标句柄（给窗口的任务栏图标）。失败返回 nullptr。
+  void* platformHandle() const;
+
+ private:
+  friend class Window;
+
+  void drawVector(Canvas& canvas, const Rect& area, Color tint,
+                  const std::vector<Path>& paths, bool stroke) const;
+  // 目标矩形里按内在比例居中后的正方形区域。
+  Rect squareIn(const Rect& area) const;
+
+  Source source_ = Source::kGlyph;
+  Size intrinsic_{};
+  // 矢量路径所在的网格尺寸（绘制时缩放基准）。与 intrinsic_ 分开是因为
+  // 位图的内在尺寸就是像素，而矢量/字形有「设计网格」这一层。
+  float gridWidth_ = 24.0f;
+  float gridHeight_ = 24.0f;
+  // kGlyph：系统图标字体里的码点
+  int codepoint_ = 0;
+  // kVector：设计网格里的路径（尚未缩放）
+  std::vector<Path> paths_;
+  // kVector 的描边还是填充。系统符号都是细线（描边），内置图形用填充。
+  bool stroke_ = true;
+  // kBitmap：后端的不透明位图
+  std::shared_ptr<Image> image_;
+  // 字形画不出来时的兜底几何（同一码点对应的手搓矢量）。
+  // 为什么存在 Icon 里而不是绘制时现造：它不是「每次重画算一遍」的东西，
+  // 而是这个图标的第二形态——只在系统缺字体时启用，造一次就够。
+  std::vector<Path> fallback_;
+  bool fallbackStroke_ = true;
+};
+
+// 名字 → 内置图标。`ui.icons()` 返回这个列表，报错时也用它列「认得的」。
+std::vector<std::string> iconNames();
+// `Icon::Source` 的脚本可见名字
+const char* iconSourceName(Icon::Source source);
+
+// ── TitleBar：现成的标题栏 ──
+//
+// ── 为什么它存在，而「标题栏该是拼出来的」仍然成立 ──
+//
+// 核心承诺是「任何 dragable 的容器 + 几个 role 按钮」就是一个标题栏，不需要
+// 专门类型。但**每一个应用都要写那八行**，而八行里有五个数值（高度、按钮
+// 宽度、图标尺寸、间距、图标位置）需要一致才像原生窗口。抄错一个的症状是
+// 「按钮偏了一点」，没人会为此报告。
+//
+// 所以它是一个**便捷构造函数**，不是新机制：它只是把那些字段填好、把按钮
+// 摆好，之后就是一个普通 GroupView。脚本照样能 `bar.find("close")` 拿到
+// 按钮改外观、`bar.add(...)` 塞进搜索框。不想要它就自己拼一个。
+class TitleBar : public GroupView {
+ public:
+  TitleBar();
+  const char* kind() const override { return "titlebar"; }
+
+  // 按当前字段重建按钮。改 `show_minimize` / `show_maximize` / `show_close`
+  // 之后调它（构造时会调一次）。
+  void rebuildButtons();
+
+  // 标题栏自己的属性（`title` / `show_minimize` / `show_maximize` /
+  // `show_close` / `button_width` / `icon`）。其余交给 `GroupView`。
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  // 按钮是否出现。为什么是三个布尔而不是「一个列表」：这三个是固定的系统
+  // 角色，脚本里只会问「要不要关窗按钮」，不会问「第四个自定义按钮」——
+  // 后者直接 `add` 一个普通按钮并设 role 即可。
+  bool showMinimize = true;
+  bool showMaximize = true;
+  bool showClose = true;
+
+  // 标题文字。改它比 `find("title").text = ...` 短，而这是最常见的操作。
+  std::string title;
+
+  // 按钮宽度（设计值）。高度恒等于标题栏高度，所以只给一个。
+  int buttonWidth = 46;
+  // 标题左侧的图标（应用图标）。空表示只有文字。
+  IconPtr titleIcon;
+  // 标题图标尺寸（0 = 不显示）。
+  int titleIconSize = 16;
 };
 
 // ── 叶子控件 ──
@@ -484,9 +744,28 @@ class Window : public std::enable_shared_from_this<Window> {
   // ── 外观（字段，属性表直接读写）──
   std::string title = "AiPy";
   Color background = 0xFFF3F3F3;
-  // 保留系统外框（投影、圆角、贴边吸附、边缘缩放）。关掉就只剩裸窗口，
-  // 那时拖动 / 缩放只能靠 dragable / resize 属性。
+  // 是否隐藏**系统标题栏**（不是去掉边框）。
+  //
+  // ── 这两个概念必须分开，它们是完全不同的两件事 ──
+  //
+  // `system_frame = False` 只是「标题栏那一条不要，客户区自己画」。**边框、
+  // 圆角、投影、贴边吸附、八向缩放全部保留**——那些是 DWM 画的，只要
+  // `WS_CAPTION | WS_THICKFRAME` 还在，它们就还在。
+  //
+  // 早先这里把 `system_frame = False` 实现成了 `WS_POPUP`（真的无边框），
+  // 那会连带丢掉投影、圆角与缩放，而用户想要的只是「标题栏我自己画」。
+  // 判据：Windows 上「无边框」是靠 `WS_POPUP` 达成的，「无标题栏」是靠
+  // `WM_NCCALCSIZE` 把标题栏那条收回客户区——后者与边框无关。
+  //
+  // 所以现在的语义：True = 系统标题栏（显示标题文字与系统按钮）；
+  // False = 隐藏系统标题栏，客户区从窗口最顶端开始，由 `TitleBar` 或任意
+  // `dragable` 容器自己画。
   bool systemFrame = true;
+  // 无边框窗口：真的去掉 WM_CAPTION/WS_THICKFRAME（全屏、弹窗、启动画面）。
+  // 与 systemFrame 正交：`edgeless = True` 时边框与标题栏都没了，拖动与
+  // 缩放只能靠 dragable / resize 属性——那时用户不知道边界在哪，所以这是
+  // 需要显式声明的少数场景。
+  bool edgeless = false;
   bool resizable = true;
   bool minimizable = true;
   bool maximizable = true;
@@ -495,6 +774,10 @@ class Window : public std::enable_shared_from_this<Window> {
   int initialHeight = 620;
   int minWidth = 320;
   int minHeight = 220;
+
+  // 窗口图标（任务栏 / Alt+Tab / 标题栏左侧）。空表示用 launcher 自带的
+  // 那个默认图标——也就是完全不碰，让系统按 exe 的嵌入资源决定。
+  IconPtr icon;
 
   // ── 生命周期 ──
   // 建窗口并跑消息循环；返回时窗口已关闭。返回 false 表示创建失败。
@@ -506,6 +789,10 @@ class Window : public std::enable_shared_from_this<Window> {
 
   Size clientSize() const;
   int dpi() const;
+  // 非客户区四条边的宽度（物理像素）。边框还在时左/右/下有值；隐藏系统
+  // 标题栏时上为 0，其余三条不变——这是「无标题栏 ≠ 无边框」的可验证形式。
+  // 窗口没建时返回全 0。
+  Rect frameInsets() const;
   // 立即排布一次（没有窗口也能算坐标）。
   //
   // 为什么要它：`bounds` 只有在排布之后才有值，而排布原本只发生在 WM_SIZE
@@ -569,12 +856,14 @@ class Window : public std::enable_shared_from_this<Window> {
 
 // ── 脚本侧对象 ──
 //
-// 把 View / Window 包成 kObject（带方法表与属性表）。包装对象持有一份
+// 把 View / Window / Icon 包成 kObject（带方法表与属性表）。包装对象持有一份
 // shared_ptr，所以父子树与脚本变量共享同一个实例。
 Value wrapView(const ViewPtr& view);
 Value wrapWindow(const std::shared_ptr<Window>& window);
-// 从脚本对象取回 View。类型不对（或是 None）返回空。
+Value wrapIcon(const IconPtr& icon);
+// 从脚本对象取回 View / Icon。类型不对（或是 None）返回空。
 ViewPtr unwrapView(const Value& value);
+IconPtr unwrapIcon(const Value& value);
 
 // ── 构造控件（`ui.label("hi")` 这一步）──
 //

@@ -63,6 +63,49 @@ std::size_t nextCodepoint(const std::string& text, std::size_t from) {
   return at;
 }
 
+// ── 图标绘制的公共部分 ──
+//
+// Label 与 Button 都要画「图标 + 文字」，位置由 `iconPlacement` 决定。同一段
+// 逻辑写两遍必然有一处忘记更新图标间距，所以抽成自由函数。
+//
+// 返回值是「文字该占的矩形」：图标吃掉左边（或上边）之后剩下的部分。
+// 为什么返回矩形而不是就地改 box：`drawText` 的 box 决定对齐与垂直居中，
+// 而「有图标时文字区域变窄」这件事必须由调用方传给 drawText。
+//
+// 参数用裸字段而不是 `const View&`：`scale()` 是 protected 成员，自由函数
+// 拿不到它；而 dpi 换算只用 view 的 dpi，所以从调用方传进来更直接。
+Rect placeIcon(Canvas& canvas, const Icon& icon, int placement, int pixelIcon,
+               int gap, const Rect& content, Color tint, int dpi) {
+  auto scaled = [dpi](int design) {
+    return static_cast<int>(static_cast<long long>(design) * (dpi > 0 ? dpi : 96) /
+                            96);
+  };
+  const int size = pixelIcon;
+  const int spacing = scaled(gap);
+
+  // 0 = 只有图标：整块给图标，文字区域给空（drawText 遇空文本直接返回）。
+  if (placement == 0) {
+    icon.drawInto(canvas, content, tint);
+    return Rect{};
+  }
+  // 1 = 图标在左
+  if (placement == 1) {
+    const Rect box{content.left, content.top, content.left + size, content.bottom};
+    icon.drawInto(canvas, box, tint);
+    return Rect{box.right + spacing, content.top, content.right, content.bottom};
+  }
+  // 2 = 图标在上
+  if (placement == 2) {
+    const Rect box{content.left, content.top, content.right, content.top + size};
+    icon.drawInto(canvas, box, tint);
+    return Rect{content.left, box.bottom + spacing, content.right, content.bottom};
+  }
+  // 3 = 图标在右
+  const Rect box{content.right - size, content.top, content.right, content.bottom};
+  icon.drawInto(canvas, box, tint);
+  return Rect{content.left, content.top, box.left - spacing, content.bottom};
+}
+
 }  // namespace
 
 // ── Hit 的脚本侧名字 ──
@@ -527,6 +570,19 @@ int alignValue(const Value& value) {
   return 0;
 }
 
+// 图标相对文字的位置：0 只画图标、1 左、2 上、3 右。
+//
+// 为什么文字比数字优先：脚本里 `v.icon_placement = "left"` 比 `= 1` 可读，
+// 而 XML 里只能写字符串。数字也认，是为了「动态算出位置」时不必再查表。
+int iconPlacementValue(const Value& value) {
+  if (value.isNumber()) return static_cast<int>(value.toInt());
+  const std::string text = value.toString();
+  if (text == "none" || text == "only") return 0;
+  if (text == "top" || text == "above") return 2;
+  if (text == "right") return 3;
+  return 1;  // left 与任何不认识的写法
+}
+
 }  // namespace
 
 bool View::setProperty(const std::string& name, const Value& value) {
@@ -576,9 +632,10 @@ bool View::setProperty(const std::string& name, const Value& value) {
     orientation = value.toString() == "horizontal" ? Orientation::kHorizontal
                                                    : Orientation::kVertical;
   } else if (name == "align") {
-    const std::string text = value.toString();
-    crossAlign = text == "center" ? Align::kCenter
-                                  : (text == "end" ? Align::kEnd : Align::kStart);
+    const std::string alignText = value.toString();
+    crossAlign = alignText == "center" ? Align::kCenter
+                                       : (alignText == "end" ? Align::kEnd
+                                                             : Align::kStart);
   } else if (name == "background") {
     background = colorFromValue(value);
   } else if (name == "foreground") {
@@ -605,6 +662,34 @@ bool View::setProperty(const std::string& name, const Value& value) {
     resize = value.toString();
   } else if (name == "role") {
     role = value.toString();
+  } else if (name == "icon") {
+    // 两个意思：Icon 对象（`v.icon = ui.icon("close")`），或者字符串名字
+    // （`v.icon = "close"`，XML 里就是这样）。字符串走 Icon::create，所以
+    // `icon="logo.png"` 能自动从资源里加载。
+    if (value.type() == Value::Type::kObject) {
+      IconPtr given = unwrapIcon(value);
+      if (!given) {
+        diagnose("ui: icon 需要一个 Icon 对象或图标名");
+        return true;
+      }
+      icon = given;
+    } else if (value.isNone()) {
+      icon.reset();
+    } else {
+      std::string error;
+      IconPtr built = Icon::create(value.toString(), &error);
+      if (!built) {
+        diagnose("ui: " + error);
+        return true;
+      }
+      icon = built;
+    }
+  } else if (name == "icon_size") {
+    iconSize = std::max(0, static_cast<int>(value.toInt()));
+  } else if (name == "icon_gap") {
+    iconGap = std::max(0, static_cast<int>(value.toInt()));
+  } else if (name == "icon_placement") {
+    iconPlacement = iconPlacementValue(value);
   } else {
     return false;
   }
@@ -656,6 +741,19 @@ Value View::getProperty(const std::string& name) const {
   if (name == "dragable") return Value(dragable);
   if (name == "resize") return Value(resize);
   if (name == "role") return Value(role);
+  if (name == "icon") {
+    if (!icon) return Value();
+    return wrapIcon(icon);
+  }
+  if (name == "icon_size") return Value(static_cast<long long>(iconSize));
+  if (name == "icon_gap") return Value(static_cast<long long>(iconGap));
+  if (name == "icon_placement") {
+    const char* placementName = iconPlacement == 0 ? "none"
+                                : iconPlacement == 2 ? "top"
+                                : iconPlacement == 3 ? "right"
+                                                     : "left";
+    return Value(std::string(placementName));
+  }
   // 只读的绝对矩形 [left, top, right, bottom]。为什么是绝对坐标：脚本用它
   // 算位置、做自定义绘制，而「相对父容器」在脚本里拿不到父的尺寸。
   if (name == "bounds") {
@@ -829,24 +927,48 @@ Size Label::measureSelf(const Size& available) {
     ++lines;
     start = end + 1;
   }
-  return Size{widest, native::lineHeight(pixelSize, bold) * lines};
+  int measuredWidth = widest;
+  int measuredHeight = native::lineHeight(pixelSize, bold) * lines;
+
+  // 图标占位：与 drawSelf 用同一套尺寸规则，否则「量出来 100、画的时候
+  // 图标把文字挤到框外」——那种偏差只在有图标时出现。
+  if (icon != nullptr) {
+    const int iconPixels = scale(iconSize > 0 ? iconSize : fontSize + 4);
+    if (iconPlacement == 0) {
+      measuredWidth = std::max(measuredWidth, iconPixels);
+      measuredHeight = std::max(measuredHeight, iconPixels);
+    } else if (iconPlacement == 1 || iconPlacement == 3) {
+      measuredWidth += iconPixels + scale(iconGap);
+      measuredHeight = std::max(measuredHeight, iconPixels);
+    } else {
+      measuredHeight += iconPixels + scale(iconGap);
+      measuredWidth = std::max(measuredWidth, iconPixels);
+    }
+  }
+  return Size{measuredWidth, measuredHeight};
 }
 
 void Label::drawSelf(Canvas& canvas) {
-  if (text.empty()) return;
   const Rect content = contentRect();
+  Rect box = content;
+  if (icon != nullptr) {
+    const int iconPixels = scale(iconSize > 0 ? iconSize : fontSize + 4);
+    box = placeIcon(canvas, *icon, iconPlacement, iconPixels, iconGap, content,
+                    foreground, dpi());
+  }
+  if (text.empty()) return;
   const int pixelSize = scale(fontSize);
-  const int lineHeight = native::lineHeight(pixelSize, bold);
-  int y = content.top;
+  const int linePixels = native::lineHeight(pixelSize, bold);
+  int lineTop = box.top;
   std::size_t start = 0;
   for (;;) {
     const std::size_t end = text.find('\n', start);
     const std::string line =
         end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
-    canvas.drawText(line, Rect{content.left, y, content.right, y + lineHeight},
+    canvas.drawText(line, Rect{box.left, lineTop, box.right, lineTop + linePixels},
                     foreground, pixelSize, bold, textAlign);
     if (end == std::string::npos) break;
-    y += lineHeight;
+    lineTop += linePixels;
     start = end + 1;
   }
 }
@@ -869,7 +991,23 @@ Size Button::measureSelf(const Size& available) {
   const Size textSize = native::measureText(text, pixelSize, bold);
   // +4 是给「文本宽度恰好等于按钮宽」留的余量：没有它，某些字体下最后一个字
   // 的抗锯齿边缘会被裁掉一格。
-  return Size{textSize.width + 4, native::lineHeight(pixelSize, bold)};
+  int buttonWidth = textSize.width + 4;
+  int buttonHeight = native::lineHeight(pixelSize, bold);
+  // 图标占位（规则与 Label 相同，见那里的注释）。
+  if (icon != nullptr) {
+    const int iconPixels = scale(iconSize > 0 ? iconSize : fontSize + 4);
+    if (iconPlacement == 0) {
+      buttonWidth = iconPixels;
+      buttonHeight = std::max(buttonHeight, iconPixels);
+    } else if (iconPlacement == 1 || iconPlacement == 3) {
+      buttonWidth += iconPixels + (text.empty() ? 0 : scale(iconGap));
+      buttonHeight = std::max(buttonHeight, iconPixels);
+    } else {
+      buttonHeight += iconPixels + (text.empty() ? 0 : scale(iconGap));
+      buttonWidth = std::max(buttonWidth, iconPixels);
+    }
+  }
+  return Size{buttonWidth, buttonHeight};
 }
 
 void Button::drawSelf(Canvas& canvas) {
@@ -881,18 +1019,31 @@ void Button::drawSelf(Canvas& canvas) {
                          114u * (background & 0xFFu)) / 1000u;
   const bool dark = luma < 128u;
 
+  // 透明底色的按钮（标题栏上的系统按钮就是这样）不画填充：`kNoColor` 的
+  // alpha 是 0，fillRoundRect 自己会跳过；但悬停亮度也不该算到它头上——
+  // 那会让「透明按钮」在悬停时突然出现一块灰底。
   Color fill = background;
-  if (pressed) {
-    fill = dark ? 0xFF3A3A3A : 0xFFCFCFCF;
-  } else if (hovered) {
-    fill = dark ? 0xFF4A4A4A : 0xFFF5F5F5;
-  } else if (!enabled) {
-    fill = dark ? 0xFF2A2A2A : 0xFFF0F0F0;
+  if (background != kNoColor) {
+    if (pressed) {
+      fill = dark ? 0xFF3A3A3A : 0xFFCFCFCF;
+    } else if (hovered) {
+      fill = dark ? 0xFF4A4A4A : 0xFFF5F5F5;
+    } else if (!enabled) {
+      fill = dark ? 0xFF2A2A2A : 0xFFF0F0F0;
+    }
   }
 
-  canvas.fillRoundRect(all, scale(borderRadius), fill);
+  if (fill != kNoColor) canvas.fillRoundRect(all, scale(borderRadius), fill);
   const Color ink = enabled ? foreground : 0xFF9A9A9A;
-  canvas.drawText(text, all, ink, scale(fontSize), bold, textAlign);
+  const Rect content = contentRect();
+  Rect box = content;
+  if (icon != nullptr) {
+    const int iconPixels = scale(iconSize > 0 ? iconSize : fontSize + 4);
+    box = placeIcon(canvas, *icon, iconPlacement, iconPixels, iconGap, content,
+                    ink, dpi());
+  }
+  if (text.empty()) return;
+  canvas.drawText(text, box, ink, scale(fontSize), bold, textAlign);
 }
 
 // ── Input ──

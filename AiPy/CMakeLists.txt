@@ -516,6 +516,14 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/layout.cpp
   src/libs/ui/src/resource.cpp
   src/libs/ui/src/native_win32.cpp
+  src/libs/ui/src/native_gdiplus.cpp
+  src/libs/ui/src/path.cpp
+  src/libs/ui/src/icon.cpp
+  src/libs/ui/src/icon_resource.cpp
+  src/libs/ui/src/titlebar.cpp
+  src/libs/ui/src/fn_icon.cpp
+  src/libs/ui/src/fn_icons.cpp
+  src/libs/ui/src/fn_title_bar.cpp
   src/libs/ui/src/fn_view.cpp
   src/libs/ui/src/fn_group.cpp
   src/libs/ui/src/fn_label.cpp

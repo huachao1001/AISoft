@@ -43,6 +43,10 @@ struct PainterBox {
   std::shared_ptr<Painter> painter;
 };
 
+struct IconBox {
+  IconPtr icon;
+};
+
 // 取 host。脚本可能把 None 传进来，而 VM 对 kObject 的方法调用不做类型检查
 // （它只按名字转发），所以每个入口都得自己确认。
 template <typename T>
@@ -188,6 +192,20 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("dragable"),
     AIPY_UI_PROP("resize"),
     AIPY_UI_PROP("role"),
+    // ── 图标 ──
+    AIPY_UI_PROP("icon"),
+    AIPY_UI_PROP("icon_size"),
+    AIPY_UI_PROP("icon_gap"),
+    AIPY_UI_PROP("icon_placement"),
+    // ── TitleBar（其余视图上它们没有效果，写进来不报错只是为了 XML/脚本
+    //    用同一个属性表；具体语义在 `TitleBar::setProperty` 里）──
+    AIPY_UI_PROP("title"),
+    AIPY_UI_PROP("show_minimize"),
+    AIPY_UI_PROP("show_maximize"),
+    AIPY_UI_PROP("show_close"),
+    AIPY_UI_PROP("button_width"),
+    AIPY_UI_PROP("title_icon"),
+    AIPY_UI_PROP("title_icon_size"),
     // ── 只读几何 ──
     {"bounds", [](const Value& self) {
        ViewPtr view = viewOf(self);
@@ -354,6 +372,8 @@ const PropertyEntry kWindowProperties[] = {
     AIPY_UI_WINDOW_PROP("title"),
     AIPY_UI_WINDOW_PROP("background"),
     AIPY_UI_WINDOW_PROP("system_frame"),
+    AIPY_UI_WINDOW_PROP("edgeless"),
+    AIPY_UI_WINDOW_PROP("icon"),
     AIPY_UI_WINDOW_PROP("resizable"),
     AIPY_UI_WINDOW_PROP("minimizable"),
     AIPY_UI_WINDOW_PROP("maximizable"),
@@ -542,6 +562,18 @@ Value windowTextInput(const Value& self, const Value* args, int count) {
   return Value(window->textInput(args[0].toString()));
 }
 
+Value windowFrameInsets(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value();
+  const Rect insets = window->frameInsets();
+  Value::List out;
+  out.push_back(Value(static_cast<long long>(insets.left)));
+  out.push_back(Value(static_cast<long long>(insets.top)));
+  out.push_back(Value(static_cast<long long>(insets.right)));
+  out.push_back(Value(static_cast<long long>(insets.bottom)));
+  return Value::list(std::move(out));
+}
+
 const MethodEntry kWindowMethods[] = {
     {"set_content", &windowSetContent},
     {"find", &windowFind},
@@ -553,6 +585,9 @@ const MethodEntry kWindowMethods[] = {
     {"invalidate", &windowInvalidate},
     {"client_size", &windowClientSize},
     {"hit_test", &windowHitTest},
+    // 非客户区四条边：hit_test 只走视图树，看不见原生边框，所以「无标题栏
+    // 但边框还在」这条只能问它。窗口没建时返回 [0, 0, 0, 0]。
+    {"frame_insets", &windowFrameInsets},
     {"layout", &windowLayout},
     // 事件注入：自动化与无障碍工具走这里（平台层用的是同一批函数）。
     {"mouse_down", &windowMouseDown},
@@ -694,6 +729,40 @@ const MethodTable kPainterTable = {kPainterMethods, kPainterProperties};
 
 void destroyPainterBox(void* host) { delete static_cast<PainterBox*>(host); }
 
+// ── Icon ──
+//
+// 图标对象在脚本侧只有只读属性：它造出来就不变（`ui.icon("close")` 的结果
+// 是可复用的，多个控件共享同一个实例）。换图标是给控件赋一个**新** Icon，
+// 而不是改旧的——那样共享才安全。
+const PropertyEntry kIconProperties[] = {
+    {"source",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value();
+       return Value(std::string(box->icon->sourceName()));
+     },
+     nullptr},
+    {"width",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(0LL);
+       return Value(static_cast<long long>(box->icon->intrinsicSize().width));
+     },
+     nullptr},
+    {"height",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(0LL);
+       return Value(static_cast<long long>(box->icon->intrinsicSize().height));
+     },
+     nullptr},
+    {nullptr, nullptr, nullptr},
+};
+
+const MethodTable kIconTable = {nullptr, kIconProperties};
+
+void destroyIconBox(void* host) { delete static_cast<IconBox*>(host); }
+
 }  // namespace
 
 // ── 对外：包装与解包 ──
@@ -727,6 +796,21 @@ Value wrapPainter(const std::shared_ptr<Painter>& painter) {
   return Value::object(box, &kPainterTable, &destroyPainterBox);
 }
 
+Value wrapIcon(const IconPtr& icon) {
+  if (!icon) return Value();
+  auto* box = new (std::nothrow) IconBox{icon};
+  if (box == nullptr) return Value();
+  return Value::object(box, &kIconTable, &destroyIconBox);
+}
+
+IconPtr unwrapIcon(const Value& value) {
+  const ObjectData* data = value.asObject();
+  if (data == nullptr || data->table != &kIconTable) return IconPtr();
+  auto* box = static_cast<IconBox*>(data->host);
+  if (box == nullptr) return IconPtr();
+  return box->icon;
+}
+
 // ── 构造 ──
 //
 // 一个 switch 而不是注册表：四个控件，名字就是类型，多一层间接没有收益。
@@ -738,6 +822,7 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "label") return std::make_shared<Label>();
   if (kind == "button") return std::make_shared<Button>();
   if (kind == "input") return std::make_shared<Input>();
+  if (kind == "titlebar") return std::make_shared<TitleBar>();
   return ViewPtr();
 }
 
