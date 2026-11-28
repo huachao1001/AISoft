@@ -33,9 +33,12 @@ build\aipy_run.exe build\01.bc
 这是 AiPy 的交付形态。构建一次就自动产出对应的 exe：
 
 ```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIPY_PYTHON=<python>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
+
+需要 Python 3.8+（构建期与测试期）；不给 `-DAIPY_PYTHON` 时会依次查 PATH、
+conda、常见安装位置。
 
 产物在 `build/examples/`，目录形状与源码一一对应：
 

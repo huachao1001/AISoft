@@ -49,9 +49,21 @@ cd build && ctest --output-on-failure
 
 需要 MSVC 与 CMake 3.20+。默认 `/MT` 静态 CRT，产物不需要装 VC 运行库。
 
-`-DAIPY_PYTHON=<解释器>` 指向 Python 3.8+：构建期由它编译测试用字节码，
-并跑边界守护与语义对拍。不给时会自动找 `python3`/`python`；都没有就跳过
-这几条测试并打警告，不影响 C++ 部分的编译。
+需要 Python 3.8+（构建期与测试期，运行期不需要）：由它编译测试用字节码，
+并跑边界守护与语义对拍。查找顺序是 **PATH → conda → 常见安装路径**：
+
+1. `python3` / `python`（尊重已激活的环境）
+2. PATH 上没有就问 conda（`conda run python -c "import sys; ..."`）
+3. 最后猜几个默认位置（`~/miniconda3`、`~/anaconda3`、
+   `%LOCALAPPDATA%/Programs/Python/Python31x` 等）
+
+第 2 步不是可选的锦上添花：装了 conda 但没跑过 `conda init` 的机器，PATH 上
+只有 `condabin`——它提供 `conda` 命令、不提供 `python`。只查 PATH 的写法会报
+`AIPY_PYTHON-NOTFOUND`，构建在打包 `.pylib` 那一步失败。「PATH 上没有」不等于
+「机器上没有」。
+
+三步都失败时打警告并跳过依赖 Python 的测试（`.pylib` 打包会失败，但 C++
+部分仍能编）。显式指定永远有效：`-DAIPY_PYTHON=<python.exe>`。
 
 ## 编译并运行一个脚本
 
@@ -74,12 +86,24 @@ build\aipy_vm_dump.exe app.bc                   :: 跑一遍，打印全部状�
 交付形态。构建一次，`examples/` 下每个脚本都产出独立 exe：
 
 ```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIPY_PYTHON=<python>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-`build/examples/` 下得到 `01_basics.exe`、`02_wordcount.exe`、`03_builtins.exe`、
-`04_tool.exe`、`05_threads.exe`，前四份各约 328 KB。
+`build/examples/` 下与源码树一一对应，目录名就是模块名：
+
+```
+build/examples/01_basics.exe            语言示例，最小 ~570 KB
+build/examples/os/directories.exe       os 的示例
+build/examples/os.path/probe.exe        os.path 的示例（目录名带点）
+build/examples/os.fileassoc/fileassoc.exe
+build/examples/threading/batch.exe
+...
+```
+
+体积最小的是纯语言示例（约 570 KB，其中 97% 是 VM + 加载器 + CRT），
+用到的扩展越多越大，最大约 642 KB（`os.fileassoc`）。差距全部来自被
+`/INCLUDE` 点名的那些 `fn_*.obj`——这就是按需链接的可见形式。
 
 单个脚本打包是一行：
 

@@ -23,9 +23,73 @@ option(AIPY_BUILD_TESTS "Build AiPy unit tests" ON)
 
 # 边界守护脚本用 Python 写（与 PyUI 侧同一套检查思路）。
 # 只在跑测试时需要，运行期与分发产物都不需要。
+#
+# ── 为什么要问 conda，而不只是查 PATH ──
+#
+# 只装 conda、没跑过 `conda init` 的机器上，PATH 里只有 `condabin`——它提供
+# `conda` 命令，不提供 `python`。于是 `find_program(python3 python)` 找不到
+# 任何东西，报 `AIPY_PYTHON-NOTFOUND`，构建在打包 .pylib 那一步失败。
+#
+# 「PATH 上没有」不等于「机器上没有」。conda 的位置本来就在 PATH 上
+# （`condabin`），所以用它问一次即可。
+#
+# 顺序很关键：先 PATH（用户显式激活的环境优先），再 conda（本机默认），
+# 最后猜几个常见安装路径。这个顺序保证 `conda activate` 之后能覆盖掉
+# 这里找到的那个。
 find_program(AIPY_PYTHON NAMES python3 python
              HINTS ENV PYTHON
              DOC "跑 tools/check_no_ui.py 的解释器")
+
+if(NOT AIPY_PYTHON)
+  # 问 conda 要它自己的解释器。`conda run` 会激活 base 环境再执行，
+  # 所以拿到的 python 是可用的（不是只有 exe 没有标准库的半成品）。
+  find_program(AIPY_CONDA NAMES conda conda.bat)
+  if(AIPY_CONDA)
+    execute_process(
+      COMMAND ${AIPY_CONDA} run python -c "import sys; print(sys.executable)"
+      OUTPUT_VARIABLE AIPY_CONDA_PYTHON
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+      RESULT_VARIABLE AIPY_CONDA_STATUS)
+    if(AIPY_CONDA_STATUS EQUAL 0 AND EXISTS "${AIPY_CONDA_PYTHON}")
+      set(AIPY_PYTHON "${AIPY_CONDA_PYTHON}")
+      message(STATUS "AIPY_PYTHON: 取自 conda → ${AIPY_PYTHON}")
+    endif()
+  endif()
+endif()
+
+if(NOT AIPY_PYTHON)
+  # 最后一招：conda / python.org 的默认安装位置。
+  #
+  # 写死路径很不优雅，但没有它就是「装了 Python 也编不过」，而失败信息
+  # 是 `AIPY_PYTHON-NOTFOUND`——它不会告诉任何人「你的 python 在
+  # D:\\Software\\miniconda3」。相比之下，猜几个路径的成本低得多。
+  #
+  # 用 $ENV{...} 与 ~ 而不是写死盘符：换台机器照样能猜中。
+  foreach(candidate
+      "$ENV{USERPROFILE}/miniconda3/python.exe"
+      "$ENV{USERPROFILE}/anaconda3/python.exe"
+      "$ENV{LOCALAPPDATA}/Programs/Python/Python312/python.exe"
+      "$ENV{LOCALAPPDATA}/Programs/Python/Python311/python.exe"
+      "D:/Software/miniconda3/python.exe"
+      "C:/Software/miniconda3/python.exe"
+      "C:/ProgramData/miniconda3/python.exe"
+      "C:/ProgramData/anaconda3/python.exe")
+    if(EXISTS "${candidate}")
+      set(AIPY_PYTHON "${candidate}")
+      message(STATUS "AIPY_PYTHON: 按常见安装路径找到 → ${AIPY_PYTHON}")
+      break()
+    endif()
+  endforeach()
+endif()
+
+if(NOT AIPY_PYTHON)
+  message(WARNING
+    "找不到 Python：依赖它的测试（aipy_layers / aipy_standard / "
+    "aipy_cross_obj / aipy_examples 等）会被跳过，.pylib 打包也会失败。\n"
+    "  显式指定：cmake -DAIPY_PYTHON=<python.exe> ...\n"
+    "  或用 conda：conda activate <env> 后重新 configure")
+endif()
 
 if(MSVC)
   add_compile_options(/utf-8 /W4 /permissive- /Zc:__cplusplus)

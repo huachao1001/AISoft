@@ -750,9 +750,22 @@ UTF-8 字符下标等行为。哪天某个内建悄悄改了行为，它会红�
 自己跑出来的结果。手写的期望值写错就永远绿，保护不了任何东西。
 
 跑测试需要 Python 3.8+（构建期与测试期，运行期不需要）：构建期要用它把
-`tests/scripts/*.py` 编成字节码，还要跑边界守护与语义对拍。不给
-`-DAIPY_PYTHON=...` 时按 `python3` / `python` 查找；都找不到就跳过这几条并
-打警告，不影响 C++ 部分的编译。
+`tests/scripts/*.py` 编成字节码，还要跑边界守护与语义对拍。
+
+查找顺序是 **PATH → conda → 常见安装路径**：
+
+1. `find_program(python3 python)`，尊重已激活的环境
+2. PATH 上没有就问 conda（`conda run python -c "import sys; ..."`）
+3. 最后猜几个默认安装位置（`~/miniconda3`、`~/anaconda3`、
+   `%LOCALAPPDATA%/Programs/Python/Python31x` 等）
+
+第 2 步是踩出来的：本机装了 conda 但**没跑过 `conda init`**，PATH 上只有
+`condabin`——它提供 `conda` 命令、不提供 `python`。于是只查 PATH 的写法报
+`AIPY_PYTHON-NOTFOUND`，构建在打包 `.pylib` 那一步失败。「PATH 上没有」不等于
+「机器上没有」，所以去问一次 conda。
+
+三步都失败时打警告并跳过依赖 Python 的测试（`.pylib` 打包会失败，但 C++ 部分
+仍能编）。显式指定永远有效：`-DAIPY_PYTHON=<python.exe>`。
 
 字节码是派生物，**不入库**、在构建期生成。曾经手动放在源码树里，结果改完
 脚本忘了重新生成，测试对着旧字节码报了两次假失败。
