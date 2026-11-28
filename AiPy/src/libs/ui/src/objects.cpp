@@ -188,6 +188,15 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("text_align"),
     AIPY_UI_PROP("visible"),
     AIPY_UI_PROP("enabled"),
+    // 交互状态（只读）：`win.mouse_move()` 之后能断言的就是这几个。
+    // set 传 nullptr —— 它们是事件分发的产物，脚本改不了（改了也会被下一次
+    // 鼠标移动覆盖，那比「报错」更让人困惑）。
+    {"hovered", [](const Value& self) { return readViewProp(self, "hovered"); },
+     nullptr},
+    {"pressed", [](const Value& self) { return readViewProp(self, "pressed"); },
+     nullptr},
+    {"focused", [](const Value& self) { return readViewProp(self, "focused"); },
+     nullptr},
     // ── 系统行为：本库存在的理由 ──
     AIPY_UI_PROP("dragable"),
     AIPY_UI_PROP("resize"),

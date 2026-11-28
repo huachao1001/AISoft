@@ -83,9 +83,23 @@ Rect placeIcon(Canvas& canvas, const Icon& icon, int placement, int pixelIcon,
   const int size = pixelIcon;
   const int spacing = scaled(gap);
 
-  // 0 = 只有图标：整块给图标，文字区域给空（drawText 遇空文本直接返回）。
+  // 0 = 只有图标：**按 pixelIcon 开一个正方形**，在内容区里居中。
+  //
+  // 为什么不能把整个 content 交给 drawInto：那样图标尺寸就等于按钮高度，
+  // 而 `iconSize` 被完全忽略。症状是「设了 iconSize = 10，画出来 23px」——
+  // 标题栏上三个按钮的叉比系统的大一倍多，看起来很廉价。
+  //
+  // 尺寸语义统一成「图标框的边长」：字形在框里按 0.72 的比例画墨迹，所以
+  // 框 14 → 墨迹 10，正好是 Windows 标题栏按钮里那个叉（46x32 的按钮，
+  // 10x10 的墨迹）。四种 placement 都吃同一个 pixelIcon，行为才一致。
   if (placement == 0) {
-    icon.drawInto(canvas, content, tint);
+    const int side = std::min({size, content.width(), content.height()});
+    if (side <= 0) return Rect{};
+    const Rect box{content.left + (content.width() - side) / 2,
+                   content.top + (content.height() - side) / 2,
+                   content.left + (content.width() - side) / 2 + side,
+                   content.top + (content.height() - side) / 2 + side};
+    icon.drawInto(canvas, box, tint);
     return Rect{};
   }
   // 1 = 图标在左
@@ -746,6 +760,12 @@ Value View::getProperty(const std::string& name) const {
   if (name == "text_align") return Value(static_cast<long long>(textAlign));
   if (name == "visible") return Value(visible);
   if (name == "enabled") return Value(enabled);
+  // 三个交互状态，只读。为什么暴露出来：自动化测试点不动真实鼠标（脚本层
+  // 没有截图能力），而 `win.mouse_move(x, y)` 之后「这个控件现在算不算悬停」
+  // 是唯一能断言的东西。它们也是排查「悬停没反应」的第一处读数。
+  if (name == "hovered") return Value(hovered);
+  if (name == "pressed") return Value(pressed);
+  if (name == "focused") return Value(focused);
   if (name == "dragable") return Value(dragable);
   if (name == "resize") return Value(resize);
   if (name == "role") return Value(role);
@@ -997,7 +1017,12 @@ bool Button::setProperty(const std::string& name, const Value& value) {
   // 先记「用户自己设过」，再交给基类。顺序不能反：基类会把值写进字段，
   // 而 `applyRoleDefaults` 需要区分「用户设的」与「role 补的」。
   if (name == "icon") iconSet_ = true;
-  if (name == "background") backgroundSet_ = true;
+  if (name == "background") {
+    backgroundSet_ = true;
+    // 显式透明与「role 补出来的透明」要分开：前者连悬停都不该画。
+    explicitTransparent_ =
+        (value.type() == Value::Type::kString && value.toString() == "transparent");
+  }
   if (name == "icon_placement") placementSet_ = true;
   const bool handled = View::setProperty(name, value);
   // 用户改完这两项之后，role 的默认外观不该再把它盖回去。举例：
@@ -1023,10 +1048,14 @@ void Button::applyRoleDefaults() {
   // 就是在让 `role` 只管一半的事。
   if (!iconSet_) {
     icon = Icon::builtin(role);
-    // 图标尺寸按 Windows 自己的规格：32 高的按钮里画 10px 的字形。
-    // `iconSize = 0` 会退回「跟随字号」，那在 14px 字号下画成 14px——
-    // 比原生的叉大一圈，三个按钮挤在一起时很明显。
-    if (icon) iconSize = 10;
+    // 图标尺寸 = **图标框的边长**，不是墨迹的边长：字形在框里按 0.72 画
+    // 墨迹（`Icon::drawInto` 里那一步），所以框 14 → 墨迹 10，正好是
+    // Windows 标题栏按钮里那个叉的尺寸（46x32 的按钮，10x10 的墨迹）。
+    //
+    // 早先这里写 10，而 `placeIcon` 的 placement == 0 又整个忽略了它
+    // （拿按钮高度当图标高度），于是墨迹有 23px——三个按钮看起来像三个
+    // 大字。两个错叠在一起，「设了 iconSize 没生效」就没人能看出来。
+    if (icon) iconSize = 14;
   }
   // 只画图标：系统按钮上没有文字，用户自己给了图标也一样。
   if (!placementSet_) iconPlacement = 0;
@@ -1076,11 +1105,21 @@ void Button::drawSelf(Canvas& canvas) {
                          114u * (background & 0xFFu)) / 1000u;
   const bool dark = luma < 128u;
 
-  // 透明底色的按钮（标题栏上的系统按钮就是这样）不画填充：`kNoColor` 的
-  // alpha 是 0，fillRoundRect 自己会跳过；但悬停亮度也不该算到它头上——
-  // 那会让「透明按钮」在悬停时突然出现一块灰底。
-  Color fill = background;
+  // ── 透明底色的按钮也要有悬停反馈 ──
+  //
+  // 早先这里写的是 `if (background != kNoColor)`，于是「透明底」等于「没有
+  // 任何反馈」：标题栏上那三个按钮鼠标划过去毫无变化，听起来像控件没响应，
+  // 实际是这段代码把它们跳过了。
+  //
+  // 现在分两种透明：
+  //   用户显式设成 transparent  → 尊重它，不画（脚本说了算）
+  //   `role` 补出来的透明        → 悬停/按下时浮出一层半透明覆盖
+  //
+  // 系统按钮的底色本来就是悬停才出现的（Windows 的标题栏按钮也是如此：
+  // 平时透明，划过是浅灰）。区别只在「用整块底色的明暗」还是「叠一层」——
+  // 前者在透明底上算不出颜色，后者不需要知道底下是什么。
   if (background != kNoColor) {
+    Color fill = background;
     if (pressed) {
       fill = dark ? 0xFF3A3A3A : 0xFFCFCFCF;
     } else if (hovered) {
@@ -1088,9 +1127,14 @@ void Button::drawSelf(Canvas& canvas) {
     } else if (!enabled) {
       fill = dark ? 0xFF2A2A2A : 0xFFF0F0F0;
     }
+    canvas.fillRoundRect(all, scale(borderRadius), fill);
+  } else if (enabled && (hovered || pressed) && !explicitTransparent_) {
+    // 覆盖层用带 alpha 的颜色，GDI+ 会与底下的标题栏底色混合。
+    // 按下比悬停深一档：没有这个差别，「点下去了吗」就没有答案。
+    const Color overlay = pressed ? 0x28000000 : 0x14000000;
+    canvas.fillRoundRect(all, scale(borderRadius), overlay);
   }
 
-  if (fill != kNoColor) canvas.fillRoundRect(all, scale(borderRadius), fill);
   const Color ink = enabled ? foreground : 0xFF9A9A9A;
   const Rect content = contentRect();
   Rect box = content;

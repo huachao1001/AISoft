@@ -486,6 +486,10 @@ print("role_icon_source:" + btn.icon.source)
 print("role_placement:" + btn.icon_placement)
 print("role_min_width:" + str(btn.min_width))
 print("role_background:" + btn.background)
+# 图标尺寸是**图标框的边长**（字形墨迹是它的 0.72 倍）：14 → 墨迹 10，
+# 正是 Windows 标题栏按钮里那个叉。设成 0 或让按钮高度顶掉它，墨迹会有
+# 23px——三个按钮看起来像三个大字，而「设了 iconSize 没生效」很难看出来。
+print("role_icon_size:" + str(btn.icon_size))
 
 # 用户自己给的不能被 role 盖掉——两种顺序都要成立。
 # 用 SVG 而不是另一个系统字形：两者都是 glyph，`source` 分不出谁赢了；
@@ -526,13 +530,25 @@ with_icon.icon_size = 16
 with_icon.icon_gap = 6
 row.add(plain)
 row.add(with_icon)
+
+# 「只画图标」（icon_placement = none）的宽度必须等于图标框本身。
+# 这是 placeIcon 真吃了 iconSize 的判据：早先它把整个内容区当图标框，
+# 于是图标尺寸跟着控件高度走，iconSize 完全无效。系统按钮正是这条路。
+only_icon = ui.label("")
+only_icon.icon = ui.icon("settings")
+only_icon.icon_size = 14
+only_icon.icon_placement = "none"
+row.add(only_icon)
+
 win.set_content(row)
 win.layout()
 
 plain_w = plain.bounds[2] - plain.bounds[0]
 icon_w = with_icon.bounds[2] - with_icon.bounds[0]
+only_w = only_icon.bounds[2] - only_icon.bounds[0]
 print("wider:" + str(icon_w > plain_w))
 print("placement:" + with_icon.icon_placement)
+print("only_icon_width:" + str(only_w))
 
 # 标题栏在竖排容器里真的铺满：这是「用户在 XML 里拼」的关键一条——
 # `width="match"` 是用户自己写的，库不替他设默认值。这条验布局真的按
@@ -551,6 +567,33 @@ column.add(ui.view())
 wide.set_content(column)
 wide.layout()
 print("bar_fills_width:" + str((wbar.bounds[2] - wbar.bounds[0]) == 640))
+
+# ── 悬停 ──
+#
+# 判据是 `win.mouse_move()` 之后 `hovered` 的变化。为什么不在属性层面
+# 「设 hovered = True」：它是事件分发的产物，只读（set 是 nullptr）——
+# 真正会坏的是 `drawSelf` 里那段曾被 `background != kNoColor` 整段跳过的
+# 绘制，以及非客户区那条消息路径。
+hover_win = ui.window("hover")
+hover_win.width = 400
+hover_win.height = 200
+hroot = ui.group()
+hroot.orientation = "vertical"
+hbtn = ui.button()
+hbtn.role = "close"
+hbtn.width = 46
+hbtn.height = 32
+hroot.add(hbtn)
+hover_win.set_content(hroot)
+hover_win.layout()
+# 移开 → 不该悬停；移上去 → 该悬停；再移开 → 该取消。
+# 三步都要：只验「移上去是 True」的话，一个永远为真的实现也能通过。
+hover_win.mouse_move(5000, 5000)
+print("hover_away:" + str(hbtn.hovered))
+hover_win.mouse_move(23, 16)
+print("hover_on:" + str(hbtn.hovered))
+hover_win.mouse_move(5000, 5000)
+print("hover_off:" + str(hbtn.hovered))
 '''
 
 
@@ -755,6 +798,8 @@ def main(argv):
                 'role_placement:none\n'
                 'role_min_width:0\n'
                 'role_background:transparent\n'
+                # 图标框 14 → 字形墨迹约 10，与系统标题栏按钮一致。
+                'role_icon_size:14\n'
                 # 用户自己给图标 / 底色时，role 的默认值不能盖回去。
                 'own_icon_kept:vector\n'
                 'own_icon_kept_late:vector\n'
@@ -764,7 +809,14 @@ def main(argv):
                 'plain_min_width:64\n'
                 'wider:True\n'
                 'placement:left\n'
-                'bar_fills_width:True\n')
+                # 「只画图标」的宽度 = 图标框（14），不是控件高度。
+                'only_icon_width:14\n'
+                'bar_fills_width:True\n'
+                # 悬停：移开 → 悬停 → 再移开。三步都要，「永远为真」的实现
+                # 也能过前两步。
+                'hover_away:False\n'
+                'hover_on:True\n'
+                'hover_off:False\n')
             ok = code == 0 and out == expected
             check('图标三种来源、role 自带系统外观、图标进布局（%d 行输出）'
                   % len(lines), ok,

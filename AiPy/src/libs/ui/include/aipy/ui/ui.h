@@ -658,6 +658,13 @@ class Button : public View {
   bool iconSet_ = false;
   bool backgroundSet_ = false;
   bool placementSet_ = false;
+  // 用户是否**显式**把底色设成透明（`background = "transparent"`）。
+  //
+  // 这与「background == kNoColor」不是同一件事：`role` 补出来的透明底是为了
+  // 让系统按钮平时不画底，而用户显式设成 transparent 是「别给我任何底色」。
+  // 两者在绘制上必须分开——前者悬停时该浮出一层覆盖（那是系统按钮的行为），
+  // 后者连悬停都不该画。
+  bool explicitTransparent_ = false;
 };
 
 // 单行输入框。真的能收字符、能显示并移动光标——「能打字」是输入框唯一的

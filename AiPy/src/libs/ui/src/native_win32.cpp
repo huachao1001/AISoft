@@ -384,6 +384,31 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       return 0;
     }
 
+    // ── 非客户区的移动也要送到视图树 ──
+    //
+    // 最大化按钮返回 `HTMAXBUTTON`（为了系统的贴靠浮层），而 `WM_NCHITTEST`
+    // 一旦给出非客户区命中码，Windows 之后发的是 `WM_NCMOUSEMOVE` 而不是
+    // `WM_MOUSEMOVE`——那条消息不处理，悬停态就永远不亮：鼠标划过最大化
+    // 按钮毫无反应，看起来像控件坏了。
+    //
+    // 这里自己转成客户区坐标交给视图树（标题栏那一条已经在客户区里了，
+    // 所以换算就是减去窗口原点）。只做 hover，不接点击——点击由
+    // WM_NCLBUTTONDOWN/UP 与系统的 HTCAPTION 各自处理。
+    case WM_NCMOUSEMOVE: {
+      POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ScreenToClient(handle, &point);
+      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
+      TrackMouseEvent(&track);
+      window->mouseMove(point.x, point.y);
+      return 0;
+    }
+
+    // 离开非客户区（比如从最大化按钮移到标题栏空白，或移出窗口）。
+    // 不处理的话最后一次 hover 会留在那个按钮上，直到下次重画。
+    case WM_NCMOUSELEAVE:
+      window->mouseLeave();
+      return 0;
+
     case WM_MOUSELEAVE:
       window->mouseLeave();
       return 0;

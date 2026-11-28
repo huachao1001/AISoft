@@ -361,6 +361,35 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 赋值顺序都成立。`Button` 用 `iconSet_` / `backgroundSet_` / `placementSet_`
 记住「这项用户设过」，`applyRoleDefaults()` 据此决定补哪几项。
 
+**`icon_size` 是图标框的边长，不是墨迹的边长。** 字形在框里按 0.72 画墨迹，
+所以框 14 → 墨迹 10，正是 Windows 标题栏按钮里那个叉（46x32 的按钮）。
+这里踩过一次两层错叠：`role` 给 `iconSize = 10`（以为那是墨迹），而
+`placeIcon` 在 `iconPlacement == 0` 时又整个忽略它（拿控件高度当图标高度），
+于是墨迹有 23px——三个按钮像三个大字，而「设了 iconSize 没生效」没人能
+看出来。
+
+**透明底的按钮也有悬停反馈。** 早先 `drawSelf` 里是
+`if (background != kNoColor)` 包住整段悬停逻辑，于是「透明底」等于「没有
+任何反馈」：标题栏上那三个按钮鼠标划过去毫无变化。现在分两种透明：
+
+| 情况 | 悬停时 |
+|---|---|
+| `role` 补出来的透明 | 叠一层半透明覆盖（`0x14000000`，按下 `0x28`） |
+| 用户显式 `background = "transparent"` | 什么都不画（脚本说了算） |
+
+用覆盖层而不是「明暗整个底色」：透明底上算不出明暗，而叠一层不需要知道
+底下是什么颜色。
+
+**非客户区的移动也要送到视图树。** 最大化按钮返回 `HTMAXBUTTON`（为了
+系统的贴靠浮层），而 `WM_NCHITTEST` 一旦给出非客户区命中码，Windows 之后
+发的是 `WM_NCMOUSEMOVE` 而不是 `WM_MOUSEMOVE`——那条消息不处理，悬停态
+就永远不亮。`native_win32.cpp` 里因此同时处理 `WM_NCMOUSEMOVE` 与
+`WM_NCMOUSELEAVE`，自己把屏幕坐标换成客户区坐标。
+
+`hovered` / `pressed` / `focused` 是**只读**属性（setter 为 `nullptr`）。
+暴露它们的唯一理由是可断言：脚本层点不动真实鼠标（也没有截图能力），
+`win.mouse_move(x, y)` 之后「这个控件算不算悬停」是唯一能验的东西。
+
 ### 标题栏：用户在 XML 里拼，库里没有这个控件
 
 ```xml
