@@ -1,11 +1,10 @@
-# 示例 5：把工作分到后台线程，用锁保护共享状态。
+# threading 示例：把工作分到后台线程，用锁保护共享状态。
 #
-# 这份脚本演示 `threading` 库，它和 `text` 一样是**独立静态库**
-# （libs/threading），不参与构建的东西不会出现在产物里：脚本只用
-# `threading.Thread` 和 `threading.Lock` 时，`Event`/`waitAll` 的代码
-# 一个字节都不会被链进来。
+# 演示 `src/libs/threading`。它与 `text` 一样是**独立静态库**，按脚本实际调用到
+# 的函数链接：只用 `Thread` 和 `Lock` 时，`Event`/`waitAll` 的代码一个字节都
+# 不会被链进来。
 #
-#   dist\pcc.exe --exe examples\05_threads.py threads.exe ^
+#   dist\pcc.exe --exe examples\threading\threads.py threads.exe ^
 #       --build-dir build --lib-dir build
 #
 # ── 与标准库的写法对照 ──
@@ -23,15 +22,9 @@
 #
 # ── 这个例子算的是什么 ──
 #
-# 四个后台任务各自累加一段区间，主线程等它们全部结束后校验总额。故意让
-# 每个任务都要改同一个全局求和，以便演示 `with lock:`——它是唯一能保证
-# 「两个线程不同时改同一个变量」的写法。
-#
-# ── 注意：不与 CPython 比对输出 ──
-#
-# `threading` 在 CPython 里确实存在，但 AiPy 的 `Thread` 第一个参数是**函数
-# 名**而不是 target 函数，所以这份示例不与 CPython 逐行比对（见
-# tests/check_examples.py），而是断言关键结果。
+# 四个后台任务各自累加一段区间，主线程等它们全部结束后校验总额。故意让每个
+# 任务都要改同一个全局求和，以便演示 `with lock:`——它是唯一能保证「两个线程
+# 不同时改同一个变量」的写法。
 
 import threading
 
@@ -63,10 +56,10 @@ def add_chunk(start, count):
     return subtotal
 
 
-# 起四个线程，覆盖 0..99 四个区间，然后逐个 join。
-# 报出主线程现在的线程数：此刻后台还没开始跑，应当只有主线程。
+# 报出当前线程数：此刻后台还没开始跑，应当只有主线程。
 print("启动前线程数: " + str(threading.active_count()))
 
+# 起四个线程，覆盖 0..99 四个区间，然后逐个 join。
 threads = []
 index = 0
 while index < 4:
@@ -79,12 +72,10 @@ for t in threads:
     t.join()
 
 print("完成的任务数: " + str(len(threads)))
-
 print("汇总 TOTAL = " + str(TOTAL))
 
 # ── 自检：算对了没有 ──
 # 0+1+...+99 = 4950。打包成 exe 之后没人会读源码，所以关键结果自己验。
-# 变量名不能与 add_chunk 里的局部量同名（模块级与函数局部同名会报错）。
 expected = 0
 n = 0
 while n < CHUNK * 4:

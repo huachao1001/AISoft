@@ -1,7 +1,22 @@
 # 示例
 
-每个示例只教一件事，都是能跑的完整脚本——不是片段。
-**全部是纯 Python，没有 C++ 文件。**
+示例分三层，判据各不相同。
+
+**`examples/*.py`（根上）只演示语言本身**：最基础的 Python 语法与内建。
+这一层的判据只有一条——**它必须能在 CPython 里跑，且输出逐字节一致**。
+
+每个示例只教一件事，都是能跑的完整脚本——不是片段。根上这几份是纯 Python，
+没有 C++ 文件，也不 import 任何一个系统库。
+
+**`examples/<模块>/` 是该库的示例**，目录名就是脚本里写的模块名
+（`os.path`、`os.tray` 这类点分名也是目录名）。判据由那个库自己的
+`tests/libs/check_<库>.py` 持有：打包、实跑、断言关键输出。它们是 AiPy 独有
+或平台相关的能力，CPython 里没有可比实现，所以不对拍。
+
+**`examples/custom/` 是库作者样板**——怎么给 AiPy 加一个新库，含 C++ 源码。
+它是唯一带 C++ 的示例目录（见 AGENTS.md 铁律八的豁免），由
+`tests/libs/check_custom.py` 真的编译、打包、按需链接、运行。说明见那里的
+`README.md`。
 
 ## 先跑起来
 
@@ -15,25 +30,24 @@ build\aipy_run.exe build\01.bc
 
 ## 打包成 exe
 
-这是 AiPy 的交付形态。构建一次就自动产出 9 个 exe：
+这是 AiPy 的交付形态。构建一次就自动产出对应的 exe：
 
 ```bat
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIPY_PYTHON=<python>
 cmake --build build
 ```
 
-产物在 `build/examples/`：
+产物在 `build/examples/`，目录形状与源码一一对应：
 
 ```
-build\examples\01_basics.exe       556 KB
-build\examples\02_wordcount.exe    554 KB
-build\examples\03_builtins.exe     557 KB
-build\examples\04_tool.exe         556 KB
-build\examples\05_threads.exe      582 KB（含 threading 库）
-build\examples\06_files.exe        645 KB（含 fs/os/os.path/json/time 五个库）
-build\examples\07_interactive.exe  556 KB（含 fs 库，演示 input）
-build\examples\08_tray.exe         574 KB（含 os.tray 库，图形子系统）
-build\examples\09_fileassoc.exe    627 KB（含 os.fileassoc + sys 库）
+build\examples\01_basics.exe
+build\examples\02_wordcount.exe
+build\examples\03_builtins.exe
+build\examples\04_tool.exe
+build\examples\os.path\probe.exe
+build\examples\threading\threads.exe
+build\examples\custom\use_custom.exe
+...
 ```
 
 每个都是**单文件**：双击或在任何目录运行都行，不需要 Python、不需要 MSVC、
@@ -68,47 +82,63 @@ build\pcc.exe --unbundle build\invoice.exe build\back.bc
 build\pcc.exe --disasm build\back.bc
 ```
 
-`--exe` 默认自动找最新构建出来的 `aipy_app.exe`；换构建目录时用
-`--launcher` 显式指定，免得用着旧 launcher 却以为是新脚本的问题。
+`--exe` 从 `core.pylib` 里解出 launcher 再重链接（见「打包在做什么」）。
+换构建目录或库目录时用 `--build-dir` / `--lib-dir` 显式指定，免得用着旧
+launcher 却以为是新脚本的问题。
 
 ## 清单
+
+### 语言示例（根上的 `.py`）
 
 | 文件 | 教什么 | 能在 CPython 里跑吗 |
 |---|---|---|
 | `01_basics.py` | 变量、算术、条件、循环、函数、列表、字典、切片、中文按字符处理 | 能，输出逐字节一致 |
 | `02_wordcount.py` | 一个真能干活的小工具：切词、字典累加、打擂台找最大、分组 | 能，输出逐字节一致 |
-| `03_builtins.py` | 18 个内建里的实用部分，含 AiPy 独有的三个 | 不能（用了独有内建） |
+| `03_builtins.py` | 内建的实用部分，含 AiPy 独有的 `format_text` / `char_from_code` | 不能（用了独有内建） |
 | `04_tool.py` | 可交付的小工具：满减/折扣/税额/运费，**打包成 exe 的示例** | 能，输出逐字节一致 |
-| `05_threads.py` | `Thread`/`join` + `with lock:` 保护共享状态，**用到 pylib** | 不能（`Thread` 第一个参数是函数名） |
-| `06_files.py` | `fs` 读写文件、`json` 存取结构、`time` 计时，含 `with fs.open` 与 `for line in f` | 不能（`fs` 不是标准库） |
-| `07_interactive.py` | `input()` 读标准输入、`while` + `if` 做交互，演示裸名扩展（`input` 来自 `fs.pylib`） | 不能（输入行为由 `fs.pylib` 提供） |
-| `08_tray.py` | 托盘图标、右键菜单、左键回调，**演示 `os.tray` 与图形子系统产物** | 不能（`os.tray` 是 AiPy 扩展） |
-| `09_fileassoc.py` | 把扩展名关联到本程序，双击文件即打开，演示 `os.fileassoc` + `sys.argv()` | 不能（`os.fileassoc` 是 AiPy 扩展） |
 
-`01` / `02` / `04` 三份能在 CPython 里跑，这件事本身是「AiPy 实现的是
-Python 子集」的证据。
 `tests/check_examples.py` 每次构建都拿 CPython 的输出逐行比对，跑题了就构建
-失败。
+失败；并且**每一份都打包成 exe 实跑一遍**，输出必须与脚本一致。
 
-**九份都会打包成 exe**，其中八份实跑一遍、输出必须与脚本一致。这一步验的
-是尾部索引——字节码正确时它仍可能坏——而且 `03` 用了独有内建、`05`~`09`
-用了 pylib，会把「内建名表」和「按需链接」两条路径各走一遍。
+`03` 用了独有内建，CPython 跑不了，所以只断言若干条关键输出。它是这里唯一
+一份不能对拍的示例——但它换来了「内建名表」那条路径的覆盖。
 
-`08_tray.exe` 只验打包成功、不实跑：它是图形子系统产物，跑起来会阻塞在
-消息循环里等用户点菜单，自动化没法让它自己退出（`tests/check_os_shell.py`
-用后台线程调 `quit()`，那条路已经覆盖了 `run()` 能正常起停）。
+### 库示例（`examples/<模块>/`）
 
-`05_threads.py` 不与 CPython 逐行比对（`Thread` 第一个参数是函数名，不是 target 函数），改为断言
-四条关键输出。其中 `汇总 TOTAL = 4950` 是关键：四个后台任务各算一段区间，
-任何一段没被加进去都会露出来。
+| 目录 | 示例 | 演示什么 |
+|---|---|---|
+| `fs/` | `read_write.py` `input_loop.py` `seek_tell.py` | 文件对象、`input()`、定位 |
+| `os/` | `directories.py` | 目录创建、遍历、删除 |
+| `os.path/` | `probe.py` | 存在性、文件/目录判定、大小 |
+| `time/` | `clock.py` | 时间戳、单调时钟、格式化 |
+| `json/` | `roundtrip.py` | 序列化往返、类型保持 |
+| `sys/` | `args.py` | `argv()` / `executable()` |
+| `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
+| `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
+| `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
+| `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
-`08` / `09` 同理不比对 CPython——`os.tray` / `os.fileassoc` 都没有对应物。
-`09` 用 `--status` 实跑（只读命令，不写注册表），这样既不产生副作用，又能
-证明「打包产物真的拿到了命令行参数」。
+## 库的示例在哪
 
-**`08_tray.exe` 是没有控制台窗口的**：用了 `os.tray` 的产物自动是图形子系统。
-这不是一个 `--gui` 开关——窗口消息循环该不该配一个黑框，取决于库在做什么，
-不是脚本作者该记的事。
+各库的示例在 `examples/<模块>/`，目录名就是脚本里写的模块名：
+
+```
+examples/fs/                examples/os/            examples/os.path/
+examples/time/              examples/json/          examples/sys/
+examples/threading/         examples/os.tray/       examples/os.fileassoc/
+examples/custom/            库作者样板（含 C++）
+```
+
+每个库的测试在 `tests/libs/check_<库>.py`（点分名换成下划线：
+`check_os_path.py`）。加一个库只需要新目录 + 两条宏，测试与示例自动跟上。
+
+**为什么和语言示例分开：** 示例的读者分两类。「这门语言长什么样」的读者在
+看 `examples/` 根上，那里出现 `import threading` 会让他以为线程是语言的一
+部分；而「我要用线程」的读者该看到一个完整闭环——示例、测试、实现三样在
+一起。
+
+这也让判据只落在一个地方：根上的每份脚本与 CPython 逐字节对拍，
+`examples/<模块>/` 的每份脚本由那个库自己的测试断言关键输出。两者不混。
 
 ## 语言子集的边界
 
@@ -121,6 +151,5 @@ Python 子集」的证据。
 - 异常可用，但 `parse_number` 这类转换函数按约定失败返回 `None`
 - `dict.keys()` 返回列表而不是 `dict_keys`（B6 类差异，`01_basics.py` 里注明了）
 
-`input()` **可以用**（`07_interactive.py` 演示），实现来自 `fs.pylib` 的裸名
-注册——与 `open` 同构。一处差异由语言决定：stdin 到底时返回 `None` 而不是
-抛 `EOFError`。
+`input()` **可以用**，但它属于 `fs` 库，示例在 `examples/fs/input_loop.py`。
+一处差异由语言决定：stdin 到底时抛 `EOFError`，与 CPython 一致。

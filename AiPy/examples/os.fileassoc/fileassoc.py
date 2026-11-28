@@ -1,8 +1,8 @@
-# 示例 9：把扩展名关联到本程序，双击文件就打开它。
+# os.fileassoc 示例：把扩展名关联到本程序，双击文件就打开它。
 #
 # 演示 `os.fileassoc` 库。打包成 exe 后：
 #
-#   dist\pcc.exe --exe examples\09_fileassoc.py mydoc.exe ^
+#   dist\pcc.exe --exe examples\os.fileassoc\fileassoc.py mydoc.exe ^
 #       --build-dir build --lib-dir build
 #
 #   mydoc.exe --install    # 写入关联

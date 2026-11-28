@@ -1,12 +1,12 @@
-# 示例 8：托盘图标 + 右键菜单 + 左键回调。
+# os.tray 示例：托盘图标 + 右键菜单 + 左键回调。
 #
 # 演示 `os.tray` 库。打包成 exe 后运行，通知区域会出现一个图标：
 #
-#   dist\pcc.exe --exe examples\08_tray.py tray.exe ^
+#   dist\pcc.exe --exe examples\os.tray\tray.py tray.exe ^
 #       --build-dir build --lib-dir build
 #
 # 注意产物是**图形子系统**：脚本用了 `os.tray`，打包器就把控制台窗口去掉，
-# 双击时不会先闪一个黑框。这也是这个示例不能用 `python 08_tray.py` 跑的原因
+# 双击时不会先闪一个黑框。这也是这个示例不能用 `python tray.py` 跑的原因
 # ——CPython 没有 `os.tray`。
 #
 # ── 托盘程序的形状 ──

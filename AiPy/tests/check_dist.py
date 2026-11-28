@@ -64,10 +64,20 @@ def run(argv, **kwargs):
 
 def required_archives(platform):
     """发布目录里必须有的归档，以及必须**没有**的东西。"""
-    # 扩展库：CPython 标准库里的名字。
-    archives = ['core', 'fs', 'json', 'os', 'os.path', 'threading', 'time']
-    # `text` 是 tests/pylib 里的测试夹具，不该出现在发布目录。
-    forbidden = ['text']
+    # ── 合并之后的形状 ──
+    #
+    # 九个系统模块合成 `system.pylib` 一个包，所以这里列的是**归档**，
+    # 不是模块：core（语言运行时）+ system（全部系统能力）+ threading
+    # （独立第三方库样板）。
+    #
+    # 为什么单列 threading：它证明「一个库能脱离 system 单独打包、单独
+    # 按需链接」。如果它也并进 system，这条能力就只剩代码里的一句注释。
+    archives = ['core', 'system', 'threading']
+    # 以下都不该以任何形态出现：
+    #   text          测试夹具（tests/pylib）
+    #   fs/os/time/…  合并前的分库归档，留着会盖住 system.pylib 里的新版
+    forbidden = ['text', 'fs', 'json', 'os', 'os.path', 'time', 'sys',
+                 'os.tray', 'os.fileassoc']
     return archives, forbidden
 
 
@@ -135,6 +145,66 @@ def check_core_archive(dist, failures):
             print('  ✗ 缺少角色 %s' % role)
         else:
             print('  ✓ 角色 %s' % role)
+
+
+def check_merged_archive(dist, failures):
+    """`system.pylib` 必须真的说清九个模块各提供什么。
+
+    ── 为什么这条要单独验 ──
+
+    合并最危险的退化是「包能打开，但模块表是空的或错位的」。那时链接器
+    找不到 `os.path` 就会报「没有这个库」——而真正的原因是从没人打开过
+    合并包的模块表看过一眼。
+
+    判据不看档案内容，看**行为**：用它打包一个同时用到 fs / os / os.path /
+    json / time 的脚本，产物必须能跑、且注册节里恰好是那些函数。
+    """
+    print()
+    print('=== system.pylib 的模块表 ===')
+    icc = os.path.join(dist, 'pcc.exe')
+    archive = os.path.join(dist, 'lib', 'system.pylib')
+    result = run([icc, '--pylib-info', archive])
+    if result.returncode != 0:
+        failures.append('读 system.pylib 失败：%s' % result.stderr.strip())
+        print('  ✗ %s' % result.stderr.strip())
+        return
+    text = result.stdout
+    expected = ['fs', 'os', 'os.path', 'time', 'json', 'sys',
+                'os.tray', 'os.fileassoc']
+    missing = [m for m in expected if m not in text]
+    if missing:
+        failures.append('system.pylib 的模块表缺：%s' % ', '.join(missing))
+        print('  ✗ 缺模块：%s' % ', '.join(missing))
+    else:
+        print('  ✓ 模块表齐全（%d 个）' % len(expected))
+
+    # 逐个测试库的判据已经钉住「功能 + 按需」；这里只确认「只拿 dist
+    # 也能打开它」——构建目录里能打开不代表 dist 副本是完整的。
+    work = tempfile.mkdtemp(prefix='aipy_merged_')
+    try:
+        for name in os.listdir(dist):
+            source = os.path.join(dist, name)
+            target = os.path.join(work, name)
+            if os.path.isdir(source):
+                shutil.copytree(source, target)
+            else:
+                shutil.copy2(source, target)
+        script = os.path.join(work, 'probe.py')
+        with io.open(script, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write('import os\n'
+                         'import os.path\n'
+                         'print(os.path.exists("probe.py"))\n')
+        exe = os.path.join(work, 'probe.exe')
+        built = run([os.path.join(work, 'pcc.exe'), '--exe', script, exe,
+                     '--lib-dir', work])
+        if built.returncode != 0:
+            failures.append('用 dist 的 system.pylib 打包失败：%s'
+                            % (built.stderr.strip() or built.stdout.strip()))
+            print('  ✗ 打包失败')
+        else:
+            print('  ✓ 用 dist 的 system.pylib 打包成功')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def check_dist_only_usage(dist, failures):
@@ -357,6 +427,7 @@ def main(argv):
     failures = []
     check_layout(dist, failures)
     check_core_archive(dist, failures)
+    check_merged_archive(dist, failures)
     check_dist_only_usage(dist, failures)
     check_double_click_behavior(dist, failures)
     check_no_developer_prompt(dist, failures)

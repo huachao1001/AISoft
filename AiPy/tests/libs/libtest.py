@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""`tests/libs/check_*.py` 共用的工具：打包、运行、读注册节、跑示例。
+
+── 为什么共用 ──
+
+每个库的测试都要做同样三件事：把脚本打成 exe、跑它、读产物里的 `.aipyfn`
+节。这三步抄九遍之后，「按需链接」的判据就会在九个地方各写一种，而它恰好
+是本项目最容易被写松的一条——退化成「整库链接」时功能测试全绿，只有读
+注册节才看得出来。
+
+所以只共用**动作**（怎么打包、怎么读节），不共用**判据**：每个库自己的
+`check_*.py` 决定点哪个函数、期望产物里出现什么。
+
+── 目录约定 ──
+
+    examples/<模块>/            库的示例（`os.path` 这种点分名就是目录名）
+    tests/libs/check_<库>.py    这个库的测试
+    tests/libs/check_examples.py 把 examples/<模块>/ 全部打包并实跑
+
+示例与测试都按「模块名」分目录，而不是按 `src/libs/` 下的目录名（`os_path`
+与 `os.path` 两种写法都存在，混用必然出现一处找不到）。规则只有一条：
+**目录名就是脚本里写的模块名**。
+
+用法（每个 check_*.py 的 main）：
+
+    sys.path.insert(0, HERE)
+    import libtest
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+AIPY = os.path.normpath(os.path.join(HERE, '..', '..'))
+EXAMPLES = os.path.join(AIPY, 'examples')
+
+FAILURES = []
+
+
+def check(label, ok, detail=''):
+    """记一条断言。失败只记不抛，让一次跑完所有用例。"""
+    if ok:
+        print('  ✓ %s' % label)
+    else:
+        FAILURES.append('%s：%s' % (label, detail))
+        print('  ✗ %s  %s' % (label, detail))
+    return ok
+
+
+def report(summary):
+    """收尾：有失败就逐条列出来并返回 1。"""
+    print()
+    if FAILURES:
+        print('%d 项失败：' % len(FAILURES), file=sys.stderr)
+        for item in FAILURES:
+            print('  - ' + item, file=sys.stderr)
+        return 1
+    print(summary)
+    return 0
+
+
+def parse_args(argv, script):
+    """统一取三个位置参数：pcc、构建目录、.pylib 目录。"""
+    if len(argv) < 4:
+        print('用法: %s <pcc.exe> <build 目录> <lib 目录>' % script,
+              file=sys.stderr)
+        return None
+    pcc = os.path.abspath(argv[1])
+    build_dir = os.path.abspath(argv[2])
+    lib_dir = os.path.abspath(argv[3])
+    if not os.path.isfile(pcc):
+        print('找不到 %s' % pcc, file=sys.stderr)
+        return None
+    return pcc, build_dir, lib_dir
+
+
+def build_exe(pcc, script, output, build_dir, lib_dir):
+    """把脚本打成 exe。返回 CompletedProcess。"""
+    command = [pcc, '--exe', script, output, '--build-dir', build_dir]
+    if lib_dir:
+        command += ['--lib-dir', lib_dir]
+    return subprocess.run(command, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
+
+
+def linked_functions(pcc, exe):
+    """读产物 `.aipyfn` 节里真实的扩展函数清单，返回 [(模块, 函数)]。
+
+    不用打包器打印的 `linked functions:` 摘要：那是打包器**自己说**它点了
+    哪些名，不是链接器实际收下的。两者分叉时（比如误注入全点名）摘要照旧
+    只列脚本用到的，测试会信了被告而不是证据。
+    """
+    completed = subprocess.run([pcc, '--linked-info', exe],
+                               capture_output=True, text=True,
+                               encoding='utf-8', errors='replace')
+    if completed.returncode != 0:
+        raise SystemExit('读不到 %s 的注册节：%s'
+                         % (os.path.basename(exe), completed.stderr.strip()))
+    payload = json.loads('{' + completed.stdout + '}')
+    return [(entry[0], entry[1]) for entry in payload['functions']]
+
+
+def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
+    """跑一个产物。返回 (rc, stdout, stderr)。
+
+    stdin 默认给空串而不是继承：示例里可能调 `input()`，不给管道它会去读
+    测试进程自己的控制台——自动化里那就是永久挂住。
+    """
+    try:
+        completed = subprocess.run(
+            [exe] + list(args or []), input=stdin_data, capture_output=True,
+            text=True, encoding='utf-8', errors='replace', timeout=timeout,
+            cwd=cwd or os.path.dirname(exe))
+    except subprocess.TimeoutExpired:
+        return -1, '', '超时（可能的死锁）'
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def write_script(folder, name, text):
+    path = os.path.join(folder, name + '.py')
+    with open(path, 'w', encoding='utf-8', newline='\n') as handle:
+        handle.write(text)
+    return path
+
+
+def check_case(pcc, folder, label, name, text, expected, build_dir, lib_dir,
+               args=None, stdin_data='', cwd=None, timeout=60):
+    """打包一份脚本、实跑、逐行比对完整输出。返回产物路径（失败为 None）。"""
+    script = write_script(folder, name, text)
+    exe = os.path.join(folder, name + '.exe')
+    built = build_exe(pcc, script, exe, build_dir, lib_dir)
+    if built.returncode != 0:
+        check(label, False, '打包失败：%s'
+              % (built.stderr.strip() or built.stdout.strip()))
+        return None
+    code, out, err = run_exe(exe, args=args, stdin_data=stdin_data, cwd=cwd,
+                             timeout=timeout)
+    if code != 0 or out != expected:
+        check(label, False, 'rc=%d\n    期望 %r\n    实际 %r\n    错误 %r'
+              % (code, expected, out, err.strip()))
+        return None
+    check('%s（%d 行输出）' % (label, len(expected.splitlines())), True)
+    return exe
+
+
+def check_linked(pcc, label, exe, expected):
+    """产物里实际链进来的扩展函数必须**恰好**是 expected。
+
+    比集合而不是列表：注册节里函数的排列顺序由节的合并顺序决定（链接器
+    的行为），它不是契约。曾经按列表比，`time` 的五个函数每次都因为顺序
+    不同报失败，而产物完全正确——那种红是噪音，会训练人忽略这个测试。
+    """
+    linked = linked_functions(pcc, exe)
+    return check('%s：产物里只有 %s' % (
+        label, ', '.join('%s.%s' % entry for entry in expected)),
+        set(linked) == set(expected), str(linked))
+
+
+def check_module_available(pcc, module, lib_dir):
+    """库里真的能拿到 `module`，并返回装它的归档路径（拿不到返回 None）。
+
+    ── 为什么不能找 `<module>.pylib` ──
+
+    九个系统模块合在 `system.pylib` 里，构建目录里**没有** `os.tray.pylib`
+    这个文件。找文件名的写法在合并之后必然失败，而它想表达的其实是
+    「这个模块有没有被打包出来」。
+
+    判据因此改成问包自己：`--pylib-info` 读模块表（`<module>.pylib` 优先，
+    没有就问 `system.pylib`）。这条路径与链接器用的是同一条，所以它通过
+    就意味着打包器真能用。
+    """
+    candidates = [os.path.join(lib_dir, module + '.pylib'),
+                  os.path.join(lib_dir, 'system.pylib')]
+    for archive in candidates:
+        if not os.path.isfile(archive):
+            continue
+        completed = subprocess.run([pcc, '--pylib-info', archive],
+                                   capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace')
+        if completed.returncode != 0:
+            continue
+        # 模块表每一行形如 `os.tray        7 functions, subsystem: gui`；
+        # 单模块包则是 `module: os.tray`。两种都认。
+        for line in completed.stdout.splitlines():
+            words = line.split()
+            if not words:
+                continue
+            if words[0] == 'module:' and len(words) > 1:
+                if words[1] == module:
+                    check('%s 可用（在 %s 里）'
+                          % (module, os.path.basename(archive)), True)
+                    return archive
+            elif words[0] == module and 'functions' in line:
+                check('%s 可用（在 %s 里）'
+                      % (module, os.path.basename(archive)), True)
+                return archive
+    check('%s 可用' % module, False,
+          '找不到提供 %s 的 .pylib：%r' % (module, candidates))
+    return None
+
+
+def check_examples(pcc, module, out_dir, build_dir, lib_dir, expectations,
+                   stdin_data='', args=None, run_it=True, timeout=60):
+    """把 `examples/<module>/` 下每份示例打包并实跑，断言关键输出。
+
+    `module` 是脚本里写的模块名（`os.path`），也就是目录名——不传
+    `src/libs/` 下的目录名（`os_path`），那两种写法混用必然有一处找不到。
+
+    `expectations` 是 `{文件名: [必须出现的行]}`，而且**目录里每个 .py 都
+    必须登记**：新加一份示例却忘了写期望值时，这里当场报出来，而不是静默
+    跳过——跳过就等于「示例过时了没人知道」，而示例的受害者正是照着它写
+    代码的新用户。
+
+    `run_it=False` 只验打包成功（图形子系统的托盘程序会阻塞在消息循环里，
+    自动化没法让它自己退出）。
+    """
+    source_dir = os.path.join(EXAMPLES, module)
+    if not os.path.isdir(source_dir):
+        check('examples/%s/ 存在' % module, False, source_dir)
+        return
+    os.makedirs(out_dir, exist_ok=True)
+    scripts = sorted(name for name in os.listdir(source_dir)
+                     if name.endswith('.py'))
+    unregistered = [name for name in scripts if name not in expectations]
+    if unregistered:
+        check('examples/%s/ 的示例都登记了期望输出' % module, False,
+              '未登记：%s' % ', '.join(unregistered))
+
+    for name in scripts:
+        if name not in expectations:
+            continue
+        script = os.path.join(source_dir, name)
+        stem = os.path.splitext(name)[0]
+        exe = os.path.join(out_dir, stem + '.exe')
+        built = build_exe(pcc, script, exe, build_dir, lib_dir)
+        if built.returncode != 0:
+            check('%s/%s.exe 打包' % (module, stem), False,
+                  built.stderr.strip() or built.stdout.strip())
+            continue
+        if not run_it:
+            check('%s/%s.exe 打包成功（不实跑）' % (module, stem), True)
+            continue
+
+        code, out, err = run_exe(exe, args=args, stdin_data=stdin_data,
+                                 timeout=timeout)
+        if code != 0:
+            check('%s/%s.exe 执行' % (module, stem), False, err.strip())
+            continue
+        missing = [line for line in expectations[name] if line not in out]
+        check('%s/%s.exe %d 条关键输出' % (module, stem,
+                                          len(expectations[name])),
+              not missing, '未找到 %r' % missing)

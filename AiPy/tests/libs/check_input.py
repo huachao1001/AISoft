@@ -29,7 +29,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AIPY = os.path.normpath(os.path.join(HERE, '..'))
+AIPY = os.path.normpath(os.path.join(HERE, '..', '..'))
 
 # 提示语 + 两次读取。第二次不给提示语，验证 input() 无参数也能用。
 SCRIPT = '''name = input("name? ")

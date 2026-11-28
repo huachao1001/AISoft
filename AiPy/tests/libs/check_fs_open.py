@@ -29,7 +29,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AIPY = os.path.normpath(os.path.join(HERE, '..'))
+AIPY = os.path.normpath(os.path.join(HERE, '..', '..'))
 
 # `show` 自己转义，不依赖 repr：AiPy 没有 repr 内建，而 `f.closed` 是属性，
 # 这里必须写成方法。这两处正是语言子集的已知边界，写进占位符反而让两份

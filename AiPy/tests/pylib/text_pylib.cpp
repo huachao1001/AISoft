@@ -3,7 +3,7 @@
 // ── 它是「用户自定义库」的样板 ──
 //
 // 这里只有两个宏：`AIPY_PYLIB_MODULE(text)` 声明模块、每个函数一行
-// `AIPY_PYLIB_FUNCTION(text, 名字, 实现)`。系统库 `libs/threading` 用的是
+// `AIPY_PYLIB_FUNCTION(text, 名字, 实现)`。系统库 `src/libs/threading` 用的是
 // 完全一样的两条——没有各库私有的 registry.h，也没有各库私有的符号前缀。
 //
 // 为什么不把三个函数写在一个文件里：静态库的抽取粒度是 .obj，三个函数

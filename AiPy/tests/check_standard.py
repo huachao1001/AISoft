@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """守住 Design.md 第 4 节：跨平台预留 + 库扩展标准化。
 
 ── 为什么要单独一份测试 ──
@@ -50,7 +50,7 @@ def main(argv):
 
     print('── 4.2 库扩展标准化：系统库与用户库用同一套宏 ──')
 
-    sys_lib = macro_lines(os.path.join(root, 'libs/threading/src/fn_thread.cpp'))
+    sys_lib = macro_lines(os.path.join(root, 'src/libs/threading/src/fn_thread.cpp'))
     user_lib = macro_lines(os.path.join(root, 'tests/pylib/fn_upper.cpp'))
     check('系统库用 AIPY_PYLIB_FUNCTION',
           any(l.startswith('AIPY_PYLIB_FUNCTION(threading,') for l in sys_lib),
@@ -62,36 +62,55 @@ def main(argv):
     # 所有系统库都必须用同一套宏。这条是「标准化」的实际判据：加一个新库
     # 时不复制任何私有注册代码，只写 AIPY_PYLIB_MODULE + 若干 FUNCTION。
     #
-    # libs/io 是例外：它不是能力，是 fs / os / os.path 共用的路径与换行
+    # ── 路径是 src/libs/ ──
+    #
+    # 系统库源码在 `src/libs/` 下，但**不属于 `aipy.lib`**：它们编成
+    # `aipy_pylib_system`，打包成 `system.pylib`。放在 src/ 下是因为「这是
+    # 本项目的代码」，而不是因为「这是语言的一部分」——那条边界由
+    # `aipy_layers` 的 check_library_boundary 守着（系统库不许绑死 GUI
+    # 框架）。
+    #
+    # `io` 是例外：它不是能力，是 fs / os / os.path 共用的路径与换行
     # 工具层，没有注册项也不导出任何脚本函数。所以不要求 module.cpp。
-    shared_layers = {'io'}
+    # `io` 曾经登记在这里（那时它是 `src/libs/io`）。它没有 `module.cpp`、
+    # 不导出任何脚本可见的名字，留在 `libs/` 下等于让目录名说谎。现在它是
+    # `src/io.cpp` + `include/aipy/fsutil.h`，与 `utf8.cpp` 同一层，自然不在
+    # 这个列表的管辖范围内。
+    shared_layers = set()
 
     system_libraries = []
-    libs_root = os.path.join(root, 'libs')
+    libs_root = os.path.join(root, 'src', 'libs')
     if os.path.isdir(libs_root):
         system_libraries = sorted(
             name for name in os.listdir(libs_root)
             if os.path.isdir(os.path.join(libs_root, name))
             and name not in shared_layers)
 
-    check('libs/ 下有多个系统库（至少 thread/fs/time/json 四个）',
+    check('src/libs/ 下有多个系统库（至少 thread/fs/time/json 四个）',
           len(system_libraries) >= 4, str(system_libraries))
 
-    for name in system_libraries:
-        module_cpp = os.path.join(libs_root, name, 'src', 'module.cpp')
+    # 目录名（`os_path`）与模块名（`os.path`）不是同一个东西，所以不看目录
+    # 名，而是从宏里把模块名读出来——判据是「用了标准宏」，不是「目录名对
+    # 得上」。目录名只是 C++ 目标的命名习惯。
+    def check_library(label, src_dir):
+        module_cpp = os.path.join(src_dir, 'module.cpp')
         if not os.path.isfile(module_cpp):
-            check('%s 有 module.cpp' % name, False, '缺失')
-            continue
+            check('%s 有 module.cpp' % label, False, '缺失')
+            return
         declared = macro_lines(module_cpp)
-        # 点分模块名（`os.path`）用 _NAMED 变体：符号前缀是 os_path，
-        # 对外名字带点。两种都算「用了标准宏」。
-        ok = any(l.startswith('AIPY_PYLIB_MODULE(%s)' % name) or
-                 l.startswith('AIPY_PYLIB_MODULE_NAMED(%s,' % name)
-                 for l in declared)
-        check('%s 用 AIPY_PYLIB_MODULE(%s)' % (name, name), ok, str(declared))
+        module_names = []
+        for line in declared:
+            for head in ('AIPY_PYLIB_MODULE(', 'AIPY_PYLIB_MODULE_NAMED('):
+                if line.startswith(head):
+                    module_names.append(
+                        line[len(head):].split(',')[0].rstrip(');').strip())
+        check('%s 用 AIPY_PYLIB_MODULE 声明了模块' % label,
+              len(module_names) == 1, str(declared))
+        if len(module_names) != 1:
+            return
+        module = module_names[0]
 
         # 每个 fn_*.cpp 必须用 FUNCTION 宏，且模块名对得上。
-        src_dir = os.path.join(libs_root, name, 'src')
         bad = []
         produced = 0
         for file_name in sorted(os.listdir(src_dir)):
@@ -106,13 +125,32 @@ def main(argv):
                 continue
             produced += len(functions)
             for line in functions:
-                if not (line.startswith('AIPY_PYLIB_FUNCTION(%s,' % name) or
-                        line.startswith('AIPY_PYLIB_FUNCTION_NAMED(%s,' % name)):
-                    bad.append('%s 的模块名不是 %s' % (file_name, name))
-        check('%s 的导出函数都用 FUNCTION 宏（%d 个）' % (name, produced),
+                if not (line.startswith('AIPY_PYLIB_FUNCTION(%s,' % module) or
+                        line.startswith('AIPY_PYLIB_FUNCTION_NAMED(%s,' % module)):
+                    bad.append('%s 的模块名不是 %s' % (file_name, module))
+        check('%s 的导出函数都用 FUNCTION 宏（%d 个）' % (label, produced),
               not bad and produced > 0, str(bad))
+        # 一个函数一个编译单元：这是函数级按需的前提，也是这套标准对库
+        # 作者唯一的额外要求。写成「一个 .cpp 里两行宏」功能照样对。
+        fn_files = sum(1 for name in os.listdir(src_dir)
+                       if name.startswith('fn_') and name.endswith('.cpp'))
+        check('%s 的函数各占一个 .cpp（%d 个注册 / %d 个文件）'
+              % (label, produced, fn_files),
+              produced == fn_files, 'produced=%d files=%d'
+              % (produced, fn_files))
 
-    sys_module = macro_lines(os.path.join(root, 'libs/threading/src/module.cpp'))
+    for name in system_libraries:
+        check_library(name, os.path.join(libs_root, name, 'src'))
+
+    # ── 第三方库也必须用同一套 ──
+    #
+    # 标准化最容易失守的地方不是系统库，而是「给外人看的那份样板」：有人
+    # 在示例里图省事另写一种注册方式，功能照样跑，而「一套标准」就不成立
+    # 了。这条与 check_custom.py 分工不同——那边验行为（编译、打包、按需、
+    # 运行），这里只验形状（宏同形、一函数一文件）。
+    check_library('examples/custom', os.path.join(root, 'examples', 'custom', 'src'))
+
+    sys_module = macro_lines(os.path.join(root, 'src/libs/threading/src/module.cpp'))
     user_module = macro_lines(os.path.join(root, 'tests/pylib/text_pylib.cpp'))
     check('两边都用 AIPY_PYLIB_MODULE 声明模块',
           any(l.startswith('AIPY_PYLIB_MODULE(') for l in sys_module) and
