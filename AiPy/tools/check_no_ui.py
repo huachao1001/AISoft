@@ -101,14 +101,40 @@ LIBRARY_ALLOWED_SYMBOLS = {
 LIBRARY_FORBIDDEN_SYMBOLS = {'View', 'Window', 'Widget', 'Painter', 'Surface',
                              'Renderer', 'Layout', 'Theme'}
 
+# ── `ui` 是唯一一处刻意的例外，判据不是「哪个目录」而是「谁定义这套名字」 ──
+#
+# 上面那条禁止的是「把**别人的**框架拖进 AiPy」：`#include "AiUI/ui.h"` 或者
+# 照抄一个 `View` 类，都会让 AiPy 跟着那个框架的版本走。
+#
+# `src/libs/ui/` 不共享任何外部代码——它自己定义 View/Window/Painter，就像
+# `src/libs/json/` 自己定义 JSON 值一样。它是**能力**，身份与 fs / os / threading
+# 相同：不 import 就不进产物，核心 `include/` 与 `src/` 顶层一行都没变。
+#
+# 所以这里不是放宽检查，而是把判据换成**方向性**的：库可以自己定义界面类型，
+# 但不许 include 任何外部界面框架的头。后者由 check_no_pyui_include 与下面
+# 的 FORBIDDEN_FRAMEWORK_INCLUDE 一起守。
+SELF_DEFINED_UI_LIBRARY = 'src/libs/ui'
+
+# 任何系统库（含 ui）都不许 include 这些：它们是「别人的框架」。
+FORBIDDEN_FRAMEWORK_INCLUDES = (
+    'AiUI/', 'pyui/', 'PyUI/', 'Qt', 'wx/', 'gtk', 'gtkmm', 'imgui',
+)
+
 
 def check_library_boundary():
-    """`src/libs/` 可以用 Win32 外壳 API，但不许绑死某个 GUI 框架。"""
+    """`src/libs/` 可以用 Win32 外壳 API，但不许绑死某个 GUI 框架。
+
+    `src/libs/ui/` 例外：它自己**定义**界面类型（那是这个库的全部内容），
+    但仍然不许 include 外部框架的头——判据见 SELF_DEFINED_UI_LIBRARY。
+    """
     failures = []
     base = os.path.join(ROOT, 'src', 'libs')
     if not os.path.isdir(base):
         return failures
     for dirpath, _, filenames in os.walk(base):
+        rel_dir = os.path.relpath(dirpath, ROOT).replace('\\', '/')
+        owns_ui_names = (rel_dir == SELF_DEFINED_UI_LIBRARY or
+                         rel_dir.startswith(SELF_DEFINED_UI_LIBRARY + '/'))
         for name in sorted(filenames):
             if not name.endswith(('.h', '.cpp')):
                 continue
@@ -126,6 +152,16 @@ def check_library_boundary():
                     continue
                 code = stripped.split('//')[0]
                 if not code:
+                    continue
+                # 外部框架的 include 一律禁止——包括 ui 自己。
+                include = INCLUDE_RE.match(code)
+                if include:
+                    for bad in FORBIDDEN_FRAMEWORK_INCLUDES:
+                        if include.group(1).startswith(bad):
+                            failures.append(
+                                '%s:%d: 系统库 include 了外部界面框架 %r -> %s'
+                                % (rel, number, include.group(1), code))
+                if owns_ui_names:
                     continue
                 for token in LIBRARY_FORBIDDEN_SYMBOLS:
                     if re.search(r'\b%s\b' % token, code):

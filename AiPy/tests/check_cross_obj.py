@@ -115,6 +115,30 @@ LOCAL_OK = {
     'src/fsutil.cpp::exceptionTypeOf': '只在打开失败时调一次',
     'src/fsutil.cpp::toPlatformNewlines': '每次整体写入一次，不是每行',
     'src/fsutil.cpp::normalizeNewlines': '每次整体读取一次，不是每行',
+    # ── ui ──
+    #
+    # 成员函数（`View::add`、`Window::show`）不在这张表里：判据是「一个类
+    # 定义在一个编译单元里」，见 qualified_definition。这里只登记自由函数
+    # ——它们是这个库的内部接口边界，也就是「要不要合并回调用方」的真正候选。
+    #
+    # 注意 `hitName` 与 `parseColor`：前者给脚本一个可打印的字符串，后者是
+    # 属性赋值的颜色解析。两者都只在绑定层调一次，且都不是逐像素路径。
+    'src/libs/ui/src/objects.cpp::unwrapView': '每个接收 view 的方法调一次',
+    'src/libs/ui/src/objects.cpp::wrapView': '每次造控件/查找返回一次',
+    'src/libs/ui/src/objects.cpp::wrapWindow': 'ui.window 调一次（一个进程一个窗口）',
+    'src/libs/ui/src/objects.cpp::wrapPainter': '每次 on_paint 一次',
+    'src/libs/ui/src/color.cpp::parseColor': '每个颜色属性赋值一次',
+    'src/libs/ui/src/color.cpp::formatColor': '每个颜色属性读取一次',
+    'src/libs/ui/src/view.cpp::hitName': 'win.hit_test 一次（把 Hit 翻成脚本名字）',
+    'src/libs/ui/src/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',
+    'src/libs/ui/src/native_win32.cpp::runLoop': '每次 show() 一次',
+    'src/libs/ui/src/native_win32.cpp::closeWindow': '每次 close() 一次',
+    'src/libs/ui/src/native_win32.cpp::setTitle': '标题属性变化时一次',
+    'src/libs/ui/src/native_win32.cpp::setTimer': '每次 after() 一次',
+    'src/libs/ui/src/native_win32.cpp::killTimer': '每个定时器到点/取消一次',
+    'src/libs/ui/src/native_win32.cpp::toggleMaximize': '每次点最大化一次',
+    'src/libs/ui/src/native_win32.cpp::minimize': '每次点最小化一次',
+    'src/libs/ui/src/native_win32.cpp::measureText': '每个文本控件量一次（布局阶段）',
 }
 
 # ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──
@@ -204,6 +228,35 @@ def find_definition(sources, name):
     return None
 
 
+def qualified_definition(sources, name):
+    """这个名字是不是以 `类::名字` 的形式定义的（即某个类的成员函数）。
+
+    ── 为什么这条区分是判据的一部分，而不是绕过检查 ──
+
+    这条检查问的是「这个**自由函数**为什么单独占一个翻译单元」——它的成本
+    只在于跨 `.obj` 调用无法内联（铁律四：本项目关 `/GL`）。一条自由函数
+    如果在库的内部头里声明、又只被一处调用，那它多半该被合并回去。
+
+    成员函数不是这个形状：`View::add` 与 `View::draw` 同处 `view.cpp`，因为
+    「一个类定义在一个编译单元里」本身就是设计决定。把 `View::add` 也拉进
+    `LOCAL_OK` 只会让这张表变成所有方法的清单——它就不再是「待合并候选」的
+    记号，而是一份没有信息量的名册，人也会开始忽略它。
+
+    判据是「定义处带 `::`」，不是「文件名叫什么」：自由函数一旦被误写成
+    成员函数，它照样会被这条规则跳过，但那时它已经不是自由函数了。
+    """
+    # 可选返回类型：析构与构造函数没有返回类型，写法是 `Type::Type(` 与
+    # `Type::~Type(`。少了这个分支，构造函数会被当成「只被 0 处调用的自由
+    # 函数」——而它其实正是「一个类定义在一个编译单元里」的典型。
+    pattern = re.compile(
+        r'(?m)^\s*(?:[A-Za-z_][\w:<>\*&,\s]*?\s+)?(\w+)::~?%s\s*\('
+        % re.escape(name))
+    for source in sources:
+        if pattern.search(strip_comments(read(source))):
+            return True
+    return False
+
+
 def callers_of(sources, name, definer):
     """调用点所在的 .cpp（排除定义处）。"""
     out = []
@@ -247,6 +300,9 @@ def main(argv):
                 definer = find_definition(sources, name)
                 if definer is None:
                     # 定义在头里（inline）或根本不是本库的函数
+                    continue
+                # 成员函数不受这条判据约束，理由见 qualified_definition。
+                if qualified_definition(sources, name):
                     continue
                 callers = callers_of(sources, name, definer)
                 if len(callers) >= 2:

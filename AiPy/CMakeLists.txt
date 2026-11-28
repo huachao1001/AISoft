@@ -507,6 +507,19 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_tray/src/fn_run.cpp
   src/libs/os_tray/src/fn_quit.cpp
   src/libs/os_tray/src/fn_notify.cpp
+  # ui：属性驱动的自绘界面（View 树 + 原生窗口，GDI+ 后端）
+  src/libs/ui/src/module.cpp
+  src/libs/ui/src/view.cpp
+  src/libs/ui/src/color.cpp
+  src/libs/ui/src/window.cpp
+  src/libs/ui/src/objects.cpp
+  src/libs/ui/src/native_win32.cpp
+  src/libs/ui/src/fn_view.cpp
+  src/libs/ui/src/fn_group.cpp
+  src/libs/ui/src/fn_label.cpp
+  src/libs/ui/src/fn_button.cpp
+  src/libs/ui/src/fn_input.cpp
+  src/libs/ui/src/fn_window.cpp
   # 共用层：路径转换、存在性判断、换行归一。以 OBJECT 库编进来——
   # 静态库之间不传递，做成独立 STATIC 会 LNK2001。
   $<TARGET_OBJECTS:aipy_fsutil>
@@ -528,7 +541,7 @@ add_library(aipy_pylib_system STATIC ${AIPY_SYSTEM_LIBRARY_SOURCES})
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/os_tray/include src/libs/os_fileassoc/include
-         src/libs/threading/include)
+         src/libs/threading/include src/libs/ui/include)
 target_link_libraries(aipy_pylib_system PRIVATE aipy)
 
 if(MSVC)
@@ -701,7 +714,8 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "json:json:"
   "sys:sys:"
   "os.fileassoc:os_fileassoc:"
-  "os.tray:os_tray:gui")
+  "os.tray:os_tray:gui"
+  "ui:ui:gui")
 
 set(AIPY_SYSTEM_SPEC_FLAGS)
 foreach(spec ${AIPY_SYSTEM_MODULE_SPECS})
@@ -860,6 +874,7 @@ if(AIPY_BUILD_TESTS)
   add_executable(aipy_tests
     tests/test_framework.cpp
     tests/test_value.cpp
+    tests/test_property.cpp
   )
   target_link_libraries(aipy_tests PRIVATE aipy)
   add_test(NAME aipy_tests COMMAND aipy_tests)
@@ -968,7 +983,7 @@ if(AIPY_BUILD_TESTS)
     # 失败时的判据仍然按模块分开——一份测试同时验九个库，红了分不清是
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
-        fs os os.path time json sys threading os.tray os.fileassoc custom)
+        fs os os.path time json sys threading os.tray os.fileassoc custom ui)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})

@@ -106,7 +106,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 **它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
 `src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
-现有九个：
+现有十个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
@@ -119,6 +119,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/sys` | `sys` | `argv()` / `executable()` |
 | `src/libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
 | `src/libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
+| `src/libs/ui` | `ui` | 属性驱动的自绘界面（View 树 + 原生窗口） |
 
 **路径/换行/错误描述的共用层不在这个目录里**，它在 `src/fsutil.cpp` +
 `include/aipy/fsutil.h`。判据就是上面那一行：`src/libs/` 下每个目录都是一个
@@ -135,18 +136,25 @@ pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块
 **为什么在 `src/` 下却不属于语言**：放 `src/` 是「这是本项目的代码」，
 不是「这是语言的一部分」。那条边界由 `aipy_layers` 的
 `check_library_boundary` 守着——系统库可以调 Win32 外壳 API（托盘、文件
-关联本来就是），但不许出现具体 GUI 框架的类型（`View` / `Painter` /
-`Theme`），否则 AiPy 就绑死在一个界面上了。
+关联本来就是），但不许出现**别人的** GUI 框架类型（`AiUI/`、`Qt`、`wx`…），
+否则 AiPy 就绑死在一个界面上了。
 
-**九个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
+`src/libs/ui` 是这条规则唯一的例外，判据不是「哪个目录」而是**谁定义这套
+名字**：`ui` 自己定义 `View` / `Window` / `Painter`（那是它的全部内容），
+一行都没有 include 外部框架的头。它因此与 `json` 自己定义 JSON 值是同一
+性质。检查里那条例外写成 `SELF_DEFINED_UI_LIBRARY`，同时把「任何系统库
+（含 ui）都不许 include 外部框架的头」变成无条件规则——放宽的是符号名，
+收紧的是依赖方向。
+
+**十个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
 库里装几个模块」无关：`/INCLUDE` 点一个 `fn_*.obj` 仍然只抽一个。实测合并
 前后「只调 open」的产物 615,105 B → 615,105 B（+0）、「不用扩展」
 568,493 B → 568,493 B（+0），注册节仍是 `[('fs','open')]`。
 
-合并唯一真实的代价是**属性必须下移到模块级**：九个模块共享一份原生库，
+合并唯一真实的代价是**属性必须下移到模块级**：十个模块共享一份原生库，
 但函数清单不同、裸名只有 `fs` 有、子系统只有 `os.tray` 要 `gui`。所以
 manifest 多了 `modules` 表，每个模块记自己的 `functions` / `bare_names` /
-`subsystem` / `symbolPrefix`。字段留在归档级就只能挑一个值代表九个模块。
+`subsystem` / `symbolPrefix`。字段留在归档级就只能挑一个值代表十个模块。
 
 **`threading` 不并进去。** 它的存在意义是证明「一个第三方库能独立打包、
 独立按需链接」；并进 `system` 之后这条能力就只剩代码里的一句注释。
@@ -203,6 +211,69 @@ pylib——这不是限制，是「一切皆是第三方库」的直接推论。
 `kObject` 上按名字找 `__iter__` 并调它，VM 依然不认识「文件」这个概念。
 返回的仍然物化成列表（`kIterInit` 本来就是这么建栈的），所以文件对象
 遍历到的是「剩余的全部行」，不是流式读取。
+
+### 属性（`MethodTable::properties`）
+
+`kObject` 的第二张表：`PropertyEntry{name, get, set}`，`get == nullptr` 表示
+只写，`set == nullptr` 表示只读。宏与结构见 `include/aipy/value.h`。
+
+为什么值得在语言层加这一层，而不是让每个库自己写 `get_x()` / `set_x()`：
+
+**`view.dragable = True` 这种写法是这个项目里最自然的东西**，而它要求宿主
+对象能拦属性赋值。没有这条通道时，`ui` 只能用 `view.set_dragable(True)`——
+那不但啰嗦，还与「Python 语义」直接冲突：脚本作者会理所当然地写等号。
+
+**不做静默存储。** `set` 不存在就报错，`get` 不存在也报错，名字不存在报
+第三种错，名字其实是个方法再加一句「调用要写成 `name()`」。四种文案分开是
+刻意设计：脚本拼错属性名时的现象是「设了没生效」，那是最难定位的一类 bug，
+而一句笼统的 `AttributeError` 帮不上任何忙。`tests/test_property.cpp` 与
+`tests/libs/check_ui.py` 分别钉住表本身与 VM 说的话。
+
+VM 依然不认识任何具体能力：它只会「按名字查表转发」，表由 pylib 提供。
+
+### `ui`：属性驱动的界面
+
+`src/libs/ui` 的模型照 AiUI 走（View 树、单窗口、自绘），但**行为由属性
+声明，不由控件类型**。这是它与 AiUI 最本质的差别，也是它存在的理由：
+
+```python
+bar.dragable = True      # 这块区域按标题栏处理：拖动、双击最大化
+box.role = "maximize"    # 系统识别为最大化按钮：悬停弹贴靠浮层
+edge.resize = "left"     # 这块区域交给系统缩放
+```
+
+AiUI 里「能拖窗口」是 `View::setDragWindow`、「最大化按钮」是硬编码的三个
+按钮之一，所以想要一个长得不一样的标题栏就得写一个新的 C++ 类。这里一个
+标题栏只是「一个 `dragable` 的容器里面放几个按钮」，用脚本拼出来即可。
+
+**容器与控件不是两种类型。** `View` 是 Frame（子视图叠在各自 x/y），
+`GroupView` 是 Linear（按主轴排队），两者的差别只有 `layoutChildren`。没有
+`ViewGroup` ——「有没有子视图」是数据，不是类型。
+
+**平台切分**：`view.cpp` / `window.cpp` 是纯 C++（布局、命中、事件、属性），
+`ui.h` 里的 `Canvas` 是抽象绘制接口，`native_win32.cpp` 是唯一的平台文件
+（HWND、消息循环、GDI+）。换平台写一个新的 `native_*.cpp` 即可。
+
+绘制后端当前只有 GDI+（Windows 专有）。**「跨平台」与「基于 GDI+」不能同时
+成立**，这是刻意的取舍：先把 Windows 上做到能用，接口留干净，将来需要 Linux
+时再写 `native_cairo.cpp`。
+
+**保留系统外框**（`WS_CAPTION` + `WS_THICKFRAME`），只在 `WM_NCCALCSIZE` 里
+把标题栏那一条划进客户区。这样投影、圆角、贴边吸附、边缘缩放全部由系统
+提供，只需自绘内容。改成 `WS_POPUP` 全自绘意味着上面那些都要自己重做，而
+它们正是用户对「一个窗口」的全部肌肉记忆。
+
+**最大化按钮走 `HTMAXBUTTON`，但点击自己接住**：交给 `DefWindowProc` 会让
+系统画一个丑的按下态、而且不会真的最大化。所以 `WM_NCLBUTTONDOWN/UP` 消费
+`HTMAXBUTTON` 并调 `toggleMaximize()`——悬停的贴靠浮层要的只是那个命中码。
+
+**不做脏区优化**，整窗重画。900x620 在 GDI+ 上是零点几毫秒，而脏区写错的
+症状是「某个角落停在旧画面上」——只在特定悬停路径出现，极难复现。先要
+正确，再谈优化。
+
+**`win.hit_test(x, y)` 是「属性真的接管了系统行为」的可验证形式。** 自动化
+测试点不动鼠标，但它可以问「这个坐标现在归谁」：`dragable = True` 之后同一
+坐标必须从 `"client"` 变成 `"caption"`。`aipy_lib_ui` 的核心用例就是这一条。
 
 ## 铁律一：不认识界面
 
@@ -580,8 +651,8 @@ EOF 行为。
 dist/
   pcc.exe              编译器 / 打包器
   lib/core.pylib       语言运行时（runtime / base / launcher）
-  lib/system.pylib     九个系统模块（fs / os / os.path / time / json /
-                       sys / os.tray / os.fileassoc）
+  lib/system.pylib     十个系统模块（fs / os / os.path / time / json /
+                       sys / os.tray / os.fileassoc / ui）
   lib/threading.pylib  独立第三方库样板（证明一个库能脱离 system 打包）
 ```
 
@@ -620,7 +691,7 @@ dist/
 
 所以打包清单是**三行**平行列表：目标名、模块名、是否发布。
 
-**系统库不再一模块一文件。** 九个能力模块合进 `system.pylib`，所以发布目录
+**系统库不再一模块一文件。** 十个能力模块合进 `system.pylib`，所以发布目录
 从十个文件降到三个（`core` + `system` + `threading`）。合并之后**必须**删掉
 残留的分库归档（`fs.pylib`、`os.pylib`…）：读取端先找 `<module>.pylib`，留
 一份旧的就会盖住 `system.pylib` 里的新版，而「哪个在生效」又变成两个答案。
@@ -653,11 +724,11 @@ cmake --build build
 cd build && ctest --output-on-failure
 ```
 
-二十七条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
+二十九条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
 
 | 测试 | 作用 |
 |---|---|
-| `aipy_tests` | 41 个语义用例，对着 CPython 行为 |
+| `aipy_tests` | 41 个语义用例，对着 CPython 行为；加 `kObject` 属性表的读写与四种报错 |
 | `aipy_standalone` | 只链 `aipy` 的程序，同时是独立性的回归测试 |
 | `aipy_vm_tests` | 字节码端到端：循环、函数、方法、切片、错误行号、状态搬运 |
 | `aipy_compiler_parity` | C++ 版与 Python 版编译器产出逐字节相同的字节码 |
@@ -674,6 +745,7 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、示例实跑 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

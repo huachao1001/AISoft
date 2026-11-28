@@ -526,6 +526,17 @@ ObjectData* Value::asObject() const {
   return nullptr;
 }
 
+const PropertyEntry* findProperty(const MethodTable* table,
+                                  const std::string& name) {
+  if (table == nullptr || table->properties == nullptr) return nullptr;
+  if (name.empty()) return nullptr;
+  for (const PropertyEntry* entry = table->properties;
+       entry != nullptr && entry->name != nullptr; ++entry) {
+    if (entry->name == name) return entry;
+  }
+  return nullptr;
+}
+
 // ── 取值 ──
 
 const List& Value::asList() const {

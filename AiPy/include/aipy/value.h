@@ -327,9 +327,42 @@ struct MethodEntry {
   ObjectMethod fn;
 };
 
+// 一条可读写属性：`view.dragable = True` 走这里。
+//
+// ── 为什么属性不是「方法 + 语法糖」 ──
+//
+// 方法表只能表达 `view.setDragable(True)`。而界面库的属性天然要用赋值写——
+// `view.background = "#202020"` 比 `view.setBackgroundColor("#202020")` 短，
+// 更重要的是它让「属性」这个概念在脚本里是**一等**的：一套属性可以表驱动、
+// 可以遍历、可以以后加一个新属性而不改调用点的形状。
+//
+// ── 为什么没有 `get` 也允许 ──
+//
+// 只写属性（`view.id = "ok"`）是正当的：id 只在布局/查找时被读，脚本很少
+// 去读回来。`get == nullptr` 表示「读会报 AttributeError」，不是「随便给个
+// 空值」——静默返回 None 会让拼错的属性名永远查不出来。
+//
+// `set == nullptr` 则是真正的只读属性（`view.window`、`view.parent`）。
+struct PropertyEntry {
+  const char* name;
+  // 读；nullptr 表示不可读
+  Value (*get)(const Value& self);
+  // 写；nullptr 表示只读
+  void (*set)(const Value& self, const Value& value);
+};
+
 struct MethodTable {
   const MethodEntry* methods;
+  // 属性表；没有属性时为 nullptr（`{kMethods}` 的聚合初始化仍然成立）
+  const PropertyEntry* properties = nullptr;
 };
+
+// 按名字查属性；没有返回 nullptr。表为空、名字为空都返回 nullptr。
+//
+// 独立成函数而不是在 machine.cpp 里内联两层循环：`kGetAttr` 与 `kSetAttr`
+// 各要一次，而「属性名怎么比」这件事只该有一处答案。
+const PropertyEntry* findProperty(const MethodTable* table,
+                                  const std::string& name);
 
 // pylib 私有的对象状态。`host` 由 pylib 解释，`table` 决定能调哪些方法，
 // `destroy` 在引用计数归零时调用（锁要在这里释放系统资源）。

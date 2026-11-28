@@ -1438,6 +1438,41 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           stack[sp++] = descriptorValue(member, self, isInstance(self));
           break;
         }
+        // pylib 对象的属性：`view.dragable`、`window.title` 这类读法。
+        //
+        // 表由 pylib 给（见 MethodTable::properties），VM 只按名字转发——
+        // 与 kCallMethod 转发方法完全同构，所以这里也不含任何具体能力。
+        //
+        // 三种「没有」必须分开报，它们的修法完全不同：
+        //   * 存在同名**方法** → 少了括号，几乎总是笔误
+        //   * 属性是只写的     → 脚本读了一个设计上不给读的东西
+        //   * 真的没有         → 属性名拼错
+        if (target.type() == Value::Type::kObject) {
+          const ObjectData* data = target.asObject();
+          const PropertyEntry* property =
+              data == nullptr ? nullptr : findProperty(data->table, name);
+          if (property != nullptr) {
+            if (property->get == nullptr) {
+              raiseException("AttributeError",
+                             "'" + name + "' 是只写属性，不能读");
+              break;
+            }
+            stack[sp++] = property->get(target);
+            break;
+          }
+          std::string detail = "'" + name + "' 不是这个对象的属性";
+          if (data != nullptr && data->table != nullptr) {
+            for (const MethodEntry* entry = data->table->methods;
+                 entry != nullptr && entry->name != nullptr; ++entry) {
+              if (name == entry->name) {
+                detail += "（它是方法，调用要写成 " + name + "()）";
+                break;
+              }
+            }
+          }
+          raiseException("AttributeError", detail);
+          break;
+        }
         raiseException("AttributeError",
                        "'" + typeName(target) + "' object has no attribute '" +
                            name + "'");
@@ -1454,6 +1489,27 @@ static Result execute(const Program& program, std::vector<Value>& globals,
         const std::string name = program.consts[nameIndex].asString();
         if (isInstance(target)) {
           instanceSetAttr(target, name, value);
+          break;
+        }
+        // `view.dragable = True`：pylib 对象上的属性赋值。
+        //
+        // 找不到属性就报错而不是「静默存起来」——静默存下的是脚本自己的
+        // 私有字段，而脚本以为它改了界面。这类错误在运行时表现为「设置没
+        // 生效」，最难查。
+        if (target.type() == Value::Type::kObject) {
+          const ObjectData* data = target.asObject();
+          const PropertyEntry* property =
+              data == nullptr ? nullptr : findProperty(data->table, name);
+          if (property != nullptr) {
+            if (property->set == nullptr) {
+              raiseException("AttributeError", "'" + name + "' 是只读属性");
+              break;
+            }
+            property->set(target, value);
+            break;
+          }
+          raiseException("AttributeError",
+                         "'" + name + "' 不是这个对象的属性，不能赋值");
           break;
         }
         if (isClass(target)) {
