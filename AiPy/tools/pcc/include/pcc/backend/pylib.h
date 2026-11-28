@@ -29,6 +29,25 @@
 
 namespace pcc {
 
+// 合并归档里的一个模块。
+//
+// ── 为什么模块级字段要独立存在 ──
+//
+// 合并之后一个 `system.pylib` 里装着 fs / os / os.path / …… 九个模块，
+// 它们共享同一份原生库，但**对外属性各不相同**：函数清单不同、裸名只有
+// fs 有（`open` / `input`）、子系统只有 os.tray 要 gui。把这些字段留在
+// 归档级，就只能挑一个值代表九个模块——托盘产物会带回黑窗口，或者所有
+// 系统库产物都失去控制台。
+struct PylibModule {
+  std::string module;
+  // 符号前缀（`os.path` → `os_path`）。链接器拼 `/INCLUDE` 与打包器扫
+  // 符号用的是同一条换算，所以它由 manifest 给出，不在这里再算一次。
+  std::string symbolPrefix;
+  std::vector<std::string> functions;
+  std::vector<std::string> bareNames;
+  std::string subsystem;
+};
+
 // manifest.json 的内容。
 struct PylibManifest {
   std::string module;                 // 模块名，如 "threading"
@@ -63,6 +82,20 @@ struct PylibManifest {
   // 只是会在背后多一个黑窗口。那是不是错误取决于库在做什么，不该让脚本
   // 作者去记一个 `--gui` 开关。
   std::string subsystem;
+  // 合并归档的模块表。空表示这是单模块包（绝大多数第三方库）：
+  // 此时 `module` / `functions` / `bareNames` / `subsystem` 就是全部答案。
+  //
+  // 有了它，一个包能回答「我提供哪些模块」，于是 `<module>.pylib` 与
+  // `system.pylib` 在读取端是同一种东西——查找顺序是「先按模块名找文件，
+  // 找不到再问合并包」，第三方库那条路完全没变。
+  std::vector<PylibModule> modules;
+
+  // 按模块名取这个模块的属性。单模块包在名字匹配时把它自己填进来。
+  // 找不到返回 false。
+  //
+  // 用输出参数而不是返回指针：单模块包没有 `modules` 数组可指，返回指针
+  // 就得在对象里存一份可变副本（或返回悬空的临时对象）。
+  bool moduleInfo(const std::string& name, PylibModule* out) const;
 };
 
 // 当前构建目标的平台键（"win-x64"）。不认识的平台由调用方报错。
@@ -113,8 +146,24 @@ class Pylib {
 
 // 在目录里找 `<module>.pylib`（也接受 `lib/` 子目录）。
 // 找不到返回空串。
+//
+// 只找**单模块包**。合并包（`system.pylib`）由 findPylibForModule 负责：
+// 它先调这里，找不到再去合并包的模块表里查。这样第三方库 `<module>.pylib`
+// 的路径与合并前一模一样，合并只是给系统库多留了一条兜底。
 std::string findPylibArchive(const std::string& directory,
                              const std::string& module);
+
+// 找一个提供 `module` 的归档，返回归档路径与它所属的合并包（没有则为空）。
+//
+// 顺序是「先具体、后合并」：目录里有 `fs.pylib` 就用它，哪怕是用户自己
+// 替换的一份；只有没有时才问 `system.pylib`。这条顺序让「第三方库」与
+// 「系统库」共用同一套读取代码，同时保证用户永远能覆盖系统实现。
+std::string findPylibForModule(const std::string& directory,
+                               const std::string& module,
+                               std::string* error);
+
+// 合并包的固定文件名。dist/lib 与构建目录里都叫这个。
+std::string mergedArchiveName();
 
 // 解析 manifest.json 文本。失败返回 false。
 bool parseManifest(const std::string& text, PylibManifest* manifest,

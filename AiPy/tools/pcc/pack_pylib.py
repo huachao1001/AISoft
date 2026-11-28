@@ -152,6 +152,31 @@ def module_functions(path, module, symbol_prefix=None):
     return sorted(set(names))
 
 
+def scan_symbols(path):
+    """读一次符号表，返回 (函数名集合, 裸名集合) 的原始符号集合。
+
+    合并归档（`system.pylib`）要在同一个 `.lib` 上按若干模块前缀各切一次，
+    每次都重新解析 COFF 是纯浪费。所以先整体读一次，再在内存里前缀匹配。
+    """
+    return read_archive_symbols(path)
+
+
+def functions_from_symbols(symbols, module, symbol_prefix=None):
+    """在已读出的符号集合里挑本模块的函数名（与 module_functions 同义）。"""
+    prefix_module = symbol_prefix or module
+    fn_prefix = FUNCTION_PREFIX % prefix_module
+    return sorted({symbol[len(fn_prefix):] for symbol in symbols
+                   if symbol.startswith(fn_prefix)})
+
+
+def bare_names_from_symbols(symbols, module, symbol_prefix=None):
+    """在已读出的符号集合里挑本模块的裸名（AIPY_PYLIB_BUILTIN）。"""
+    prefix_module = symbol_prefix or module
+    bare_prefix = 'aipy_%s_bare_' % prefix_module
+    return sorted({symbol[len(bare_prefix):] for symbol in symbols
+                   if symbol.startswith(bare_prefix)})
+
+
 def module_bare_names(path, module, symbol_prefix=None):
     """从符号集里挑出本模块注册的**裸名**（AIPY_PYLIB_BUILTIN）。
 
@@ -172,7 +197,9 @@ def module_bare_names(path, module, symbol_prefix=None):
 
 def main(argv):
     parser = argparse.ArgumentParser(description='pack a .pylib archive')
-    parser.add_argument('--module', required=True, help='module name, e.g. threading')
+    parser.add_argument('--module', required=True,
+                        help='module name, e.g. threading. For a merged '
+                             'archive (system.pylib) this is the archive name')
     parser.add_argument('--library', required=True, action='append',
                         help='native static library; repeatable for archives '
                              'that carry several files (core.pylib)')
@@ -196,6 +223,13 @@ def main(argv):
     parser.add_argument('--no-functions', action='store_true',
                         help='skip the symbol scan. core.pylib has no script '
                              'functions, so scanning it would only cost time')
+    parser.add_argument('--module-spec', action='append', default=[],
+                        help='one module inside a merged archive, written as '
+                             'name[:symbol_prefix[:subsystem]]. Repeat for each '
+                             'module. When given, the archive declares a module '
+                             'table instead of a single module, and --module / '
+                             '--symbol-prefix / --subsystem describe the '
+                             'archive as a whole')
     options = parser.parse_args(argv)
 
     libraries = options.library
@@ -204,6 +238,36 @@ def main(argv):
         raise SystemExit('--library-role must be given once per --library')
     if not roles:
         roles = [options.module] * len(libraries)
+
+    # ── 合并归档：一个 .lib 里装若干模块 ──
+    #
+    # 每个模块单独登记自己的函数清单、裸名与子系统。为什么子系统必须**按
+    # 模块**记而不是按归档：`os.tray` 要 gui（消息循环），其余系统库要
+    # console。合成一个包之后如果只有一个 subsystem 值，托盘产物会带回黑
+    # 窗口，或者所有程序都失去控制台——这是本轮合并唯一的真实代价，只能
+    # 靠把字段下移到模块级来还。
+    module_table = []
+    if options.module_spec:
+        symbols = None
+        for spec in options.module_spec:
+            parts = spec.split(':')
+            name = parts[0].strip()
+            if not name:
+                raise SystemExit('--module-spec needs a module name: %r' % spec)
+            prefix = parts[1].strip() if len(parts) > 1 and parts[1].strip() \
+                else name.replace('.', '_')
+            subsystem = parts[2].strip() if len(parts) > 2 else ''
+            entry = {'module': name, 'symbolPrefix': prefix}
+            if not options.no_functions:
+                if symbols is None:
+                    symbols = scan_symbols(libraries[0])
+                entry['functions'] = functions_from_symbols(symbols, name,
+                                                            prefix)
+                entry['bare_names'] = bare_names_from_symbols(symbols, name,
+                                                              prefix)
+            if subsystem:
+                entry['subsystem'] = subsystem
+            module_table.append(entry)
 
     functions = [] if options.no_functions else module_functions(
         libraries[0], options.module, options.symbol_prefix)
@@ -248,6 +312,11 @@ def main(argv):
         # 不写这个字段，好让旧读取端不受影响。
         'bare_names': bare_names,
     }
+    # 合并归档的模块表。有了它，一个包可以回答「我提供哪些模块、每个模块
+    # 有哪些函数、各自要什么子系统」。没有它的包（绝大多数第三方库）仍然
+    # 走单模块形态：`module` 字段就是唯一答案。
+    if module_table:
+        manifest['modules'] = module_table
     # 需要在图形子系统（没有控制台窗口）下运行才写这个字段。
     #
     # 为什么由库声明而不是脚本声明：`tray.run()` 的实现是窗口消息循环，
@@ -278,6 +347,21 @@ def main(argv):
         print('%s -> %s [%s] (%d files: %s)'
               % (options.module, options.output, options.platform, len(files),
                  ', '.join(roles)))
+        return 0
+
+    if module_table:
+        total = sum(len(entry.get('functions', [])) for entry in module_table)
+        print('%s -> %s [%s] (%d modules, %d functions)'
+              % (options.module, options.output, options.platform,
+                 len(module_table), total))
+        for entry in module_table:
+            extra = ''
+            if entry.get('bare_names'):
+                extra = ', bare: %s' % ', '.join(entry['bare_names'])
+            if entry.get('subsystem'):
+                extra += ', subsystem: %s' % entry['subsystem']
+            print('  %-14s %d functions%s'
+                  % (entry['module'], len(entry.get('functions', [])), extra))
         return 0
 
     extra = ''

@@ -64,13 +64,39 @@ std::string findBareProvider(const std::string& directory,
       const std::string path = joinPath(current, name);
       Pylib pylib;
       if (!pylib.open(path, error)) return std::string();
-      for (const std::string& provided : pylib.manifest().bareNames) {
-        if (provided != bare) continue;
-        if (found.empty()) {
-          found = path;
-          *module = pylib.manifest().module;
-        } else {
-          contenders.push_back(pylib.manifest().module);
+      // 一个包可以声明多个模块（`system.pylib`），裸名要逐个模块看：
+      // `open` 属于 fs 那个模块，不能算到整个合并包头上。
+      //
+      // 只遍历 modules 表（有它就用它），不再对归档级 bareNames 兜底——
+      // 合并包的归档级字段是空的，而单模块包走 else 分支。两处都算会让
+      // 同一个 fs 被数两次，于是「open 被两个库声明」这条本该保护裸名
+      // 唯一性的报错反而在正确的形势下触发。
+      std::vector<std::pair<std::string, std::vector<std::string>>> owners;
+      const PylibManifest& manifest = pylib.manifest();
+      if (!manifest.modules.empty()) {
+        owners.reserve(manifest.modules.size());
+        for (const PylibModule& entry : manifest.modules) {
+          owners.emplace_back(entry.module, entry.bareNames);
+        }
+      } else {
+        owners.emplace_back(manifest.module, manifest.bareNames);
+      }
+      for (const auto& owner : owners) {
+        for (const std::string& provided : owner.second) {
+          if (provided != bare) continue;
+          // 同一个模块被两个包提供时不算冲突：`--lib-dir` 同时有旧的
+          // `fs.pylib` 与新的 `system.pylib`，两边都声明 open。而
+          // findPylibForModule 的优先序（先具体、后合并）已经决定了谁
+          // 生效，这里只负责回答「哪个模块提供它」。
+          if (found == path && *module == owner.first) continue;
+          if (found.empty()) {
+            found = path;
+            *module = owner.first;
+          } else if (*module == owner.first) {
+            continue;
+          } else {
+            contenders.push_back(owner.first);
+          }
         }
       }
     }
@@ -235,19 +261,29 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
   // 解出来的原生库落在 scratchDir：链接器只接受文件路径，且扩展名必须符合
   // 本平台（Windows `.lib`、Linux/macOS `.a`），否则它不把它当库。
   std::vector<std::string> used;
+  std::map<std::string, std::string> usedArchives;
   for (const std::string& module : modules) {
-    const std::string archive = findPylibArchive(libraryDir, module);
+    // 先找 `<module>.pylib`，再问 `system.pylib` 的模块表——第三方库的
+    // 路径与合并前一模一样，合并只给系统库多留了一条兜底。
+    const std::string archive = findPylibForModule(libraryDir, module, error);
     if (archive.empty()) {
+      if (!error->empty()) return false;
       *error = diag::missingLibrary(module, libraryDir);
       return false;
     }
+    // 同一个归档只解一次：合并包里九个模块共享一份 `.lib`，逐个模块各解
+    // 一份会把同一批 obj 在命令行上重复九次（LNK4006，或者更糟：链接器
+    // 默默接受但抽出了不该抽的成员）。
+    if (usedArchives.find(archive) != usedArchives.end()) continue;
     Pylib pylib;
     if (!pylib.open(archive, error)) return false;
     const std::string target = joinPath(
-        scratchDir, module + "_pylib" + toolchain->librarySuffix());
+        scratchDir, stripExtension(baseName(archive)) + "_pylib" +
+                        toolchain->librarySuffix());
     std::uint64_t size = 0;
     if (!pylib.extractLibrary(target, &size, error)) return false;
     used.push_back(target);
+    usedArchives.emplace(archive, target);
   }
   result->libraries = used;
 
@@ -350,8 +386,13 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
   }
 
   // 已知模块名：用来判断点分模块名的边界（`os.path.exists` 里模块是
-  // `os.path` 而不是 `os`）。从 --lib-dir 里的归档文件名反推——文件名
-  // 就是模块名（`os.path.pylib`）。
+  // `os.path` 而不是 `os`）。
+  //
+  // ── 为什么不能只看文件名 ──
+  //
+  // 合并之后 `system.pylib` 一个文件里有九个模块，从文件名只能推出
+  // `system`。所以先按文件名收集（单模块包），再打开合并包把它的模块表
+  // 追加进去。两者都是「库里自己的说法」，没有第二处清单要同步。
   std::vector<std::string> knownModules;
   {
     const std::string directories[2] = {libraryDir,
@@ -364,7 +405,21 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
                          suffix) != 0) {
           continue;
         }
-        knownModules.push_back(name.substr(0, name.size() - suffix.size()));
+        const std::string stem = name.substr(0, name.size() - suffix.size());
+        const std::string path = joinPath(current, name);
+        if (stem != "system") {
+          knownModules.push_back(stem);
+          continue;
+        }
+        Pylib merged;
+        std::string local;
+        if (!merged.open(path, &local)) {
+          if (error != nullptr) *error = local;
+          return false;
+        }
+        for (const PylibModule& entry : merged.manifest().modules) {
+          knownModules.push_back(entry.module);
+        }
       }
     }
   }
@@ -375,23 +430,47 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
 
   const std::vector<ModuleFunctions> grouped =
       groupExtensions(resolved, knownModules);
+  // 同一个归档只解一次、只上一次命令行。
+  //
+  // 合并包里九个模块共享一份 `.lib`，逐个模块各解一份会让同一批 obj 在
+  // 链接命令行上出现九次——LNK4006 重复符号，或者更糟：链接器默默接受
+  // 但抽出了不该抽的成员。按归档路径去重，模块本来就不需要各带一份。
+  std::map<std::string, std::string> extractedArchives;
   for (const ModuleFunctions& group : grouped) {
-    const std::string archive = findPylibArchive(libraryDir, group.module);
+    const std::string archive =
+        findPylibForModule(libraryDir, group.module, error);
     if (archive.empty()) {
+      if (!error->empty()) return false;
       *error = diag::missingLibrary(group.module, libraryDir);
       return false;
     }
     Pylib pylib;
     if (!pylib.open(archive, error)) return false;
-    if (pylib.manifest().subsystem == "gui") libraryWantsGui = true;
+    // ── 属性按模块取，不按归档取 ──
+    //
+    // 合并包里的九个模块共享一份原生库，但函数清单、裸名与子系统各是
+    // 各的：`os.tray` 要 gui，其余要 console。按归档取就只能挑一个值代表
+    // 九个模块——托盘产物会带回黑窗口，或者所有系统库产物都失去控制台。
+    PylibModule info;
+    if (!pylib.manifest().moduleInfo(group.module, &info)) {
+      *error = diag::missingLibrary(group.module, libraryDir);
+      return false;
+    }
+    if (info.subsystem == "gui") libraryWantsGui = true;
     // 库本身必须出现在命令行上，否则被点名的符号无从解析。
-    const std::string libraryPath = joinPath(
-        scratchDir, group.module + "_pylib" + toolchain->librarySuffix());
-    std::uint64_t size = 0;
-    if (!pylib.extractLibrary(libraryPath, &size, error)) return false;
-    command.push_back(libraryPath);
+    auto existing = extractedArchives.find(archive);
+    if (existing == extractedArchives.end()) {
+      const std::string libraryPath = joinPath(
+          scratchDir, stripExtension(baseName(archive)) + "_pylib" +
+                          toolchain->librarySuffix());
+      std::uint64_t size = 0;
+      if (!pylib.extractLibrary(libraryPath, &size, error)) return false;
+      command.push_back(libraryPath);
+      existing = extractedArchives.emplace(archive, libraryPath).first;
+    }
+    (void)existing;
 
-    const std::vector<std::string>& provided = pylib.manifest().functions;
+    const std::vector<std::string>& provided = info.functions;
     auto provides = [&provided](const std::string& function) {
       for (const std::string& name : provided) {
         if (name == function) return true;

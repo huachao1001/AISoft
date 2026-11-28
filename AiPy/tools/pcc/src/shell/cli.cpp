@@ -219,10 +219,7 @@ bool takeOption(std::vector<std::string>* args, const std::string& flag,
 
 }  // namespace
 
-int runCommandLine(int argc, char** argv) {
-  std::vector<std::string> args;
-  for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
-
+int runCommandLine(const std::vector<std::string>& args) {
   if (args.empty()) {
     std::fprintf(stderr,
                  "usage:\n"
@@ -299,6 +296,34 @@ int runCommandLine(int argc, char** argv) {
     }
     std::printf("bytecode: %s\n",
                 manifest.bytecode.empty() ? "(none)" : manifest.bytecode.c_str());
+    // ── 模块表 ──
+    //
+    // 合并包（`system.pylib`）提供哪些模块，只能从这里看见。没有这一段，
+    // 「包里有没有 os.path」就只剩「打包试试」一条路——而失败信息说的是
+    // 「找不到模块」，不说是包的内容不对。
+    if (!manifest.modules.empty()) {
+      std::printf("modules: %d\n",
+                  static_cast<int>(manifest.modules.size()));
+      for (const PylibModule& entry : manifest.modules) {
+        std::printf("  %-14s %d functions", entry.module.c_str(),
+                    static_cast<int>(entry.functions.size()));
+        if (!entry.bareNames.empty()) {
+          std::printf(", bare: ");
+          for (std::size_t i = 0; i < entry.bareNames.size(); ++i) {
+            std::printf("%s%s", i == 0 ? "" : ", ",
+                        entry.bareNames[i].c_str());
+          }
+        }
+        if (!entry.subsystem.empty()) {
+          std::printf(", subsystem: %s", entry.subsystem.c_str());
+        }
+        std::printf("\n");
+        for (const std::string& function : entry.functions) {
+          std::printf("    %s\n", function.c_str());
+        }
+      }
+      return 0;
+    }
     std::printf("functions: %d\n", static_cast<int>(manifest.functions.size()));
     for (const std::string& function : manifest.functions) {
       std::printf("  %s\n", function.c_str());

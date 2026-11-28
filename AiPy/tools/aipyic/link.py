@@ -17,7 +17,7 @@
 ── 为什么能按函数挑 ──
 
 静态库的抽取粒度是 **.obj**（`link.exe` 也是）。所以 pylib 侧必须让每个
-对外函数独立成一个编译单元（见 libs/threading/src/fn_*.cpp）。打包时用
+对外函数独立成一个编译单元（见 src/libs/threading/src/fn_*.cpp）。打包时用
 `/INCLUDE:<符号>` 逐个点名，没点名的 obj 不进产物。
 
 ── 两层注册各管什么 ──

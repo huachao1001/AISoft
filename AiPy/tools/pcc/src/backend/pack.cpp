@@ -12,6 +12,8 @@
 // 长度字段固定 16 位——函数数、常量数、全局槽都远不可能超过 65535。
 #include "pcc/backend/pack.h"
 
+#include "pcc/backend/fsutil.h"
+
 #include <cstdio>
 #include <cstring>
 
@@ -185,17 +187,14 @@ std::vector<std::uint8_t> packProgram(const Program& program) {
 bool writeBytecode(const Program& program, const std::string& path,
                    std::string* error) {
   const std::vector<std::uint8_t> data = packProgram(program);
-  std::FILE* handle = std::fopen(path.c_str(), "wb");
-  if (handle == nullptr) {
-    *error = "cannot open " + path + " for writing";
+  // 走 fsutil 而不是就地 fopen：路径可能是中文，ANSI 的 fopen 会把它变成
+  // 另一串字节，结果写到一个「看起来像」的文件名上（实测：UTF-8 的
+  // 「比较」被按 GBK 解释成「姣旇緝」，测试在原名下找不到产物）。
+  if (!writeFileBytes(path, data)) {
+    *error = "cannot write " + path;
     return false;
   }
-  const std::size_t written =
-      std::fwrite(data.data(), 1, data.size(), handle);
-  const bool ok = written == data.size();
-  std::fclose(handle);
-  if (!ok) *error = "short write to " + path;
-  return ok;
+  return true;
 }
 
 }  // namespace pcc

@@ -11,6 +11,19 @@ namespace {
 // 按旧字段拼出一条错的链接命令。
 constexpr int kManifestFormatVersion = 1;
 
+// 模块名 → 符号前缀：点换成下划线（`os.path` → `os_path`）。
+//
+// 与 toolchain.cpp 里那份是同一条规则。这里再写一遍是因为 manifest 解析
+// 要在没有 toolchain 的情况下也能回答「这个模块的符号前缀是什么」——
+// 单模块包没有 symbolPrefix 字段。
+std::string symbolPrefixFor(const std::string& module) {
+  std::string prefix = module;
+  for (char& ch : prefix) {
+    if (ch == '.') ch = '_';
+  }
+  return prefix;
+}
+
 }  // namespace
 
 bool parseManifest(const std::string& text, PylibManifest* manifest,
@@ -72,7 +85,55 @@ bool parseManifest(const std::string& text, PylibManifest* manifest,
       }
     }
   }
+
+  // modules：合并归档的模块表。
+  //
+  // 每个模块带自己的函数清单、裸名与子系统。缺字段就取归档级的值——
+  // 这样「只想改一个模块的 subsystem」不必把其余字段抄一遍。
+  if (const JsonValue* table = root.get("modules")) {
+    if (table->isArray()) {
+      for (const JsonValue& item : table->items) {
+        if (!item.isObject()) continue;
+        PylibModule entry;
+        entry.module = item.getString("module");
+        if (entry.module.empty()) {
+          *error = "manifest 'modules' entry has no module name";
+          return false;
+        }
+        entry.symbolPrefix = item.getString("symbolPrefix");
+        if (entry.symbolPrefix.empty()) {
+          entry.symbolPrefix = entry.module;
+          for (char& ch : entry.symbolPrefix) {
+            if (ch == '.') ch = '_';
+          }
+        }
+        entry.functions = jsonStringArray(item, "functions");
+        entry.bareNames = jsonStringArray(item, "bare_names");
+        entry.subsystem = item.getString("subsystem");
+        manifest->modules.push_back(std::move(entry));
+      }
+    }
+  }
   return true;
+}
+
+bool PylibManifest::moduleInfo(const std::string& name, PylibModule* out) const {
+  for (const PylibModule& entry : modules) {
+    if (entry.module != name) continue;
+    *out = entry;
+    return true;
+  }
+  // 单模块包：`module` 字段就是全部答案。不把它塞进 modules 数组是因为
+  // 「有没有模块表」本身就是一条信息（打包器与测试都靠它区分两种形态）。
+  if (modules.empty() && module == name) {
+    out->module = module;
+    out->symbolPrefix = symbolPrefixFor(module);
+    out->functions = functions;
+    out->bareNames = bareNames;
+    out->subsystem = subsystem;
+    return true;
+  }
+  return false;
 }
 
 std::string hostPlatformKey() {
@@ -114,6 +175,10 @@ bool Pylib::open(const std::string& path, std::string* error) {
   // 为什么用文件名当唯一身份：脚本里 `import fs` 找的就是 `fs.pylib`，
   // 那是用户能看见的唯一名字。让 manifest 再声明一个不同的名字，等于允许
   // 「包叫什么」有两个答案。
+  //
+  // 合并包是唯一的例外，且例外本身是有身份的：`system.pylib` 的 module
+  // 字段就必须是 `system`，它提供的模块列在 `modules` 里。所以校验没有
+  // 放宽，只是「一个包可以声明多个模块」而已。
   const std::string stem = stripExtension(baseName(path));
   if (stem != manifest_.module) {
     *error = path + ": this archive is named '" + stem +
@@ -240,6 +305,34 @@ std::string findPylibArchive(const std::string& directory,
   const std::string nested = joinPath(joinPath(directory, "lib"), name);
   if (fileExists(nested)) return nested;
   return std::string();
+}
+
+std::string mergedArchiveName() { return "system.pylib"; }
+
+std::string findPylibForModule(const std::string& directory,
+                               const std::string& module,
+                               std::string* error) {
+  // ── 先具体、后合并 ──
+  //
+  // 目录里有 `fs.pylib` 就用它，哪怕是用户自己换进去的一份；只有没有时才
+  // 问 `system.pylib`。这条顺序同时做到两件事：第三方库的路径与合并前
+  // 一字不差（`<module>.pylib` 永远优先），而系统库不必各占一个文件。
+  const std::string specific = findPylibArchive(directory, module);
+  if (!specific.empty()) return specific;
+
+  const std::string merged = findPylibArchive(directory, "system");
+  if (merged.empty()) return std::string();
+
+  Pylib pylib;
+  std::string local;
+  if (!pylib.open(merged, &local)) {
+    if (error != nullptr) *error = local;
+    return std::string();
+  }
+  PylibModule info;
+  if (!pylib.manifest().moduleInfo(module, &info)) return std::string();
+  // 调用方只关心「哪个文件装了这个模块」；模块名本身由它自己传进来。
+  return merged;
 }
 
 }  // namespace pcc

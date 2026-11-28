@@ -9,6 +9,10 @@
 #include <algorithm>
 #include <cstdlib>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace pcc {
 namespace {
 
@@ -189,6 +193,83 @@ std::string findLinker(std::string* error) {
   return std::string();
 }
 
+namespace {
+
+// 从注册表读 Windows SDK 根目录。
+//
+// ── 为什么不能只猜 Program Files ──
+//
+// SDK 的安装位置是可选的，实测本机就装在 `D:\Windows Kits\10`。只探
+// `C:\Program Files (x86)\Windows Kits\10` 会让「不跑 vcvars 也能打包」
+// 这条承诺变成假话——链接器找到了，但 `kernel32.lib` 找不到，报的是
+// LNK1181，看起来像「没装 SDK」而不是「找错了地方」。
+//
+// 注册表这个键是 SDK 安装器自己写的（`KitsRoot10`），比遍历盘符可靠：
+// 它同时支持 32/64 位视图，且不会因为装了多个版本而摇摆。
+std::string windowsKitsRoot() {
+#ifdef _WIN32
+  HKEY key = nullptr;
+  // 两个视图都试：SDK 安装器写哪个取决于安装时的进程位数。
+  const REGSAM views[] = {KEY_READ | KEY_WOW64_64KEY, KEY_READ};
+  for (REGSAM view : views) {
+    if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                        L"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots",
+                        0, view, &key) != ERROR_SUCCESS) {
+      continue;
+    }
+    wchar_t buffer[512] = {0};
+    DWORD bytes = sizeof(buffer) - sizeof(wchar_t);
+    DWORD type = 0;
+    const LONG status =
+        ::RegQueryValueExW(key, L"KitsRoot10", nullptr, &type,
+                           reinterpret_cast<LPBYTE>(buffer), &bytes);
+    ::RegCloseKey(key);
+    if (status == ERROR_SUCCESS && type == REG_SZ) {
+      // 注册表里的值带尾部反斜杠（`D:\Windows Kits\10\`），拼接前去掉。
+      std::string root = wideToUtf8(buffer);
+      while (!root.empty() && (root.back() == '\\' || root.back() == '/')) {
+        root.pop_back();
+      }
+      return root;
+    }
+  }
+#endif
+  return std::string();
+}
+
+// Windows SDK 的两个库目录：ucrt（CRT）与 um（kernel32 等）。
+//
+// 顺序不能反：注册表是安装器写的权威答案，而 Program Files 只是默认
+// 位置——本机 SDK 装在 D: 盘，只猜默认位置会找不到 kernel32.lib。
+std::vector<std::string> sdkLibraryPaths() {
+  std::vector<std::string> roots;
+  const std::string fromRegistry = windowsKitsRoot();
+  if (!fromRegistry.empty()) roots.push_back(joinPath(fromRegistry, "Lib"));
+  roots.push_back("C:\\Program Files (x86)\\Windows Kits\\10\\Lib");
+  roots.push_back("C:\\Program Files\\Windows Kits\\10\\Lib");
+
+  std::vector<std::string> paths;
+  for (const std::string& root : roots) {
+    if (!directoryExists(root)) continue;
+    std::vector<std::string> versions;
+    for (const std::string& name : listDirectory(root)) {
+      if (directoryExists(joinPath(root, name))) versions.push_back(name);
+    }
+    if (versions.empty()) continue;
+    std::sort(versions.begin(), versions.end());
+    const std::string base = joinPath(root, versions.back());
+    for (const char* part : {"ucrt\\x64", "um\\x64"}) {
+      const std::string candidate = joinPath(base, part);
+      if (directoryExists(candidate)) paths.push_back(candidate);
+    }
+    // 找到一处就不再试下一个根：多份 SDK 混进 LIB 会让链接器挑到旧版本。
+    break;
+  }
+  return paths;
+}
+
+}  // namespace
+
 std::vector<std::string> libraryPathsFor(const std::string& linkExe) {
   std::vector<std::string> paths;
 
@@ -205,25 +286,8 @@ std::vector<std::string> libraryPathsFor(const std::string& linkExe) {
     probe = parent;
   }
 
-  // Windows SDK：取版本号最大的那个。
-  const char* roots[] = {
-      "C:\\Program Files (x86)\\Windows Kits\\10\\Lib",
-      "C:\\Program Files\\Windows Kits\\10\\Lib",
-  };
-  for (const char* root : roots) {
-    if (!directoryExists(root)) continue;
-    std::vector<std::string> versions;
-    for (const std::string& name : listDirectory(root)) {
-      if (directoryExists(joinPath(root, name))) versions.push_back(name);
-    }
-    if (versions.empty()) continue;
-    std::sort(versions.begin(), versions.end());
-    const std::string base = joinPath(root, versions.back());
-    for (const char* part : {"ucrt\\x64", "um\\x64"}) {
-      const std::string candidate = joinPath(base, part);
-      if (directoryExists(candidate)) paths.push_back(candidate);
-    }
-  }
+  // SDK 的两个子目录：ucrt（CRT）与 um（kernel32 等），两者都要。
+  for (const std::string& path : sdkLibraryPaths()) paths.push_back(path);
   return paths;
 }
 

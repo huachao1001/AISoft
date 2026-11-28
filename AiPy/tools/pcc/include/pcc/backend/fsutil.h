@@ -14,6 +14,16 @@
 
 namespace pcc {
 
+// UTF-8 ↔ UTF-16 转换。Windows 的宽字符 API 与这里内部统一用的 UTF-8
+// 之间只有这一处桥，上层不必出现 `wchar_t`。
+//
+// 单独公开是因为入口要自己转：`main(int, char**)` 收到的命令行是**ANSI
+// 代码页**转过的，中文文件名在 GBK 控制台下会变成一串问号，而路径本身就
+// 没了——`readFileBytes` 再怎么走宽字符也找不回原始名字。入口必须收
+// `wchar_t**`（`wmain`）再转成 UTF-8。
+std::wstring utf8ToWide(const std::string& text);
+std::string wideToUtf8(const std::wstring& text);
+
 bool fileExists(const std::string& path);
 bool directoryExists(const std::string& path);
 

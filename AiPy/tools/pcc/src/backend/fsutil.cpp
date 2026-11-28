@@ -48,6 +48,24 @@ std::string toUtf8(const std::wstring& wide) {
 
 }  // namespace
 
+std::wstring utf8ToWide(const std::string& text) {
+#ifdef _WIN32
+  return toWide(text);
+#else
+  std::wstring wide;
+  wide.assign(text.begin(), text.end());
+  return wide;
+#endif
+}
+
+std::string wideToUtf8(const std::wstring& text) {
+#ifdef _WIN32
+  return toUtf8(text);
+#else
+  return std::string(text.begin(), text.end());
+#endif
+}
+
 bool fileExists(const std::string& path) {
   const std::wstring wide = toWide(path);
   const DWORD attributes = ::GetFileAttributesW(wide.c_str());

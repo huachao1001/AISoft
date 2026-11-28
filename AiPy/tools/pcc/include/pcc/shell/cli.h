@@ -15,9 +15,16 @@
 // 凡是「打包一个脚本」需要的步骤都必须能在没有任何解释器的机器上跑完。
 #pragma once
 
+#include <string>
+#include <vector>
+
 namespace pcc {
 
-// 与 aipyic.py 的 main 同签名：返回退出码。
-int runCommandLine(int argc, char** argv);
+// 收已经转成 UTF-8 的参数（不含 argv[0]），返回退出码。
+//
+// 不按 `(argc, argv)` 收：那会逼着每个调用方自己处理「Windows 命令行是
+// ANSI 代码页」这件事，而中文路径一进 `argv` 就已经损坏了。入口（`wmain`）
+// 转一次，这里之后全是 UTF-8。
+int runCommandLine(const std::vector<std::string>& args);
 
 }  // namespace pcc

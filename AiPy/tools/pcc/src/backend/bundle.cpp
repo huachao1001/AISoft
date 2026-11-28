@@ -11,6 +11,7 @@
 // 症状是「改了脚本但输出没变」——这类静默错误最难查，所以在入口就拦住。
 #include "pcc/backend/bundle.h"
 
+#include "pcc/backend/fsutil.h"
 #include "pcc/backend/pack.h"
 #include "pcc/diagnostics.h"
 
@@ -21,8 +22,36 @@
 namespace pcc {
 namespace {
 
+// 所有文件操作都走宽字符版本：路径可能带中文，ANSI 的 `fopen` 会把它按
+// 当前代码页重新解释，于是产物落到「名字看起来像、但不是同一个」的文件
+// 上。实测症状：写 `probe065_比较.bc`，磁盘上出现 `probe065_姣旇緝.bc`，
+// 调用方按原路径检查时只看到「没有产物」。
+std::FILE* openFile(const std::string& path, bool writing) {
+#ifdef _WIN32
+  return _wfopen(utf8ToWide(path).c_str(), writing ? L"wb" : L"rb");
+#else
+  return std::fopen(path.c_str(), writing ? "wb" : "rb");
+#endif
+}
+
+void removeFile(const std::string& path) {
+#ifdef _WIN32
+  _wremove(utf8ToWide(path).c_str());
+#else
+  std::remove(path.c_str());
+#endif
+}
+
+bool renameFile(const std::string& from, const std::string& to) {
+#ifdef _WIN32
+  return _wrename(utf8ToWide(from).c_str(), utf8ToWide(to).c_str()) == 0;
+#else
+  return std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+
 bool readWholeFile(const std::string& path, std::vector<std::uint8_t>* out) {
-  std::FILE* handle = std::fopen(path.c_str(), "rb");
+  std::FILE* handle = openFile(path, false);
   if (handle == nullptr) return false;
   std::fseek(handle, 0, SEEK_END);
   const long size = std::ftell(handle);
@@ -38,8 +67,8 @@ bool readWholeFile(const std::string& path, std::vector<std::uint8_t>* out) {
   return got == out->size();
 }
 
-bool fileExists(const std::string& path) {
-  std::FILE* handle = std::fopen(path.c_str(), "rb");
+bool fileExistsLocal(const std::string& path) {
+  std::FILE* handle = openFile(path, false);
   if (handle == nullptr) return false;
   std::fclose(handle);
   return true;
@@ -62,7 +91,7 @@ std::uint64_t readU64(const std::uint8_t* bytes) {
 }  // namespace
 
 bool readTrailer(const std::string& path, std::uint64_t* length) {
-  std::FILE* handle = std::fopen(path.c_str(), "rb");
+  std::FILE* handle = openFile(path, false);
   if (handle == nullptr) return false;
 
   std::fseek(handle, 0, SEEK_END);
@@ -93,11 +122,11 @@ bool bundleExecutable(const std::string& launcher,
                       const std::string& bytecode,
                       const std::string& output, std::uint64_t* size,
                       std::string* error) {
-  if (!fileExists(launcher)) {
+  if (!fileExistsLocal(launcher)) {
     *error = diag::fileNotFound(launcher);
     return false;
   }
-  if (!fileExists(bytecode)) {
+  if (!fileExistsLocal(bytecode)) {
     *error = diag::fileNotFound(bytecode);
     return false;
   }
@@ -137,7 +166,7 @@ bool bundleExecutable(const std::string& launcher,
   // 临时文件 + 改名。
   const std::string temp = output + ".tmp";
   {
-    std::FILE* handle = std::fopen(temp.c_str(), "wb");
+    std::FILE* handle = openFile(temp, true);
     if (handle == nullptr) {
       *error = "cannot open " + temp + " for writing";
       return false;
@@ -151,8 +180,8 @@ bool bundleExecutable(const std::string& launcher,
     }
   }
   // MSVC 的 rename 不覆盖已存在的目标，先删掉再改名（与 os.replace 等价）。
-  std::remove(output.c_str());
-  if (std::rename(temp.c_str(), output.c_str()) != 0) {
+  removeFile(output);
+  if (!renameFile(temp, output)) {
     *error = "cannot rename " + temp + " to " + output;
     return false;
   }
@@ -169,7 +198,7 @@ bool extractBytecode(const std::string& path, const std::string& output,
     return false;
   }
 
-  std::FILE* handle = std::fopen(path.c_str(), "rb");
+  std::FILE* handle = openFile(path, false);
   if (handle == nullptr) {
     *error = diag::fileNotFound(path);
     return false;
@@ -188,7 +217,7 @@ bool extractBytecode(const std::string& path, const std::string& output,
     return false;
   }
 
-  std::FILE* out = std::fopen(output.c_str(), "wb");
+  std::FILE* out = openFile(output, true);
   if (out == nullptr) {
     *error = "cannot open " + output + " for writing";
     return false;
