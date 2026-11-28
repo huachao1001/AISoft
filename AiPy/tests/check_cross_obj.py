@@ -1,0 +1,335 @@
+﻿#!/usr/bin/env python3
+"""系统库的跨 `.obj` 调用必须是「有意为之」，不能是「碰巧长大」。
+
+── 为什么需要这条 ──
+
+本项目关 `/GL`（铁律四：分发出的库不能在链接期要 `c2.dll`），这意味着
+**跨 `.obj` 调用无法内联**。一个函数放在哪个 `.cpp` 里，因此直接决定产物
+大小，而这一点在代码里完全看不出来。
+
+实测踩过的两次（都是写完才发现）：
+
+1. `aipy::fsutil::toNativeUtf8` 在 `os.listdir` 的目录项循环里，每文件调一次。
+   从库内联改成跨 obj 调用后，`os/directories.exe` 从 626,862 B 涨到
+   627,886 B（+1024 B）。
+2. `os.tray` 需要 `toNativePath`，但共用层的 `paths.cpp` 里还装着 `reasonOf`
+   的七条中文文案（`/OPT:REF` 丢不掉同一 obj 里的其他函数），产物 +512 B。
+
+两次都是「按需链接的粒度是 `.obj`」这条事实的直接后果。写代码时看不见它，
+只有量产物才知道——所以必须有静态检查守着。
+
+── 判据是什么 ──
+
+不断言「不许跨 obj 调用」（那不可能：共用层本来就是跨 obj 的）。断言的是
+**每一个跨 obj 的调用点都被明确分类过**：
+
+  * `HOT`：在循环里、或每次迭代都调 → 必须 `inline` 在头文件里
+  * `SHARED`：被 ≥2 个编译单元调用 → 跨 obj 是对的（否则就有 N 份副本）
+  * `LOCAL`：只被 1 个编译单元调用，且不在循环里 → 可以跨，但应当记录
+
+`LOCAL` 这一类最容易出问题：既然只有一个使用者，把它挪进使用者的 `.cpp`
+就能内联，而且省掉一份跨 obj 调用。留着它必须有理由（见 LOCAL_OK 表）。
+
+── 为什么要人工分类表 ──
+
+「在不在循环里」静态分析不准。所以这里把**事实**（被几个单元调用、是不是
+inline）交给脚本算，把**判断**（热不热、该不该合并）写成表。表里每一条都
+要写理由——理由写不出来，就说明那个函数只是碰巧在那里。
+
+用法：check_cross_obj.py [仓库根]
+"""
+
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.normpath(os.path.join(HERE, '..'))
+
+# ── 被 ≥2 个编译单元调用的：跨 obj 是正确的，只有一份实现 ──
+#
+# 这些不列清单，脚本算出来即可。这里放的是**允许只被 1 个单元调用**的，
+# 以及理由——没有理由的就是待合并的候选。
+#
+# 键是「文件::函数」，值是为什么它可以只被一个单元调用。
+LOCAL_OK = {
+    # fs：四个打开函数里只有两个被 readAll/writeAll 用，另两个给 fn_open 用。
+    # 它们不是热路径（每次 open 调一次，不是每行数据调一次）。
+    'src/libs/fs/src/io.cpp::openForRead': 'readAll 内部调，每次 open 一次',
+    'src/libs/fs/src/io.cpp::openForWrite': 'writeAll 内部调，每次 open 一次',
+    'src/libs/fs/src/io.cpp::openExclusive': 'x 模式专用，每次 open 一次',
+    'src/libs/fs/src/io.cpp::readAll': '只有 fs.open 的加载路径用',
+    'src/libs/fs/src/io.cpp::writeAll': '只有 fs.open 的三种写入模式用',
+    # json：解析与序列化天然分处两个入口，各自只被一个 fn_* 调。
+    'src/libs/json/src/codec.cpp::parse': '只有 json.loads 用',
+    'src/libs/json/src/codec.cpp::serialize': '只有 json.dumps 用',
+    # os_fileassoc：注册表操作全部每次调用一次，不在循环里。
+    'src/libs/os_fileassoc/src/assoc_paths.cpp::executablePath':
+        'query 与 register 各调一次（取当前 exe 路径）',
+    'src/libs/os_fileassoc/src/assoc_paths.cpp::normalizeExtension':
+        '每个导出函数调一次（规范化扩展名）',
+    'src/libs/os_fileassoc/src/assoc_keys.cpp::writeString': '只有写入路径用',
+    'src/libs/os_fileassoc/src/assoc_keys.cpp::readString': '读取路径共用',
+    'src/libs/os_fileassoc/src/assoc_keys.cpp::deleteKey': '只有撤销用',
+    'src/libs/os_fileassoc/src/assoc_keys.cpp::systemErrorText':
+        '注册表调用失败时一次',
+    # 每个导出函数各有一个实现函数，一个 fn_*.cpp 调它一次。
+    # 这是「注册与实现分离」的必然结果：注册项必须单独一个 obj
+    # （否则按需链接会连带实现），所以实现在另一个 obj 里。
+    'src/libs/os_fileassoc/src/assoc_query.cpp::isOwnedByThisExe':
+        'os.fileassoc.owned 的实现，每次调用一次',
+    'src/libs/os_fileassoc/src/assoc_query.cpp::queryExtension':
+        'os.fileassoc.query 的实现，每次调用一次',
+    'src/libs/os_fileassoc/src/assoc_write.cpp::registerExtension':
+        'os.fileassoc.register 的实现，每次调用一次',
+    'src/libs/os_fileassoc/src/assoc_write.cpp::unregisterExtension':
+        'os.fileassoc.unregister 的实现，每次调用一次',
+    'src/libs/os_fileassoc/src/assoc_write.cpp::setIcon':
+        'os.fileassoc.icon 的实现，每次调用一次',
+    # threading：都是导出函数各自的入口，一次调用。
+    'src/libs/threading/src/pool.cpp::currentThreadName': '每个查询一次',
+    'src/libs/threading/src/pool.cpp::pending': '每个查询一次',
+    'src/libs/threading/src/pool.cpp::poll': '每个查询一次',
+    'src/libs/threading/src/pool.cpp::runningCount': '每个查询一次',
+    'src/libs/threading/src/pool.cpp::waitAll': '每个查询一次',
+    'src/libs/threading/src/pool.cpp::submitNamed': '每次 start/Thread 一次',
+    'src/libs/threading/src/pool.cpp::submit':
+        'threading.start 的实现；池内提交一次',
+    # os_tray：消息循环里调用的只有 findHandler，见 LOCAL_OK 下一条；其余入口一次。
+    'src/libs/os_tray/src/tray_state.cpp::findHandler':
+        '每次菜单点击一次（不在逐项循环里）',
+    'src/libs/os_tray/src/tray_state.cpp::state':
+        '被 5 处调用，见 SHARED；这里列出是因为它返回引用、不是热路径',
+    'src/libs/os_tray/src/tray_loop.cpp::run':
+        'os.tray.run 的实现，脚本调一次（它自己就是消息循环）',
+    'src/libs/os_tray/src/tray_loop.cpp::quit':
+        'os.tray.quit 的实现，每次调用一次',
+    'src/libs/os_tray/src/tray_loop.cpp::notify':
+        'os.tray.notify 的实现，每次调用一次',
+    # fs.open 的三种写入模式共用 writeAll，readAll 只有加载路径用。
+    # 见 fs 那组：它们都在 io.cpp 里，被 fn_open.cpp 跨 obj 调用。
+    'src/libs/fs/src/io.cpp::readAll': '只有 fs.open 的加载路径用',
+    'src/libs/fs/src/io.cpp::writeAll': '只有 fs.open 的三种写入模式用',
+    # 共用层：见 HEADER_INLINE / 下面的说明
+    'src/fsutil.cpp::reasonOf': '只在打开失败时调一次',
+    'src/fsutil.cpp::exceptionTypeOf': '只在打开失败时调一次',
+    'src/fsutil.cpp::toPlatformNewlines': '每次整体写入一次，不是每行',
+    'src/fsutil.cpp::normalizeNewlines': '每次整体读取一次，不是每行',
+}
+
+# ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──
+#
+# 判据是「每次迭代一次」。这一类的失败方式是产物变大而不报错，只能靠这条
+# 静态检查 + 体积对拍兜住。
+HOT = {
+    'include/aipy/fsutil.h::toNativeUtf8(const wchar_t*)':
+        'os.listdir 的目录项循环里，每个文件一次',
+}
+
+# `aipy/fsutil.h` 里哪些是 inline、哪些在 .cpp。inline 的必须列进 HOT 或给出理由，
+# 因为每个使用者 obj 都会生成一份副本——全 inline 会让多个库各涨 1 KB。
+HEADER_INLINE = {
+    'include/aipy/fsutil.h::toNativeUtf8(const wchar_t*)': '见 HOT',
+}
+
+
+def read(path):
+    with open(path, 'r', encoding='utf-8', errors='replace') as handle:
+        return handle.read()
+
+
+def strip_comments(text):
+    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    return re.sub(r'//[^\n]*', '', text)
+
+
+def lib_dirs():
+    base = os.path.join(ROOT, 'src', 'libs')
+    if not os.path.isdir(base):
+        return []
+    return [os.path.join(base, name) for name in sorted(os.listdir(base))
+            if os.path.isdir(os.path.join(base, name))]
+
+
+def sources_in(directory):
+    out = []
+    for base, _, files in os.walk(directory):
+        for name in files:
+            if name.endswith(('.cpp', '.cc')):
+                out.append(os.path.join(base, name))
+    return out
+
+
+def headers_in(directory):
+    out = []
+    for base, _, files in os.walk(directory):
+        for name in files:
+            if name.endswith(('.h', '.hpp')):
+                out.append(os.path.join(base, name))
+    return out
+
+
+# 头文件里声明的函数名（跳过 inline 的：它们定义在头里，天然可内联）
+DECL_RE = re.compile(
+    r'^\s*(?!inline\b|static\b|using\b|namespace\b|//|#|\}|template\b|'
+    r'constexpr\b|return\b|if\b|for\b|while\b|switch\b|class\b|struct\b|'
+    r'enum\b|extern\b)'
+    r'([A-Za-z_][\w:<>\*&,\s]*?)\s+(\w+)\s*\(', re.M)
+
+
+def declared_names(header):
+    body = strip_comments(read(header))
+    names = []
+    for match in DECL_RE.finditer(body):
+        name = match.group(2)
+        if name in ('if', 'for', 'while', 'switch', 'return', 'sizeof'):
+            continue
+        names.append(name)
+    return sorted(set(names))
+
+
+def inline_names(header):
+    """头文件里带 inline 的函数名。"""
+    body = strip_comments(read(header))
+    return set(re.findall(r'\binline\b[^;{]*?\b(\w+)\s*\(', body))
+
+
+def find_definition(sources, name):
+    """哪个 .cpp 里定义了这个函数（行首是返回类型，不以 ; 结尾）。"""
+    pattern = re.compile(r'(?m)^[A-Za-z_][\w:<>\*&,\s]*?\b%s\s*\('
+                         % re.escape(name))
+    for source in sources:
+        if pattern.search(strip_comments(read(source))):
+            return source
+    return None
+
+
+def callers_of(sources, name, definer):
+    """调用点所在的 .cpp（排除定义处）。"""
+    out = []
+    pattern = re.compile(r'\b%s\s*\(' % re.escape(name))
+    for source in sources:
+        body = strip_comments(read(source))
+        if not pattern.search(body):
+            continue
+        # 把定义本身去掉，剩下的才算调用点
+        body_without_def = re.sub(
+            r'(?m)^[A-Za-z_][\w:<>\*&,\s]*?\b%s\s*\(' % re.escape(name),
+            '', body)
+        if pattern.search(body_without_def) or source != definer:
+            if source != definer or pattern.search(body_without_def):
+                out.append(source)
+    return out
+
+
+def main(argv):
+    root = os.path.abspath(argv[1]) if len(argv) > 1 else ROOT
+    failures = []
+    notes = []
+
+    def check(label, ok, detail=''):
+        if ok:
+            print('  ✓ %s' % label)
+        else:
+            failures.append('%s：%s' % (label, detail))
+            print('  ✗ %s  %s' % (label, detail))
+
+    print('── 系统库的跨 obj 调用 ──')
+    print()
+
+    # ── 1. 每个库内部头声明的函数，分类 ──
+    unclassified = []
+    for lib in lib_dirs():
+        sources = sources_in(lib)
+        for header in headers_in(lib):
+            names = declared_names(header)
+            for name in names:
+                definer = find_definition(sources, name)
+                if definer is None:
+                    # 定义在头里（inline）或根本不是本库的函数
+                    continue
+                callers = callers_of(sources, name, definer)
+                if len(callers) >= 2:
+                    # SHARED：跨 obj 正确
+                    continue
+                key = '%s::%s' % (
+                    os.path.relpath(definer, root).replace('\\', '/'), name)
+                if key in LOCAL_OK:
+                    notes.append((key, LOCAL_OK[key]))
+                else:
+                    unclassified.append(
+                        '%s 只被 %d 个编译单元调用，且不在 LOCAL_OK 表里'
+                        % (key, len(callers)))
+
+    check('每个「只被 1 处调用」的函数都登记了理由',
+          not unclassified,
+          '\n      '.join(unclassified) if unclassified else '')
+
+    # ── 2. 共用层 ──
+    print()
+    print('── 共用层 include/aipy/fsutil.h ──')
+    shared_header = os.path.join(root, 'include', 'aipy', 'fsutil.h')
+    if os.path.isfile(shared_header):
+        inlines = inline_names(shared_header)
+        hot_expected = set()
+        for key in HOT:
+            if key.startswith('include/aipy/fsutil.h::'):
+                hot_expected.add(key.split('::', 1)[1].split('(')[0])
+        # HOT 里的函数必须在头里 inline
+        missing = hot_expected - inlines
+        check('热循环函数都是头文件 inline', not missing, str(sorted(missing)))
+
+        # 反过来：头里 inline 但不在 HOT/HEADER_INLINE 的，会每个单元生成一份
+        undocumented = inlines - hot_expected
+        check('每个头文件 inline 都写明理由', not undocumented,
+              '未登记：%s' % sorted(undocumented) if undocumented else '')
+    else:
+        check('include/aipy/fsutil.h 存在', False, shared_header)
+
+    # ── 3. 重量级 STL 头 ──
+    #
+    # iostream / sstream / fstream / regex / locale 这几样一进产物就是几十 KB，
+    # 而 pylib 只需要「几个字符串和一次 stat」。它们退化的症状是产物变大、
+    # 功能全对——测试不会红，所以只能静态禁。
+    print()
+    print('── 重量级 STL 依赖 ──')
+    HEAVY = ('iostream', 'sstream', 'fstream', 'regex', 'locale', 'codecvt',
+             'iomanip', 'valarray', 'csignal', 'csetjmp')
+    heavy_hits = []
+    for base_name in ('src', 'include'):
+        base = os.path.join(root, base_name)
+        if not os.path.isdir(base):
+            continue
+        for directory, _, files in os.walk(base):
+            for name in files:
+                if not name.endswith(('.cpp', '.h')):
+                    continue
+                path = os.path.join(directory, name)
+                for header in HEAVY:
+                    if re.search(r'#\s*include\s*[<"]%s[">]' % header,
+                                 read(path)):
+                        heavy_hits.append(
+                            '%s include 了 <%s>'
+                            % (os.path.relpath(path, root).replace('\\', '/'),
+                               header))
+    check('系统库没有拖进重量级 STL 头', not heavy_hits,
+          '\n      '.join(heavy_hits) if heavy_hits else '')
+
+    print()
+    if notes:
+        print('已分类的跨 obj 调用（只被 1 处调用，有理由）：')
+        for key, reason in notes:
+            print('  · %-56s %s' % (key, reason))
+        print()
+
+    if failures:
+        print('%d 项失败：' % len(failures), file=sys.stderr)
+        for item in failures:
+            print('  - %s' % item, file=sys.stderr)
+        return 1
+    print('跨 obj 调用都有明确分类；热循环函数都在头里 inline。')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

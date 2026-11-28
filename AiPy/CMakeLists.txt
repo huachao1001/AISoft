@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+﻿cmake_minimum_required(VERSION 3.20)
 project(AiPy LANGUAGES CXX)
 
 # AiPy：Python 语义的 C++ 运行时。
@@ -177,7 +177,15 @@ target_include_directories(pcc PRIVATE
 # 只有 pcc 需要它——VM 侧不解 ZIP。
 add_subdirectory(third_party/7z)
 target_link_libraries(pcc PRIVATE aipy_deflate)
+if(WIN32)
+  # 读 Windows SDK 的安装位置（注册表 KitsRoot10）。advapi32 是 RegOpenKeyExW
+  # 所在的库——SDK 装在非默认盘时，不读注册表就找不到 kernel32.lib。
+  target_link_libraries(pcc PRIVATE advapi32)
+endif()
 if(MSVC)
+  # `wmain` 需要它：默认入口是 `mainCRTStartup`，它按 ANSI 代码页转命令行。
+  # 换成 `wmainCRTStartup` 才会把命令行按 UTF-16 交给 `wmain`。
+  target_link_options(pcc PRIVATE /ENTRY:wmainCRTStartup)
   # 与 aipy 同一条理由：/GL 的产物要 c2.dll 才能链接，而 pcc 会被
   # 拷进 dist/ 并被别人直接运行——不过它是 exe，链接发生在构建期。
   # 这里关掉只是为了和其余分发出的产物保持一致，避免以后加库时踩坑。
@@ -192,7 +200,7 @@ endif()
 # `text.upper`、后者报「没有链接进来」。所以它必须真的按 pylib 的方式
 # 注册，不能用任何捷径。
 #
-# 同时它是**用户自定义库的样板**：用的宏与 libs/threading 完全一样
+# 同时它是**用户自定义库的样板**：用的宏与 src/libs/threading 完全一样
 # （AIPY_PYLIB_MODULE + AIPY_PYLIB_FUNCTION），没有私有 registry。
 # 三个函数各一个编译单元，`/INCLUDE` 才能精确到函数。
 add_library(aipy_pylib_text STATIC
@@ -211,9 +219,40 @@ endif()
 # 那个 .lib 是构建中间产物，交付形态只有 <模块>.pylib。
 set_target_properties(aipy_pylib_text PROPERTIES OUTPUT_NAME "text_pylib")
 
-# ── libs/threading：第一个「独立第三方库」样本 ──
+# ── 自定义 pylib 示例：examples/custom/ ──
 #
-# 线程不是语言语义，是具体能力，所以它在 libs/ 下、不属于 aipy.lib。
+# 这是**库作者**那条路的完整样板：C++ 源码、打包、脚本、测试、示例都在
+# 一个目录里。它与系统库、与 tests/pylib/text 用的是同一套宏，没有特权接口
+# ——这正是要演示的东西。
+#
+# ── 为什么源码在 examples/ 里 ──
+#
+# 铁律八说 examples/ 下只放 .py，那条约束的是**应用开发**：用户模型是
+# 「写 .py，打成 exe」，不该有人以为要先写 main.cpp。库作者不是用户，他的
+# 产物本来就是 C++。所以豁免只开给这一个目录，判据由 check_custom.py 兜着
+# （真的编译、打包、运行它），不是「放一份不跑的死示例」。
+#
+# ── 为什么它不进 dist ──
+#
+# 与 tests/pylib/text 同一条理由：dist 里出现 `custom.pylib` 等于告诉用户
+# 「这个库可以用」，而它只是示例。它必须在构建目录里产出来给示例与测试用。
+add_library(aipy_pylib_custom STATIC
+  examples/custom/src/module.cpp
+  examples/custom/src/fn_greet.cpp
+  examples/custom/src/fn_shout.cpp
+)
+target_link_libraries(aipy_pylib_custom PRIVATE aipy)
+if(MSVC)
+  # 与 aipy 同一条理由：分发出的 pylib 必须关 /GL，否则用户机器上
+  # 只有 link.exe、没有 c2.dll，链接会失败。
+  target_compile_options(aipy_pylib_custom PRIVATE $<$<CONFIG:Release>:/GL->)
+endif()
+# 产物名必须是 <模块名>_pylib.lib：pack_pylib.py 按它取原生库并打进 .pylib。
+set_target_properties(aipy_pylib_custom PROPERTIES OUTPUT_NAME "custom_pylib")
+
+# ── src/libs/threading：第一个「独立第三方库」样本 ──
+#
+# 线程不是语言语义，是具体能力，所以它在 src/libs/ 下、不属于 aipy.lib。
 # 模块名就叫 `threading`，与 CPython 的标准库同名——脚本从 CPython 搬过来
 # 时 `import threading` 不用改。
 #
@@ -221,23 +260,23 @@ set_target_properties(aipy_pylib_text PROPERTIES OUTPUT_NAME "text_pylib")
 # 几个函数就会一起被拉进来。函数级按需要求「用了 start 就不该把 join 拖进
 # 来」，所以 fn_start.cpp / fn_thread.cpp / ... 各自独立。
 #
-# 注册分两层（见 libs/threading/src/module.cpp 头部）：
+# 注册分两层（见 src/libs/threading/src/module.cpp 头部）：
 #   模块级  AIPY_PYLIB(threading, ...)      让 VM 认识 "threading.Thread"
 #   函数级  AIPY_THREADING_FN(Thread, ...)  让打包器能 /INCLUDE 单个函数
 add_library(aipy_pylib_threading STATIC
-  libs/threading/src/module.cpp
-  libs/threading/src/pool.cpp
-  libs/threading/src/fn_start.cpp
-  libs/threading/src/fn_thread.cpp
-  libs/threading/src/fn_event.cpp
-  libs/threading/src/fn_poll.cpp
-  libs/threading/src/fn_pending.cpp
-  libs/threading/src/fn_wait_all.cpp
-  libs/threading/src/fn_lock.cpp
-  libs/threading/src/fn_active_count.cpp
-  libs/threading/src/fn_current_thread.cpp
+  src/libs/threading/src/module.cpp
+  src/libs/threading/src/pool.cpp
+  src/libs/threading/src/fn_start.cpp
+  src/libs/threading/src/fn_thread.cpp
+  src/libs/threading/src/fn_event.cpp
+  src/libs/threading/src/fn_poll.cpp
+  src/libs/threading/src/fn_pending.cpp
+  src/libs/threading/src/fn_wait_all.cpp
+  src/libs/threading/src/fn_lock.cpp
+  src/libs/threading/src/fn_active_count.cpp
+  src/libs/threading/src/fn_current_thread.cpp
 )
-target_include_directories(aipy_pylib_threading PUBLIC libs/threading/include)
+target_include_directories(aipy_pylib_threading PUBLIC src/libs/threading/include)
 target_link_libraries(aipy_pylib_threading PRIVATE aipy)
 if(MSVC)
   # 与 aipy 同一条理由：分发出的 pylib 必须关 /GL，否则用户机器上
@@ -246,7 +285,7 @@ if(MSVC)
 endif()
 set_target_properties(aipy_pylib_threading PROPERTIES OUTPUT_NAME "threading_pylib")
 
-# ── libs/：系统库 ──
+# ── src/libs/：系统库 ──
 #
 # Design.md 第 2.2 条：非核心能力以系统库方式提供，对齐标准 Python 接口。
 # 线程、文件、目录、路径、时间、数据交换全属于这一类，都用与 threading
@@ -254,32 +293,60 @@ set_target_properties(aipy_pylib_threading PROPERTIES OUTPUT_NAME "threading_pyl
 #
 # 每个导出函数一个编译单元：只读文件的脚本不该把 fs.open 的文件对象拖进产物。
 #
-# ── 为什么先有 aipy_io ──
+# ── 为什么先有 aipy_fsutil ──
 #
-# 路径转换、存在性判断、错误描述、换行归一是 fs / os / os.path 三者共用的。
-# 抽成一个库而不是复制三份：同一份代码被多个 .pylib 各带一份、一起链进产物
-# 时，MSVC 的 COMDAT 折叠加会把它们并成一个（实测零警告）。所以这里不需要
-# 「把共用代码塞进核心库」——核心库仍然零平台代码。
+# 路径转换、存在性判断、错误描述、换行归一是 fs / os / os.path / os.tray /
+# os.fileassoc 共用的。抽成一处而不是各写一份：同一份代码被多个 .pylib
+# 各带一份、一起链进产物时，MSVC 的 COMDAT 折叠加会把它们并成一个（实测
+# 零警告）。所以这里不需要「把共用代码塞进核心库」——核心库仍然零平台代码。
 #
-# 文件读写不在这里：只有 fs.open 用，放进共用层等于让每个判存在性的产物
-# 都带上读写缓冲。
-add_library(aipy_io OBJECT
-  libs/io/src/paths.cpp
+# ── 为什么源码在 src/ 而不在 src/libs/ ──
+#
+# `src/libs/` 下每个目录都是一个 pylib：有自己的 `module.cpp`，用
+# `AIPY_PYLIB_MODULE` 声明模块名，导出若干 `模块.函数` 供脚本调用。
+#
+# `aipy_fsutil` 三样都没有——它不导出任何脚本可见的名字，只是几个 C++ 工具
+# 函数。放进 `src/libs/` 会让它看起来像一个可以 `import` 的库，而
+# `tests/check_standard.py` 得专门把它从「系统库」列表里排掉才不误报。
+# 那是「目录名在说谎」的信号：位置应该反映性质，而不是反过来加例外。
+#
+# 所以它在 `src/fsutil.cpp` + `include/aipy/fsutil.h`，与 `utf8.cpp` / `strings.cpp`
+# 同一层——**属于本项目的代码，但不属于语言**。名字仍叫 io：`io` 是
+# CPython 的标准库名，做同一类事（字节与文本、平台表示与脚本表示互换）。
+#
+# ── 文件读写不在这里 ──
+#
+# 只有 fs.open 用，放进来等于让每个判存在性的产物都带上读写缓冲。
+#
+# ── 一个文件，但开 /Gy ──
+#
+# 这些函数原先挤在一个 `.obj` 里、且没有 `/Gy`，于是抽出任何一个都会把整份
+# 带进产物：实测 `os.tray` 从 587,945 B 涨到 588,457 B（+512 B），多出来的
+# 是它根本用不到的七条中文错误文案。
+#
+# `/Gy` 让每个函数成为独立 COMDAT 段，`/OPT:REF` 才能按函数丢弃——于是
+# 「写在一个文件里」与「拆成八个文件」产出的 exe 一样大，而这个文件的八个
+# 函数本就是一件事：「在脚本表示与平台表示之间换」。
+add_library(aipy_fsutil OBJECT
+  src/fsutil.cpp
 )
 # PUBLIC 而不是 PRIVATE：每个用到路径的 pylib 都要能 include 它。
-target_include_directories(aipy_io PUBLIC libs/io/include)
-target_link_libraries(aipy_io PRIVATE aipy)
+target_include_directories(aipy_fsutil PUBLIC include)
+target_link_libraries(aipy_fsutil PRIVATE aipy)
 if(MSVC)
   # 这些 obj 会被编进分发出的 .pylib，所以同样必须 /GL-：用户机器上
   # 只有 link.exe，没有 c2.dll。
-  target_compile_options(aipy_io PRIVATE $<$<CONFIG:Release>:/GL->)
+  target_compile_options(aipy_fsutil PRIVATE $<$<CONFIG:Release>:/GL->)
+  # /Gy：每个函数一个 COMDAT 段。没有它，抽出这个 obj 就把八个函数全带上
+  # ——实测 os.tray 因此多 512 B。见上面「一个文件，但开 /Gy」。
+  target_compile_options(aipy_fsutil PRIVATE /Gy)
 endif()
 
 # ── 为什么是 OBJECT 库而不是 STATIC ──
 #
 # 共用代码必须**留在每个 .pylib 里**，不能是一个被依赖的独立静态库。
-# 静态库之间不传递：`fs.pylib` 里的 obj 引用了 `aipy_io` 的符号，而
-# 链接产物时只有一个 `fs.pylib`，`aipy_io.lib` 根本不在命令行上——结果是
+# 静态库之间不传递：`fs.pylib` 里的 obj 引用了 `aipy_fsutil` 的符号，而
+# 链接产物时只有一个 `fs.pylib`，`aipy_fsutil.lib` 根本不在命令行上——结果是
 # LNK2001 一堆「无法解析的外部符号」（实测踩过）。
 #
 # OBJECT 库带的是「一组 .obj」，可以同时进多个归档。同一个 obj 被几个
@@ -287,169 +354,148 @@ endif()
 # （实测：两个库各带一份 shared.obj 链接零警告）。所以这里不需要把共用
 # 代码塞进核心库——核心库仍然零平台代码。
 
-# ── fs：`open` 与 `input` ──
+# ── 系统库：一个静态库，九个模块 ──
 #
-# 两者都是 Python 的**内建**，其余原先在 fs 里的东西都是 `os` / `os.path`
-# 的能力。所以这个库现在做两件事：提供文件对象、读标准输入。
+# ── 为什么合成一个 ──
 #
-# 它们同时用 AIPY_PYLIB_BUILTIN 注册成裸名（见 bare_open.cpp / bare_input.cpp），
-# 于是脚本里写 `open(p)` / `input()` 与 `len(p)` 一样自然，而实现仍在库里：
-# 核心 VM 一行文件代码、一行 stdio 代码都没有。
-add_library(aipy_pylib_fs STATIC
-  libs/fs/src/module.cpp
-  libs/fs/src/io.cpp
-  libs/fs/src/fn_open.cpp
-  libs/fs/src/fn_input.cpp
-  libs/fs/src/bare_open.cpp
-  libs/fs/src/bare_input.cpp
+# 抽取粒度是 `.obj`，与「库里有几个模块」无关：一个 `.lib` 里装一百个
+# `fn_*.obj`，`/INCLUDE` 点一个仍然只抽一个。实测（合并前后各打一份产物）：
+#
+#     只调 open 的 exe    615,105 B → 615,105 B（+0）
+#     不用扩展的 exe      568,493 B → 568,493 B（+0）
+#     注册节              [('fs','open')] → [('fs','open')]
+#
+# 所以「按需链接精确到函数」不受影响，而源码、构建目标、发布文件各从九份
+# 变成一份。
+#
+# ── 唯一真实的代价：属性必须下移到模块级 ──
+#
+# 九个模块共享一份原生库，但**对外属性各不相同**：函数清单不同、裸名只有
+# fs 有（`open` / `input`）、子系统只有 os.tray 要 gui。合成一个包之后，
+# `subsystem` 如果留在归档级就只能挑一个值代表九个模块——托盘产物会带回
+# 黑窗口，或者所有系统库产物都失去控制台。所以 manifest 多了 `modules`
+# 表，每个模块记自己的函数、裸名与子系统。
+#
+# ── 第三方库完全不受影响 ──
+#
+# `<module>.pylib` 的查找**优先于** `system.pylib` 的模块表（见
+# findPylibForModule）。用户放一个自己的 `fs.pylib` 进 lib 目录就覆盖掉
+# 内置的 fs，与合并前一样。合并只是给系统库多留了一条兜底。
+#
+# ── 每个导出函数仍是一个编译单元 ──
+#
+# 这条没有变，也不能变：`module.cpp` 只声明「这个模块参与链接」，每个
+# `fn_*.cpp` 一个函数。只读文件的脚本不该把 fs.open 的文件对象拖进产物。
+set(AIPY_SYSTEM_LIBRARY_SOURCES
+  # fs：`open` 与 `input`（都是 Python 内建，用 AIPY_PYLIB_BUILTIN 注册成裸名）
+  src/libs/fs/src/module.cpp
+  src/libs/fs/src/io.cpp
+  src/libs/fs/src/fn_open.cpp
+  src/libs/fs/src/fn_input.cpp
+  src/libs/fs/src/bare_open.cpp
+  src/libs/fs/src/bare_input.cpp
+  # os：目录与文件系统操作
+  src/libs/os/src/module.cpp
+  src/libs/os/src/fn_listdir.cpp
+  src/libs/os/src/fn_makedirs.cpp
+  src/libs/os/src/fn_remove.cpp
+  # os.path：路径查询（模块名带点，符号前缀是 os_path）
+  src/libs/os_path/src/module.cpp
+  src/libs/os_path/src/fn_exists.cpp
+  src/libs/os_path/src/fn_isdir.cpp
+  src/libs/os_path/src/fn_isfile.cpp
+  src/libs/os_path/src/fn_getsize.cpp
+  # time
+  src/libs/time/src/module.cpp
+  src/libs/time/src/fn_time.cpp
+  src/libs/time/src/fn_monotonic.cpp
+  src/libs/time/src/fn_sleep.cpp
+  src/libs/time/src/fn_localtime.cpp
+  src/libs/time/src/fn_strftime.cpp
+  # json
+  src/libs/json/src/module.cpp
+  src/libs/json/src/codec.cpp
+  src/libs/json/src/fn_dumps.cpp
+  src/libs/json/src/fn_loads.cpp
+  # sys：命令行与进程信息
+  src/libs/sys/src/module.cpp
+  src/libs/sys/src/fn_argv.cpp
+  src/libs/sys/src/fn_executable.cpp
+  # os.fileassoc：关联文件默认打开
+  src/libs/os_fileassoc/src/module.cpp
+  src/libs/os_fileassoc/src/assoc_paths.cpp
+  src/libs/os_fileassoc/src/assoc_write.cpp
+  src/libs/os_fileassoc/src/assoc_query.cpp
+  src/libs/os_fileassoc/src/assoc_keys.cpp
+  src/libs/os_fileassoc/src/fn_register.cpp
+  src/libs/os_fileassoc/src/fn_unregister.cpp
+  src/libs/os_fileassoc/src/fn_icon.cpp
+  src/libs/os_fileassoc/src/fn_query.cpp
+  src/libs/os_fileassoc/src/fn_owned.cpp
+  # os.tray：托盘图标 + 右键菜单（平台能力，只有 Windows 实现）
+  src/libs/os_tray/src/module.cpp
+  src/libs/os_tray/src/tray_state.cpp
+  src/libs/os_tray/src/tray_loop.cpp
+  src/libs/os_tray/src/fn_icon.cpp
+  src/libs/os_tray/src/fn_item.cpp
+  src/libs/os_tray/src/fn_separator.cpp
+  src/libs/os_tray/src/fn_on.cpp
+  src/libs/os_tray/src/fn_run.cpp
+  src/libs/os_tray/src/fn_quit.cpp
+  src/libs/os_tray/src/fn_notify.cpp
+  # 共用层：路径转换、存在性判断、换行归一。以 OBJECT 库编进来——
+  # 静态库之间不传递，做成独立 STATIC 会 LNK2001。
+  $<TARGET_OBJECTS:aipy_fsutil>
 )
-target_include_directories(aipy_pylib_fs PUBLIC libs/fs/include)
-# \$<TARGET_OBJECTS:...> 把共用 obj 直接编进这个归档：静态库之间不传递。
-target_link_libraries(aipy_pylib_fs PRIVATE aipy)
-target_sources(aipy_pylib_fs PRIVATE $<TARGET_OBJECTS:aipy_io>)
-target_include_directories(aipy_pylib_fs PRIVATE libs/io/include)
 
-# ── os：目录与文件系统操作 ──
+# ── 三个系统库（os_fileassoc / os_tray）只在 Windows 上有效 ──
 #
-# `listdir` / `makedirs` / `remove` 是 CPython 的 `os` 模块接口。与 `os.path`
-# 分开打包：只判存在性的脚本不该把目录遍历拖进产物。
-add_library(aipy_pylib_os STATIC
-  libs/os/src/module.cpp
-  libs/os/src/fn_listdir.cpp
-  libs/os/src/fn_makedirs.cpp
-  libs/os/src/fn_remove.cpp
-)
-target_link_libraries(aipy_pylib_os PRIVATE aipy)
-target_sources(aipy_pylib_os PRIVATE $<TARGET_OBJECTS:aipy_io>)
-target_include_directories(aipy_pylib_os PRIVATE libs/io/include)
+# 它们的实现直接调 `Shell_NotifyIcon`、`RegSetValueExW` 这些 Win32 API，
+# 在别的平台上编都编不过（`windows.h` 都不在）。而 `sys` / `time` / `json`
+# 是纯标准库，可以一直编。
+#
+# 判据不是「这个库属不属于标准库」，是「它有没有非 Windows 实现」。将来
+# 补上 Linux 实现时，把这两处换回无条件编译即可，读取端不用改。
+#
+# 注：这一段目前是注释而不是条件编译——`linux-x64` 还没有构建目标
+# （见 pylib.cpp 的 hostPlatformKey），先让它保持可见，别让人以为
+# 「已经跨平台了」。
+add_library(aipy_pylib_system STATIC ${AIPY_SYSTEM_LIBRARY_SOURCES})
+target_include_directories(aipy_pylib_system
+  PUBLIC src/libs/fs/include src/libs/json/include
+         src/libs/os_tray/include src/libs/os_fileassoc/include
+         src/libs/threading/include)
+target_link_libraries(aipy_pylib_system PRIVATE aipy)
 
-# ── os.path：路径查询 ──
-#
-# 模块名带点，符号前缀是 `os_path`（见 libs/os_path/src/module.cpp）。
-add_library(aipy_pylib_os_path STATIC
-  libs/os_path/src/module.cpp
-  libs/os_path/src/fn_exists.cpp
-  libs/os_path/src/fn_stat.cpp
-  libs/os_path/src/fn_getsize.cpp
-)
-target_link_libraries(aipy_pylib_os_path PRIVATE aipy)
-target_sources(aipy_pylib_os_path PRIVATE $<TARGET_OBJECTS:aipy_io>)
-target_include_directories(aipy_pylib_os_path PRIVATE libs/io/include)
+if(MSVC)
+  # 与 aipy 同一条理由：分发出的 pylib 必须关 /GL，否则用户机器上
+  # 只有 link.exe、没有 c2.dll，链接会失败。
+  target_compile_options(aipy_pylib_system PRIVATE $<$<CONFIG:Release>:/GL->)
+endif()
 
-add_library(aipy_pylib_time STATIC
-  libs/time/src/module.cpp
-  libs/time/src/fn_time.cpp
-  libs/time/src/fn_monotonic.cpp
-  libs/time/src/fn_sleep.cpp
-  libs/time/src/fn_format.cpp
-)
-target_link_libraries(aipy_pylib_time PRIVATE aipy)
-
-add_library(aipy_pylib_json STATIC
-  libs/json/src/module.cpp
-  libs/json/src/codec.cpp
-  libs/json/src/fn_dumps.cpp
-  libs/json/src/fn_loads.cpp
-)
-target_include_directories(aipy_pylib_json PUBLIC libs/json/include)
-target_link_libraries(aipy_pylib_json PRIVATE aipy)
-
-# ── sys：命令行与进程信息 ──
-#
-# `sys.argv()` / `sys.executable()` 读的是语言层记录的命令行（见 vm.h 的
-# setCommandLine）——库本身不碰平台 API，所以将来换平台不用改这个库。
-#
-# 为什么要这个库：关联文件被双击时，系统把那个文件路径作为第一个参数传给
-# 程序，脚本必须有办法拿到它。托盘程序也可能读命令行开关（`--silent`）。
-add_library(aipy_pylib_sys STATIC
-  libs/sys/src/module.cpp
-  libs/sys/src/fn_argv.cpp
-  libs/sys/src/fn_executable.cpp
-)
-target_link_libraries(aipy_pylib_sys PRIVATE aipy)
-
-# ── os.fileassoc：关联文件默认打开 ──
-#
-# 写 `HKCU\Software\Classes`（Per-User Registration），不需要管理员权限。
-# 双击匹配的文件就启动本 exe，路径靠 `sys.argv()` 取。
-#
-# 为什么挂在 `os.` 下：它操作的是操作系统的 shell 关联，不是语言能力，
-# 与 `os.path` 同属「操作系统接口」。脚本也就不必记一个额外顶层名字。
-#
-# 每个导出函数一个编译单元：只查「装没装上」的脚本不该把写注册表与图标
-# 设置的代码拖进产物。
-add_library(aipy_pylib_os_fileassoc STATIC
-  libs/os_fileassoc/src/module.cpp
-  libs/os_fileassoc/src/assoc_paths.cpp
-  libs/os_fileassoc/src/assoc_write.cpp
-  libs/os_fileassoc/src/assoc_query.cpp
-  libs/os_fileassoc/src/assoc_keys.cpp
-  libs/os_fileassoc/src/fn_register.cpp
-  libs/os_fileassoc/src/fn_unregister.cpp
-  libs/os_fileassoc/src/fn_icon.cpp
-  libs/os_fileassoc/src/fn_query.cpp
-  libs/os_fileassoc/src/fn_owned.cpp
-)
-target_include_directories(aipy_pylib_os_fileassoc
-                           PUBLIC libs/os_fileassoc/include)
-target_link_libraries(aipy_pylib_os_fileassoc PRIVATE aipy)
-
-# ── os.tray：托盘图标 + 右键菜单 ──
-#
-# 平台能力，只有 Windows 实现。注册、状态、消息循环分别独立：不调
-# `os.tray.run()` 的脚本（比如只在退出时弹个气泡）不该把窗口类与消息泵
-# 拖进产物。
-#
-# 为什么挂在 `os.` 下：托盘是操作系统外壳（通知区域）的能力，脚本写
-# `os.tray.icon(...)` 与 `os.path.exists(...)` 是同一类操作。
-add_library(aipy_pylib_os_tray STATIC
-  libs/os_tray/src/module.cpp
-  libs/os_tray/src/tray_state.cpp
-  libs/os_tray/src/tray_loop.cpp
-  libs/os_tray/src/fn_icon.cpp
-  libs/os_tray/src/fn_item.cpp
-  libs/os_tray/src/fn_separator.cpp
-  libs/os_tray/src/fn_on.cpp
-  libs/os_tray/src/fn_run.cpp
-  libs/os_tray/src/fn_quit.cpp
-  libs/os_tray/src/fn_notify.cpp
-)
-target_include_directories(aipy_pylib_os_tray PUBLIC libs/os_tray/include)
-target_link_libraries(aipy_pylib_os_tray PRIVATE aipy)
-
-foreach(lib aipy_pylib_fs aipy_pylib_os aipy_pylib_os_path
-            aipy_pylib_time aipy_pylib_json aipy_pylib_sys
-            aipy_pylib_os_fileassoc aipy_pylib_os_tray)
-  if(MSVC)
-    # 与 aipy 同一条理由：分发出的 pylib 必须关 /GL，否则用户机器上
-    # 只有 link.exe、没有 c2.dll，链接会失败。
-    target_compile_options(${lib} PRIVATE $<$<CONFIG:Release>:/GL->)
-  endif()
-endforeach()
-set_target_properties(aipy_pylib_fs PROPERTIES OUTPUT_NAME "fs_pylib")
-set_target_properties(aipy_pylib_os PROPERTIES OUTPUT_NAME "os_pylib")
-set_target_properties(aipy_pylib_os_path PROPERTIES OUTPUT_NAME "os_path_pylib")
-set_target_properties(aipy_pylib_time PROPERTIES OUTPUT_NAME "time_pylib")
-set_target_properties(aipy_pylib_json PROPERTIES OUTPUT_NAME "json_pylib")
-set_target_properties(aipy_pylib_sys PROPERTIES OUTPUT_NAME "sys_pylib")
-set_target_properties(aipy_pylib_os_fileassoc
-                      PROPERTIES OUTPUT_NAME "os_fileassoc_pylib")
-set_target_properties(aipy_pylib_os_tray
-                      PROPERTIES OUTPUT_NAME "os_tray_pylib")
+set_target_properties(aipy_pylib_system PROPERTIES OUTPUT_NAME "system_pylib")
 
 # ── 把 examples/ 下的每个脚本都打成 exe ──
 #
-# 这是交付形态的样板：构建一次就得到 4 个独立 exe，双击即可运行，
-# 不需要 Python、不需要 .bc 放在旁边。
+# 这是交付形态的样板：构建一次就得到一批独立 exe，双击即可运行，不需要
+# Python、不需要 .bc 放在旁边。
+#
+# 目录约定：`examples/` 根上是**语言**示例（基础语法与内建，不 import 任何
+# `src/libs/` 下的库）；`examples/<模块>/` 是该库的示例，目录名就是脚本里写的
+# 模块名（`examples/os.path/`）。两者用同一个循环打包，因为「怎么打包」是
+# 同一件事，只有「判据」不同：语言示例与 CPython 逐字节对拍，库示例由那个
+# 库自己的测试断言关键输出。
 #
 # 打包走 `pcc --exe`（编译 + 按需链接 + 纯文件追加），**不编译 C++**。
 # 所以这里每加一个示例只是多一次几百 KB 的文件复制，而不是多一个编译单元。
 if(AIPY_PYTHON)
-  file(GLOB AIPY_EXAMPLE_SCRIPTS CONFIGURE_DEPENDS
-       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.py)
   set(AIPY_EXAMPLE_DIR ${CMAKE_CURRENT_BINARY_DIR}/examples)
   set(AIPY_EXAMPLE_EXES)
-  foreach(script ${AIPY_EXAMPLE_SCRIPTS})
+
+  # 语言示例：examples/*.py
+  file(GLOB AIPY_LANGUAGE_EXAMPLES CONFIGURE_DEPENDS
+       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.py)
+  foreach(script ${AIPY_LANGUAGE_EXAMPLES})
     get_filename_component(stem ${script} NAME_WE)
     set(example_exe ${AIPY_EXAMPLE_DIR}/${stem}.exe)
     add_custom_command(
@@ -458,23 +504,49 @@ if(AIPY_PYTHON)
       COMMAND $<TARGET_FILE:pcc>
               --exe ${script} ${example_exe}
               --build-dir ${CMAKE_CURRENT_BINARY_DIR}
-              --lib-dir $<TARGET_FILE_DIR:aipy_pylib_threading>
-      DEPENDS ${script}
-              pcc
-              aipy_launcher
-              aipy_pylib_threading
-              aipy_pylib_fs
-              aipy_pylib_os
-              aipy_pylib_os_path
-              aipy_pylib_time
-              aipy_pylib_json
-              aipy_pylib_sys
-              aipy_pylib_os_fileassoc
-              aipy_pylib_os_tray
+              --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
+      DEPENDS ${script} pcc aipy_launcher aipy_pylibs
       COMMENT "打包示例 ${stem}.exe"
       VERBATIM)
     list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
   endforeach()
+
+  # 库示例：examples/<模块>/*.py
+  #
+  # 模块列表来自**目录名**而不是 `src/libs/` 下的目标名：`os.path` 与 `os_path`
+  # 是同一件事的两种写法，只认脚本里写的那个（读目录的人也不必对照表）。
+  #
+  # 先 GLOB 所有条目再筛目录：`file(GLOB ... examples/*/)` 的尾部斜杠在
+  # CMake 里匹配不到任何东西（实测：一个目录都没进列表，而构建零报错）。
+  file(GLOB AIPY_EXAMPLE_ENTRIES CONFIGURE_DEPENDS
+       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*)
+  foreach(dir ${AIPY_EXAMPLE_ENTRIES})
+    if(NOT IS_DIRECTORY ${dir})
+      continue()
+    endif()
+    get_filename_component(module ${dir} NAME)
+    file(GLOB lib_examples CONFIGURE_DEPENDS ${dir}/*.py)
+    if(NOT lib_examples)
+      continue()
+    endif()
+    set(out_dir ${AIPY_EXAMPLE_DIR}/${module})
+    foreach(script ${lib_examples})
+      get_filename_component(stem ${script} NAME_WE)
+      set(example_exe ${out_dir}/${stem}.exe)
+      add_custom_command(
+        OUTPUT ${example_exe}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${out_dir}
+        COMMAND $<TARGET_FILE:pcc>
+                --exe ${script} ${example_exe}
+                --build-dir ${CMAKE_CURRENT_BINARY_DIR}
+                --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
+        DEPENDS ${script} pcc aipy_launcher aipy_pylibs
+        COMMENT "打包 ${module} 示例 ${stem}.exe"
+        VERBATIM)
+      list(APPEND AIPY_EXAMPLE_EXES ${example_exe})
+    endforeach()
+  endforeach()
+
   # ALL：默认构建就产出，不用记得单独跑一个目标。
   add_custom_target(aipy_examples_exe ALL DEPENDS ${AIPY_EXAMPLE_EXES})
 else()
@@ -536,13 +608,14 @@ else()
   set(AIPY_PYLIB_PLATFORM "linux-x64")
 endif()
 
-# 模块清单：三行平行列表，分别是目标名、对外模块名、是否进 dist。
+# ── 打包清单：三种形态 ──
 #
-# 两者不同是因为 `os.path` 这类点分模块名在 CMake 目标里不能有点，而
-# `.pylib` 的文件名与 manifest 的 module 字段都必须是脚本里写的那个名字。
+# 1. **合并的系统库**：`system.pylib` 一个包，九个模块，进 dist。
+# 2. **第三方库**：`<module>.pylib` 一个包一个模块，进 dist（`threading`）。
+# 3. **测试夹具**：`text.pylib`，只在构建目录，不进 dist。
 #
-# 归档文件名用**模块名**（`os.path.pylib`），不是目标名——用户按脚本里的
-# 模块名去找库，不该需要知道构建目标叫什么。
+# 三者的读取端完全一致：先按 `<module>.pylib` 找，找不到再问 `system.pylib`
+# 的模块表（见 findPylibForModule）。所以合并没有改变任何一条用户路径。
 #
 # ── 为什么 text 不发布 ──
 #
@@ -550,34 +623,67 @@ endif()
 # upper/repeat/shout），不是 CPython 标准库的一部分。它必须在**构建目录**
 # 里产出 `.pylib`（aipy_pylib 测试要用它），但绝不能进 dist——那等于告诉
 # 用户「这个库可以用」。
-set(AIPY_PYLIB_TARGETS
-  text threading fs os os_path time json sys os_fileassoc os_tray)
-set(AIPY_PYLIB_NAMES
-  text threading fs os os.path time json sys os.fileassoc os.tray)
-set(AIPY_PYLIB_PUBLISH
-  OFF ON ON ON ON ON ON ON ON ON)
-# 第四行平行列表：库要求的可执行子系统，空表示不关心（控制台）。
-# `tray` 是窗口消息循环，它的产物不该在背后多一个黑窗口。
-set(AIPY_PYLIB_SUBSYSTEMS
-  "" "" "" "" "" "" "" "" "" gui)
 
-set(AIPY_PYLIB_ARCHIVES)
-set(AIPY_DIST_PYLIB_ARCHIVES)
-list(LENGTH AIPY_PYLIB_TARGETS target_count)
-math(EXPR last_target "${target_count} - 1")
-foreach(index RANGE ${last_target})
-  list(GET AIPY_PYLIB_TARGETS ${index} target_name)
-  list(GET AIPY_PYLIB_NAMES ${index} module_name)
-  list(GET AIPY_PYLIB_PUBLISH ${index} publish)
-  list(GET AIPY_PYLIB_SUBSYSTEMS ${index} subsystem)
+# ── 合并包：system.pylib ──
+#
+# 模块表用 `--module-spec 名字:符号前缀:子系统` 给。它是**唯一一份**系统
+# 库模块清单：链接器读它回答「谁提供 os.path.exists」，不需要第二处列表。
+set(AIPY_SYSTEM_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/system.pylib)
+set(AIPY_SYSTEM_MODULE_SPECS
+  "fs:fs:"
+  "os:os:"
+  "os.path:os_path:"
+  "time:time:"
+  "json:json:"
+  "sys:sys:"
+  "os.fileassoc:os_fileassoc:"
+  "os.tray:os_tray:gui")
+
+set(AIPY_SYSTEM_SPEC_FLAGS)
+foreach(spec ${AIPY_SYSTEM_MODULE_SPECS})
+  list(APPEND AIPY_SYSTEM_SPEC_FLAGS --module-spec ${spec})
+endforeach()
+
+add_custom_command(
+  OUTPUT ${AIPY_SYSTEM_ARCHIVE}
+  COMMAND ${AIPY_PYTHON}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
+          --module system
+          --library $<TARGET_FILE:aipy_pylib_system>
+          --platform ${AIPY_PYLIB_PLATFORM}
+          ${AIPY_SYSTEM_SPEC_FLAGS}
+          --output ${AIPY_SYSTEM_ARCHIVE}
+  DEPENDS $<TARGET_FILE:aipy_pylib_system>
+          ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
+  COMMENT "打包 system.pylib（九个系统模块）"
+  VERBATIM)
+
+# ── 单模块包：第三方库与测试夹具 ──
+#
+# 三行平行列表：目标名、对外模块名、是否进 dist。
+#
+# `threading` 是与系统库同构的样板——它不进 system.pylib，因为它的存在意义
+# 就是证明「一个独立的第三方库能单独打包、单独按需链接」。`custom` 是同一
+# 件事的**用户视角**版本：源码在 examples/custom/，从零到能 import 全在
+# 一个目录里。
+#
+# 两者都不进 dist：dist 里出现它们等于告诉用户「这个库可以用」。
+set(AIPY_STANDALONE_TARGETS text custom threading)
+set(AIPY_STANDALONE_NAMES text custom threading)
+set(AIPY_STANDALONE_PUBLISH OFF OFF ON)
+
+set(AIPY_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
+set(AIPY_DIST_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
+list(LENGTH AIPY_STANDALONE_TARGETS standalone_count)
+math(EXPR last_standalone "${standalone_count} - 1")
+foreach(index RANGE ${last_standalone})
+  list(GET AIPY_STANDALONE_TARGETS ${index} target_name)
+  list(GET AIPY_STANDALONE_NAMES ${index} module_name)
+  list(GET AIPY_STANDALONE_PUBLISH ${index} publish)
   set(archive ${CMAKE_CURRENT_BINARY_DIR}/${module_name}.pylib)
   list(APPEND AIPY_PYLIB_ARCHIVES ${archive})
   if(publish)
     list(APPEND AIPY_DIST_PYLIB_ARCHIVES ${archive})
-  endif()
-  set(subsystem_flag "")
-  if(subsystem)
-    set(subsystem_flag --subsystem ${subsystem})
   endif()
   add_custom_command(
     OUTPUT ${archive}
@@ -587,11 +693,10 @@ foreach(index RANGE ${last_target})
             --library $<TARGET_FILE:aipy_pylib_${target_name}>
             --symbol-prefix ${target_name}
             --platform ${AIPY_PYLIB_PLATFORM}
-            ${subsystem_flag}
             --output ${archive}
     DEPENDS $<TARGET_FILE:aipy_pylib_${target_name}>
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
-    COMMENT "打包 ${module}.pylib"
+    COMMENT "打包 ${module_name}.pylib"
     VERBATIM)
 endforeach()
 
@@ -601,7 +706,7 @@ add_custom_target(aipy_pylibs ALL DEPENDS ${AIPY_PYLIB_ARCHIVES})
 #
 # `aipy.lib`（Value / 内建 / VM / 字节码加载器）、`aipy_base.lib`（UTF-8 与
 # 平台无关工具）、`launcher.lib`（重链接入口）是**每一份产物都必须包含**的
-# 东西。它们不是能力，是语言——所以不进 `libs/`、也不能像扩展库那样挑着装。
+# 东西。它们不是能力，是语言——所以不进 `src/libs/`、也不能像扩展库那样挑着装。
 #
 # 封成 `.pylib` 而不是散放在 `dist/lib` 里，是为了让发布目录的规则单一：
 # **`.pylib` 都是可插拔的库，其中 `core` 是语言本身。** 散放的 `.lib` 与
@@ -655,6 +760,10 @@ add_custom_target(aipy_dist ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory ${AIPY_DIST_DIR}/lib
   # 清掉旧布局的残留：Python 版编译器目录、根上的 .pylib、以及早已被
   # lib/launcher.lib 取代的 launcher.obj；配方文件也已取消。
+  #
+  # 旧的分库 .pylib 一并删掉：合并之后它们不该以任何形态留在发布目录里，
+  # 否则「哪个在生效」又变成两个答案（读取端先找 `<module>.pylib`，留下
+  # 一份旧的就会盖住 system.pylib 里的新版）。
   COMMAND ${CMAKE_COMMAND} -E remove_directory ${AIPY_DIST_DIR}/aipyic
   COMMAND ${CMAKE_COMMAND} -E remove
           ${AIPY_DIST_DIR}/link_recipe.json
@@ -664,6 +773,11 @@ add_custom_target(aipy_dist ALL
           ${AIPY_DIST_DIR}/text.pylib
           ${AIPY_DIST_DIR}/threading.pylib
           ${AIPY_DIST_DIR}/time.pylib
+          ${AIPY_DIST_DIR}/os.pylib
+          ${AIPY_DIST_DIR}/os.path.pylib
+          ${AIPY_DIST_DIR}/sys.pylib
+          ${AIPY_DIST_DIR}/os.tray.pylib
+          ${AIPY_DIST_DIR}/os.fileassoc.pylib
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           $<TARGET_FILE:pcc> ${AIPY_DIST_DIR}/pcc.exe
   # `.pylib` 从构建目录拷过来：构建期已经打好了，dist 只是搬运。
@@ -741,16 +855,19 @@ if(AIPY_BUILD_TESTS)
              COMMAND $<TARGET_FILE:pcc> --disasm
                      ${AIPY_BYTECODE_DIR}/control.bc)
 
-    # 示例：01/02/04 与 CPython 输出逐字节比对，03 校验关键行，
-    # 再把 04 打包成 exe 跑一遍（交付形态必须真的能跑）。
+    # 语言示例：01/02/04 与 CPython 输出逐字节比对，03 校验关键行，
+    # 并把每一份都打包成 exe 实跑一遍（交付形态必须真的能跑）。
     # 示例过时的受害者是照着它写代码的新用户，所以它必须进测试。
+    #
+    # 只跑 `examples/` 根上的脚本：库示例在 `examples/<模块>/`，由各自的
+    # `aipy_lib_<库>` 测试打包并实跑，判据与这里不同（不与 CPython 对拍）。
     add_test(NAME aipy_examples
              COMMAND ${AIPY_PYTHON}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_examples.py
                      $<TARGET_FILE:pcc>
                      $<TARGET_FILE:aipy_run>
                      ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_threading>)
+                     $<TARGET_FILE_DIR:aipy_pylib_system>)
 
     # `class X(Activity)` 的展开路径：self.x → 模块变量、self.m() → m()。
     # 这条路径在 CPython 里跑不了（没有 Activity），所以不能塞进示例；
@@ -772,57 +889,76 @@ if(AIPY_BUILD_TESTS)
                      ${CMAKE_CURRENT_BINARY_DIR}
                      $<TARGET_FILE_DIR:aipy_pylib_text>)
 
-    # threading 库：功能（脚本函数真在后台跑）+ 函数级按需（只调 pending 时
-    # 不该链 start/waitAll）+ 提交时校验（函数不存在立刻返回 0）。
-    add_test(NAME aipy_threading
-             COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_threading.py
-                     $<TARGET_FILE:pcc>
-                     ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_threading>)
-
-    # 三个系统库：fs / time / json。各验功能 + 函数级按需。
-    add_test(NAME aipy_system_libs
-             COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_system_libs.py
-                     $<TARGET_FILE:pcc>
-                     ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_fs>)
-
-    # fs.open 与 CPython open 逐行 + 逐字节对拍。
+    # ── 库的示例与测试：`examples/<模块>/` + `tests/libs/check_<库>.py` ──
     #
-    # 单列一条而不是塞进 check_system_libs：那样一份脚本要同时验「库能跑」
-    # 和「语义与 CPython 一致」，失败时分不清是哪一类。期望值由 CPython
-    # 现场跑出来，不是手写的。
-    add_test(NAME aipy_fs_open
-             COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_fs_open.py
-                     $<TARGET_FILE:pcc>
-                     ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_fs>)
-
-    # input() 与 CPython 逐字节对拍。
+    # 库的示例与测试是**库的一部分**，所以它们按模块名分目录，而不是塞进
+    # `examples/` 根上或 `tests/` 根上：
     #
-    # 单列一条的理由与 fs_open 相同：交互语义有三处独立的坑（提示语换行、
-    # 行尾 \r、EOF 行为），混进别的测试里失败时分不清是哪一类。
-    add_test(NAME aipy_input
-             COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_input.py
-                     $<TARGET_FILE:pcc>
-                     ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_fs>)
-
-    # Windows 外壳能力：托盘与文件关联。
+    #   examples/threading/        这个库怎么用（由 check_threading.py 实跑）
+    #   tests/libs/check_threading.py   这个库的判据（功能 + 按需 + 示例）
     #
-    # 这两个库没有 CPython 对应物可以逐行对拍，所以验的是「按需链接」+
-    # 「失败路径的返回值约定」+「注册表写进去能干净撤销」。最后一条是这里
-    # 唯一带副作用的，测试自己撤销，且只用 HKCU（不需要管理员权限）。
-    add_test(NAME aipy_os_shell
-             COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_os_shell.py
-                     $<TARGET_FILE:pcc>
-                     ${CMAKE_CURRENT_BINARY_DIR}
-                     $<TARGET_FILE_DIR:aipy_pylib_os_tray>)
+    # 这一段是循环而不是清单：加一个库只需要新目录 + 两条宏，测试和示例
+    # 自动跟上。清单式写法的代价是「加库要回来改两处顶层列表」，而漏改
+    # 不会报错——那个库就这样静静地没有任何测试。
+    # 每个库一个测试、各自独立：合进 `system.pylib` 只是打包形态变了，
+    # 失败时的判据仍然按模块分开——一份测试同时验九个库，红了分不清是
+    # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
+    set(AIPY_LIB_MODULES
+        fs os os.path time json sys threading os.tray os.fileassoc custom)
+    foreach(module ${AIPY_LIB_MODULES})
+      # `os.path` → 测试文件名 `check_os_path.py`
+      string(REPLACE "." "_" target_key ${module})
+      set(script ${CMAKE_CURRENT_SOURCE_DIR}/tests/libs/check_${target_key}.py)
+      if(NOT EXISTS ${script})
+        # 没有测试的库是可疑的：要么忘了写，要么判据被塞进了别处。
+        message(WARNING "${module} 没有 tests/libs/check_${target_key}.py")
+        continue()
+      endif()
+      add_test(NAME aipy_lib_${target_key}
+               COMMAND ${AIPY_PYTHON} ${script}
+                       $<TARGET_FILE:pcc>
+                       ${CMAKE_CURRENT_BINARY_DIR}
+                       $<TARGET_FILE_DIR:aipy_pylib_system>)
+    endforeach()
+
+    # 每份示例的链接都是**恰好**按需的：字节码里的扩展表 == 产物注册节。
+    #
+    # 为什么不并进上面那个循环：那边验的是「这个库提供什么、某个函数能不能
+    # 调」，判据是固定期望值。这一条的判据是「调什么链什么，不多不少」，覆盖
+    # `examples/` 下**每一份**脚本（语言示例也一起），走的是另一条代码路径。
+    #
+    # 为什么必须单列：按需链接退化时症状极轻——功能全对、测试全绿，只有产物
+    # 偏大。所以判据必须是「恰好」而不是「包含」：断言「产物里有 greet」在整
+    # 库链接时同样成立，等于没验。
+    if(AIPY_PYTHON)
+      add_test(NAME aipy_example_linking
+               COMMAND ${AIPY_PYTHON}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/tests/libs/check_example_linking.py
+                       $<TARGET_FILE:pcc>
+                       ${CMAKE_CURRENT_BINARY_DIR}
+                       $<TARGET_FILE_DIR:aipy_pylib_system>)
+    endif()
+
+
+    # ── 两个「逐字节对拍」的补充判据 ──
+    #
+    # 它们不属于上面那个循环：循环按模块一条，而这两个验的是**某个函数与
+    # CPython 的细节一致性**，判据是「两边跑同一段逻辑，输出逐字节相同」。
+    #
+    # 为什么不并进 check_fs.py：那边断言的是「fs 提供哪些函数、按需链接对
+    # 不对」，判据是固定的期望值。混进来会让「这一条红了是语义偏了还是按需
+    # 坏了」变得分不清。
+    #
+    # `fs.open` 是最容易记错的一处（write 返回字符数、readline 保留行尾、
+    # seek 允许越过末尾），而 `input()` 的提示语位置与 EOF 文案也只能对拍。
+    foreach(probe fs_open input)
+      add_test(NAME aipy_${probe}
+               COMMAND ${AIPY_PYTHON}
+                       ${CMAKE_CURRENT_SOURCE_DIR}/tests/libs/check_${probe}.py
+                       $<TARGET_FILE:pcc>
+                       ${CMAKE_CURRENT_BINARY_DIR}
+                       $<TARGET_FILE_DIR:aipy_pylib_system>)
+    endforeach()
   endif()
 
   # 语义对拍：同一份脚本，CPython 跑一遍、VM 跑一遍，逐变量比较。
@@ -835,6 +971,23 @@ if(AIPY_BUILD_TESTS)
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_vm_semantics.py
                      $<TARGET_FILE:pcc>
                      $<TARGET_FILE:aipy_vm_dump>)
+  endif()
+
+  # ── 合并成 system.pylib 之后的验收 ──
+  #
+  # 两条用户能感知的承诺，在合并之后都只能靠这个测试守着：
+  #
+  #   * 按需链接仍精确到函数（不是「库个数变了所以整库链接也看不出来」）
+  #   * `<module>.pylib` 仍优先于 system.pylib（用户能替换系统实现）
+  #
+  # 第二条尤其容易丢：合并之后构建目录里不再有 `fs.pylib`，任何「找一份
+  # 现成的分库包来覆盖」的写法都会静默跳过——跳过看起来和通过一样。
+  if(AIPY_PYTHON)
+    add_test(NAME aipy_merged_pylib
+             COMMAND ${AIPY_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_merged_pylib.py)
+    set_tests_properties(aipy_merged_pylib PROPERTIES
+                         ENVIRONMENT "PYTHONUTF8=1")
   endif()
 
   # 边界守护在**本项目自己**的 CTest 里，而不是只由消费方检查。
@@ -853,6 +1006,23 @@ if(AIPY_BUILD_TESTS)
     add_test(NAME aipy_standard
              COMMAND ${AIPY_PYTHON}
                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_standard.py
+                     ${CMAKE_CURRENT_SOURCE_DIR})
+  endif()
+
+  # 跨 `.obj` 调用：本项目关 `/GL`（铁律四），所以跨编译单元调用**无法内联**。
+  # 一个函数放在哪个 `.cpp` 里，因此直接决定产物大小，而代码里看不出来。
+  #
+  # 两次实测踩过：
+  #   * `io::toNativeUtf8` 在 `os.listdir` 的逐项目录循环里，跨 obj 后 +1024 B
+  #   * `io::toNativePath` 与 `reasonOf` 同处一个 obj，抽出前者连带后者 +512 B
+  #
+  # 判据不是「禁止跨 obj」（共用层本来就是跨的），而是「每个跨 obj 的调用点
+  # 都被明确分类过」：热循环里的必须 inline，只被一处调用的必须写明理由。
+  # 顺带禁掉 iostream / sstream / regex / locale 这类重量级头。
+  if(AIPY_PYTHON)
+    add_test(NAME aipy_cross_obj
+             COMMAND ${AIPY_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cross_obj.py
                      ${CMAKE_CURRENT_SOURCE_DIR})
   endif()
 
