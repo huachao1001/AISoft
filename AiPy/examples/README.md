@@ -131,7 +131,7 @@ launcher 却以为是新脚本的问题。
 | `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
 | `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
 | `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
-| `ui/` | `dashboard.py` `xml_layout.py` + `assets/main.xml` | 属性拼界面 / XML 布局编成资源运行时加载 |
+| `ui/` | `dashboard.py` `xml_layout.py` + `assets/*.xml` | 界面写进 XML、打包成资源、运行时加载；两份都关窗前不退出 |
 | `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
 ## 库的示例在哪

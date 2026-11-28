@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `ui.load("dashboard")` 读的就是这一份。
+
+  ── 与 main.xml 的分工 ──
+
+  `main.xml` 是「最小的 XML 布局」，演示属性映射与实体解码。
+  这一份是「一个真的能用的界面」，演示**同一套 XML 怎么写复杂结构**：
+  标题栏、可分摊的空间、输入区、按钮、自绘区域，全在一个文件里。
+
+  ── 这个文件刻意演示的事 ──
+
+  1. **标题栏仍然是拼出来的**：下面是「一个 dragable 的容器 + 三个带 role
+     的按钮」，没有任何「标题栏控件」。把 id="bar" 那个 LinearLayout 换成
+     FrameLayout、竖着放、或者拆成两段，拖动照样能用。
+
+  2. **role 就是系统按钮的声明**：`role="maximize"` 的那个按钮会被系统当成
+     最大化按钮（悬停弹贴靠浮层），另两个由本库在点击时执行。不需要在脚本里
+     写 on_click。
+
+  3. **weight="1" 是唯一的「占满剩余空间」写法**：内容区吃掉标题栏之外的全部
+     高度，所以窗口拉伸时它跟着变。
+
+  4. **XML 只描述结构与外观**：回调在 dashboard.py 里按 id 找回控件再赋值。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7">
+
+  <!-- 标题栏 -->
+  <LinearLayout id="bar" dragable="true" orientation="horizontal"
+                padding="8" align="center" background="#FFFFFF">
+    <TextView id="title" text="属性驱动的窗口" weight="1"/>
+    <!-- role 只在 XML 里声明，点击由窗口执行，脚本一行都不用写 -->
+    <Button id="min" text="—" role="minimize" width="36"/>
+    <Button id="max" text="□" role="maximize" width="36"/>
+    <Button id="close" text="×" role="close" width="36"/>
+  </LinearLayout>
+
+  <!-- 内容区：weight=1 吃掉标题栏之外的全部高度 -->
+  <LinearLayout id="body" orientation="vertical" padding="20" weight="1"
+                background="#F7F7F7">
+
+    <TextView id="heading" text="在下面输入，点按钮把内容搬到这一行"
+              textSize="16"/>
+
+    <TextView id="status" text="" foreground="#1E88E5" marginTop="8"/>
+
+    <!-- 真的能打字：点进去、退格、方向键、Home/End 都能用 -->
+    <InputBox id="field" width="match" height="36" marginTop="16"
+              text="在这里打字"/>
+
+    <Button id="action" text="把输入框的内容搬到标题" width="match"
+            height="40" marginTop="16"/>
+
+    <!--
+      自绘区域：XML 只给尺寸，画什么由 dashboard.py 的 on_paint 决定。
+      这是「XML 描述不了的东西就交给脚本」的边界示例——XML 能给出一块
+      布局里正确的位置，但画笔在脚本手里。
+    -->
+    <FrameLayout id="chip" width="match" height="40" marginTop="16"/>
+  </LinearLayout>
+</LinearLayout>

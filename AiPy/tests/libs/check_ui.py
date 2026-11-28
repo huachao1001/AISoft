@@ -626,15 +626,22 @@ print("ok")
         print()
         print('── 示例 ──')
         #
-        # 示例自己用 after() 在 2 秒后关窗，所以可以实跑。这比「只验打包」
-        # 强得多：它能抓到「布局改了但示例没跟上」这类问题。
+        # 判据是**关窗前不退出**，不是「跑完比对输出」。
+        #
+        # 一个窗口程序在用户关掉它之前就该一直开着，所以「它自己退出了」是
+        # bug 而不是通过。曾经为了测试方便给示例加 `win.after(2000, close)`，
+        # 结果人手双击看到窗口闪一下就消失——而那正是用户报的现象。
+        #
+        # 这两份示例都用 `ui.load()` 读 `assets/` 里的 XML，所以它们同时是
+        # 「XML 编成资源、运行时加载」这条链路的端到端验收。
         libtest.check_examples(
             pcc, 'ui', os.path.join(scratch, 'examples'),
             build_dir, lib_dir,
-            {'dashboard.py': ['show:True', 'closed'],
+            {'dashboard.py': ['loaded:group', 'field:在这里打字',
+                              'bar_dragable:True'],
              'xml_layout.py': ['loaded:group', 'field:在这里打字',
-                               'bar_dragable:True', 'show:True', 'closed']},
-            run_it=True, timeout=120)
+                               'bar_dragable:True']},
+            stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

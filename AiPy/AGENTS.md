@@ -321,6 +321,23 @@ win.set_content(root)
 看见。静默跳过未知属性的话，`backgroud` 拼错的症状是「少一块底色」，而那时
 人会去查绘制代码。
 
+### 示例不自己退出
+
+`examples/ui/` 的两份示例都以 `win.show()` 结尾，**不写 `after()` 自动关窗**。
+
+这条是被用户报上来的：「example 里面的 ui，怎么会自动关闭呀」。原因是那行
+`win.after(2000, finish)` —— 为了「自动化测试跑得完」给它加了自退出，代价是
+人手工双击时窗口闪一下就消失。那等于为了测试的方便改了产品的行为，方向反了。
+
+正确的判据是**反过来的**：一个窗口程序在用户关掉它之前就该一直开着，所以
+「它自己退出了」是 bug。`aipy_lib_ui` 因此用 `stays_open=True`：启动产物、
+等两秒、断言它**仍在运行**（然后杀掉）。同名参数在命令行库那边不存在，那里
+「没退出」才是死锁的信号——两类程序的期望恰好相反，所以是两个参数。
+
+副作用：证据（`loaded:` / `field:` 这类会被断言的输出）必须打在 `show()`
+**之前**。`show()` 阻塞在消息循环，写在它后面的输出只有在用户关窗之后才
+出现，而测试要的正是「窗口开着」那一刻的内容。
+
 ## 铁律一：不认识界面
 
 `include/aipy/`、`src/` 下任何文件都不许出现 `View`、`Window`、`Painter`、
@@ -791,7 +808,7 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、示例实跑 |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

@@ -139,6 +139,41 @@ def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
     return completed.returncode, completed.stdout, completed.stderr
 
 
+def run_briefly(exe, seconds, args=None, stdin_data='', cwd=None):
+    """启动一个产物，等 `seconds` 秒；还在跑就杀掉。
+
+    返回 (still_running, returncode, stdout, stderr)。
+
+    ── 为什么需要它，而不是给 run_exe 传个短 timeout ──
+
+    `run_exe` 把超时当**失败**（那是死锁的信号）。这个函数把「还在跑」当
+    期望结果：一个窗口程序在用户关掉它之前就该一直跑着。两者判据相反，
+    混用会让「程序卡死」与「程序正常等用户操作」看起来一样。
+
+    ── 这条判据是为一个真实 bug 而存在的 ──
+
+    曾经 `examples/ui/` 的两份示例都写了 `win.after(2000, ...)` 自己关窗，
+    理由是「自动化测试没法让它退出」。那等于为了测试方便改了示例的行为：
+    人手双击看到的是窗口闪一下就没了，而示例本该演示「窗口一直开着」。
+
+    正确的做法是反过来——示例保持真实行为，测试来验证「它还开着」。
+    """
+    process = subprocess.Popen(
+        [exe] + list(args or []), stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding='utf-8', errors='replace',
+        cwd=cwd or os.path.dirname(exe))
+    try:
+        out, err = process.communicate(input=stdin_data, timeout=seconds)
+        return False, process.returncode, out, err
+    except subprocess.TimeoutExpired:
+        # 还在跑：这正是图形程序正常的样子。杀掉再收一次管道，
+        # 否则子进程会成为孤儿，测完还挂在任务管理器里。
+        process.kill()
+        out, err = process.communicate()
+        return True, None, out, err
+
+
 def write_script(folder, name, text):
     path = os.path.join(folder, name + '.py')
     with open(path, 'w', encoding='utf-8', newline='\n') as handle:
@@ -223,7 +258,8 @@ def check_module_available(pcc, module, lib_dir):
 
 
 def check_examples(pcc, module, out_dir, build_dir, lib_dir, expectations,
-                   stdin_data='', args=None, run_it=True, timeout=60):
+                   stdin_data='', args=None, run_it=True, timeout=60,
+                   stays_open=False):
     """把 `examples/<module>/` 下每份示例打包并实跑，断言关键输出。
 
     `module` 是脚本里写的模块名（`os.path`），也就是目录名——不传
@@ -234,8 +270,17 @@ def check_examples(pcc, module, out_dir, build_dir, lib_dir, expectations,
     跳过——跳过就等于「示例过时了没人知道」，而示例的受害者正是照着它写
     代码的新用户。
 
-    `run_it=False` 只验打包成功（图形子系统的托盘程序会阻塞在消息循环里，
-    自动化没法让它自己退出）。
+    `run_it=False` 只验打包成功（那种连消息循环都不该进的东西）。
+
+    `stays_open=True` 是图形程序正确的判据：跑一会儿**仍然在运行**才算通过。
+    这类程序在用户关窗之前就该一直开着，所以「它自己退出了」是 bug 而不是
+    通过——曾经为了测试方便给示例加 `win.after(2000, close)`，结果人手
+    双击看到窗口闪一下就消失。判据反过来了：先等 `timeout_seconds` 秒，
+    还在跑就是对的。
+
+    为什么普通示例仍然用「跑完比对输出」：命令行程序本来就该退出，而
+    「没退出」在那里是死锁的信号。两类程序的期望恰好相反，所以是两个参数
+    而不是一个。
     """
     source_dir = os.path.join(EXAMPLES, module)
     if not os.path.isdir(source_dir):
@@ -262,6 +307,23 @@ def check_examples(pcc, module, out_dir, build_dir, lib_dir, expectations,
             continue
         if not run_it:
             check('%s/%s.exe 打包成功（不实跑）' % (module, stem), True)
+            continue
+
+        if stays_open:
+            # 观察窗口：够长到能确定「它没有自己退出」，又短到不拖慢测试。
+            still_open, code, out, err = run_briefly(
+                exe, max(1.5, timeout if timeout < 5 else 2.0),
+                args=args, stdin_data=stdin_data)
+            if not still_open:
+                check('%s/%s.exe 关窗前不退出' % (module, stem), False,
+                      'rc=%r（它自己退出了，界面会闪一下就没了）\n'
+                      '    stdout %r\n    错误 %r'
+                      % (code, out, err.strip()))
+                continue
+            missing = [line for line in expectations[name] if line not in out]
+            check('%s/%s.exe 关窗前不退出，%d 条关键输出'
+                  % (module, stem, len(expectations[name])),
+                  not missing, '未找到 %r\n    实际 %r' % (missing, out))
             continue
 
         code, out, err = run_exe(exe, args=args, stdin_data=stdin_data,
