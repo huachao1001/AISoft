@@ -102,6 +102,27 @@ def linked_functions(pcc, exe):
     return [(entry[0], entry[1]) for entry in payload['functions']]
 
 
+def resources_of(pcc, exe):
+    """读产物里真实的资源清单，返回 {名字: 字节数}。
+
+    与 `linked_functions` 同一条理由：判据必须是**产物里真的有什么**，
+    而不是打包器打印的那行摘要。资源没进去时的症状是「运行时说找不到
+    main」，而这一条能直接区分「没收集到」与「收集到了但名字不对」。
+    """
+    completed = subprocess.run([pcc, '--resources', exe],
+                               capture_output=True, text=True,
+                               encoding='utf-8', errors='replace')
+    if completed.returncode != 0:
+        raise SystemExit('读不到 %s 的资源：%s'
+                         % (os.path.basename(exe), completed.stderr.strip()))
+    found = {}
+    for line in completed.stdout.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[1].isdigit():
+            found[words[0]] = int(words[1])
+    return found
+
+
 def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
     """跑一个产物。返回 (rc, stdout, stderr)。
 

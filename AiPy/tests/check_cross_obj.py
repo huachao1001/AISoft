@@ -130,6 +130,18 @@ LOCAL_OK = {
     'src/libs/ui/src/color.cpp::parseColor': '每个颜色属性赋值一次',
     'src/libs/ui/src/color.cpp::formatColor': '每个颜色属性读取一次',
     'src/libs/ui/src/view.cpp::hitName': 'win.hit_test 一次（把 Hit 翻成脚本名字）',
+    # 布局资源这条链：每一环都是「一次加载调一次」，没有逐节点循环
+    # （`buildNode` 是递归，不是跨 obj 的循环）。
+    'src/libs/ui/src/resource.cpp::loadResourceLayout':
+        'ui.load 调一次（整个布局只解析一次，结果被脚本持有）',
+    'src/libs/ui/src/resource.cpp::layoutResourceNames':
+        '报错时列「有哪些资源」，只在失败那一刻调一次',
+    'src/libs/ui/src/layout.cpp::parseLayout':
+        'ui.load 内部一次（一段 XML 解析成一棵树）',
+    'src/libs/ui/src/layout.cpp::trim':
+        '每个元素的文本节点一次（不是每个字符）',
+    'src/libs/ui/src/native_win32.cpp::readSelfImage':
+        '进程一次（`resource.cpp` 里缓存住整个映像）',
     'src/libs/ui/src/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',
     'src/libs/ui/src/native_win32.cpp::runLoop': '每次 show() 一次',
     'src/libs/ui/src/native_win32.cpp::closeWindow': '每次 close() 一次',

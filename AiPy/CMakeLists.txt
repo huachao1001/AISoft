@@ -513,6 +513,8 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/color.cpp
   src/libs/ui/src/window.cpp
   src/libs/ui/src/objects.cpp
+  src/libs/ui/src/layout.cpp
+  src/libs/ui/src/resource.cpp
   src/libs/ui/src/native_win32.cpp
   src/libs/ui/src/fn_view.cpp
   src/libs/ui/src/fn_group.cpp
@@ -520,6 +522,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/fn_button.cpp
   src/libs/ui/src/fn_input.cpp
   src/libs/ui/src/fn_window.cpp
+  src/libs/ui/src/fn_load.cpp
   # 共用层：路径转换、存在性判断、换行归一。以 OBJECT 库编进来——
   # 静态库之间不传递，做成独立 STATIC 会 LNK2001。
   $<TARGET_OBJECTS:aipy_fsutil>
@@ -607,6 +610,10 @@ if(AIPY_PYTHON)
       continue()
     endif()
     set(out_dir ${AIPY_EXAMPLE_DIR}/${module})
+    # 资源目录也要进依赖：`examples/ui/assets/main.xml` 改了却不重新打包，
+    # 症状是「改了 XML 界面没变」——而人会怀疑是解析器缓存住了。
+    file(GLOB_RECURSE lib_assets CONFIGURE_DEPENDS
+         ${dir}/assets/*)
     foreach(script ${lib_examples})
       get_filename_component(stem ${script} NAME_WE)
       set(example_exe ${out_dir}/${stem}.exe)
@@ -617,7 +624,7 @@ if(AIPY_PYTHON)
                 --exe ${script} ${example_exe}
                 --build-dir ${CMAKE_CURRENT_BINARY_DIR}
                 --lib-dir $<TARGET_FILE_DIR:aipy_pylib_system>
-        DEPENDS ${script} pcc aipy_launcher aipy_pylibs
+        DEPENDS ${script} ${lib_assets} pcc aipy_launcher aipy_pylibs
         COMMENT "打包 ${module} 示例 ${stem}.exe"
         VERBATIM)
       list(APPEND AIPY_EXAMPLE_EXES ${example_exe})

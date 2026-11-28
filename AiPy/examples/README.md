@@ -67,14 +67,26 @@ build\pcc.exe --exe examples\04_tool.py build\invoice.exe
 把字节码追加到预编译 launcher 的尾部，再写 16 字节尾部索引：
 
 ```
-[aipy_app.exe 原始字节][字节码][magic "AIPYAPP1" + 长度 u64]
+[aipy_app.exe 原始字节][资源区][资源头 12B][字节码][magic "AIPYAPP1" + 长度 u64]
 ```
 
 Windows 加载器只按节表映射镜像，尾部多余字节不参与加载，所以不需要资源段，
 也不需要任何编译器参与打包。**打包全过程是文件复制。**
 
+**脚本旁边的 `assets/` 会一起进产物。** 资源名 = 相对路径去掉扩展名：
+`assets/main.xml` → `main`，`assets/pages/main.xml` → `pages/main`。脚本里
+用 `ui.load("main")` 取出来。资源区插在字节码**前面**——尾部那 16 字节是
+「字节码在哪」的唯一答案，`--unbundle` 靠它定位，资源插在后面会让那个偏移
+指到资源中间（踩过：症状是双击后弹「读不到自己的映像文件」）。
+
+```bat
+:: 看产物里到底带了哪些资源
+build\pcc.exe --resources build\examples\ui\xml_layout.exe
+```
+
 为什么不把脚本编成 C++ 数组再编译：那要求每次改脚本都重新编译并链接，而
 用户机器上只有 `link.exe`。那条路会把「改一行脚本」变成「装一套 MSVC」。
+XML 布局同理——它不做代码生成，只在运行时解析。
 
 ### 两个附带命令
 
@@ -119,6 +131,7 @@ launcher 却以为是新脚本的问题。
 | `threading/` | `threads.py` `batch.py` | 线程、锁、批量提交 |
 | `os.tray/` | `tray.py` | 托盘图标与菜单（图形子系统） |
 | `os.fileassoc/` | `fileassoc.py` | 扩展名关联与撤销 |
+| `ui/` | `dashboard.py` `xml_layout.py` + `assets/main.xml` | 属性拼界面 / XML 布局编成资源运行时加载 |
 | `custom/` | `use_custom.py` + `src/*.cpp` | **怎么写一个自己的库**（见那里的 README） |
 
 ## 库的示例在哪
@@ -129,6 +142,7 @@ launcher 却以为是新脚本的问题。
 examples/fs/                examples/os/            examples/os.path/
 examples/time/              examples/json/          examples/sys/
 examples/threading/         examples/os.tray/       examples/os.fileassoc/
+examples/ui/                （界面与 XML 布局）
 examples/custom/            库作者样板（含 C++）
 ```
 

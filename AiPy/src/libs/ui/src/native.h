@@ -14,6 +14,10 @@
 
 #include "aipy/ui/ui.h"
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 namespace aipy {
 namespace ui {
 namespace native {
@@ -41,6 +45,17 @@ void killTimer(void* handle, unsigned id);
 // 文本度量
 Size measureText(const std::string& utf8, int pixelSize, bool bold);
 int lineHeight(int pixelSize, bool bold);
+
+// ── 自身映像 ──
+//
+// `ui.load("main")` 要读的是**本进程 exe 里的资源区**，而资源区在映像尾部。
+// 读自己这条能力属于平台层：`GetModuleFileNameW` 是 Windows 的答案，别的
+// 平台各有各的（Linux 读 /proc/self/exe）。
+//
+// 为什么不让脚本自己 `open(sys.executable())` 去读：那要把整个 exe 读进
+// 内存（几百 KB）并暴露「资源区在文件哪个偏移」这种格式细节给脚本层。
+// 一次读、缓存住，是这里该做的事。
+bool readSelfImage(std::vector<std::uint8_t>* out);
 
 }  // namespace native
 }  // namespace ui

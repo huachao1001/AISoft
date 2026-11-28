@@ -70,6 +70,19 @@ class Reader {
     offset_ += length;
     return value;
   }
+  // 与 text() 同一个格式，但不拷贝：返回指向原缓冲区的视图。
+  // 资源内容可能几十 KB，而调用方本来就持有整个映像。
+  bool textView(const std::uint8_t** out, std::size_t* length) {
+    const std::uint32_t size = u32();
+    if (offset_ + size > size_) {
+      fail();
+      return false;
+    }
+    *out = data_ + offset_;
+    *length = size;
+    offset_ += size;
+    return true;
+  }
   std::vector<std::uint8_t> bytes(std::size_t count) {
     if (offset_ + count > size_) return fail_bytes();
     std::vector<std::uint8_t> out(data_ + offset_, data_ + offset_ + count);
@@ -295,6 +308,100 @@ Result loadAttached(const std::uint8_t* file, std::size_t size) {
     return result;
   }
   return load(attached.data, attached.size);
+}
+
+// ── 资源区 ──
+//
+// 布局见头文件：资源区紧贴在字节码前面，收尾是一个 12 字节的头
+// （magic + u32 长度）。定位靠 `findAttached` 先拿到字节码起点，再倒推；
+// 这样整个读取路径与「尾部 16 字节索引」完全解耦。
+namespace {
+
+inline constexpr std::size_t kResourceHeaderSize = 12;
+inline constexpr std::uint32_t kMaxResourceCount = 4096;
+
+std::uint32_t readU32(const std::uint8_t* p) {
+  return static_cast<std::uint32_t>(p[0]) |
+         (static_cast<std::uint32_t>(p[1]) << 8) |
+         (static_cast<std::uint32_t>(p[2]) << 16) |
+         (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+// 找到资源区并返回它的起点与长度。没有资源区（老产物、裸 launcher）时
+// 返回 false —— 这不是错误，所有调用方都把「没有」当正常情况处理。
+bool locateResources(const std::uint8_t* file, std::size_t size,
+                     const std::uint8_t** begin, std::size_t* length) {
+  Attached attached;
+  if (!findAttached(file, size, &attached)) return false;
+  // 字节码起点。资源必须紧邻在它前面。
+  const std::size_t codeStart =
+      static_cast<std::size_t>(attached.data - file);
+  if (codeStart < kResourceHeaderSize) return false;
+
+  const std::uint8_t* header = file + codeStart - kResourceHeaderSize;
+  if (std::memcmp(header, kResourceMagic, 8) != 0) return false;
+
+  const std::uint32_t region = readU32(header + 8);
+  // 长度字段是**唯一**的越界判据：它必须正好落在 magic 之前。
+  // 写反了或文件被截断时这里对不上，那时一律当作没有资源，而不是按一个
+  // 错误偏移去解析——后者会读出名字对、内容错的那种最难查的结果。
+  if (region == 0 || region > codeStart - kResourceHeaderSize) return false;
+  *begin = header - region;
+  *length = region;
+  return true;
+}
+
+}  // namespace
+
+bool findResource(const std::uint8_t* file, std::size_t size,
+                  const std::string& name, Resource* out) {
+  if (out == nullptr) return false;
+  out->name.clear();
+  out->data = nullptr;
+  out->size = 0;
+
+  const std::uint8_t* region = nullptr;
+  std::size_t length = 0;
+  if (!locateResources(file, size, &region, &length)) return false;
+
+  Reader reader(region, length);
+  const std::uint32_t count = reader.u32();
+  if (reader.failed() || count > kMaxResourceCount) return false;
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const std::string entryName = reader.text();
+    if (reader.failed()) return false;
+    if (entryName != name) {
+      // 不是要的这个：跳过内容。跳过也要按格式读长度，不能凭猜。
+      const std::uint8_t* ignored = nullptr;
+      std::size_t ignoredSize = 0;
+      if (!reader.textView(&ignored, &ignoredSize)) return false;
+      continue;
+    }
+    if (!reader.textView(&out->data, &out->size)) return false;
+    out->name = entryName;
+    return true;
+  }
+  return false;
+}
+
+std::vector<std::string> resourceNames(const std::uint8_t* file,
+                                       std::size_t size) {
+  std::vector<std::string> names;
+  const std::uint8_t* region = nullptr;
+  std::size_t length = 0;
+  if (!locateResources(file, size, &region, &length)) return names;
+
+  Reader reader(region, length);
+  const std::uint32_t count = reader.u32();
+  if (reader.failed() || count > kMaxResourceCount) return names;
+
+  for (std::uint32_t i = 0; i < count; ++i) {
+    names.push_back(reader.text());
+    reader.text();  // 内容跳过：这里只要名字
+    if (reader.failed()) break;
+  }
+  return names;
 }
 
 }  // namespace bytecode

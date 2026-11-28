@@ -15,8 +15,10 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pcc {
@@ -99,6 +101,67 @@ std::vector<std::string> extensionModules(const Program& program) {
   return modules;
 }
 
+// ── 资源：脚本旁边的 `assets/` 目录 ──
+//
+// 约定是「资源跟着脚本走」：`app.py` 旁边的 `assets/main.xml` 就是资源名
+// `main`。判据不是配置清单，而是目录本身——这与 `examples/` 的约定同一
+// 形状：**位置就是身份**。
+//
+// 为什么不需要新命令行选项：`pcc --exe app.py app.exe` 已经把「脚本在
+// 哪」说清楚了，资源相对它定位是唯一没有歧义的答案。多一个 `--resource`
+// 就等于允许「脚本在这、资源在那」，而那种分裂没有任何用处，只会在构建
+// 脚本里多一份要维护的清单。
+//
+// 名字是**文件名去掉扩展名**（与 AiUI/PyUI 的布局名一致），递归子目录时
+// 用 `/` 连接（`pages/main`）。扩展名不进名字，所以 `main.xml` 就是
+// `main`——脚本里写 `ui.load("main")`，换实现格式（XML→JSON）时脚本不用改。
+std::vector<std::pair<std::string, std::string>> collectResources(
+    const std::string& script, std::string* error) {
+  std::vector<std::pair<std::string, std::string>> resources;
+  const std::string root = joinPath(dirName(absolutePath(script)), "assets");
+  if (!directoryExists(root)) return resources;
+
+  // 显式栈代替递归：目录层级不深，但递归 + 异常的组合在打包器里没有收益。
+  std::vector<std::string> pending;
+  pending.push_back(root);
+  while (!pending.empty()) {
+    const std::string directory = pending.back();
+    pending.pop_back();
+    for (const std::string& entry : listDirectory(directory)) {
+      const std::string path = joinPath(directory, entry);
+      if (directoryExists(path)) {
+        pending.push_back(path);
+        continue;
+      }
+      const std::string stem = stripExtension(entry);
+      if (stem.empty()) continue;
+      // 相对 assets/ 的路径，分隔符统一成 `/`：名字是脚本里写的字符串，
+      // 不该随打包机器的路径分隔符变化。
+      std::string name = path.substr(root.size());
+      while (!name.empty() && (name[0] == '\\' || name[0] == '/')) {
+        name.erase(name.begin());
+      }
+      name = stripExtension(name);
+      for (char& ch : name) {
+        if (ch == '\\') ch = '/';
+      }
+
+      std::vector<std::uint8_t> bytes;
+      if (!readFileBytes(path, &bytes)) {
+        *error = "cannot read resource " + path;
+        return {};
+      }
+      resources.emplace_back(
+          name, std::string(reinterpret_cast<const char*>(bytes.data()),
+                            bytes.size()));
+    }
+  }
+  // 顺序稳定：目录枚举顺序不保证，而产物内容应当可复现（同一份源码打两次
+  // 应当得到逐字节相同的 exe，否则任何「产物比对」都不可用）。
+  std::sort(resources.begin(), resources.end());
+  return resources;
+}
+
 int bundleMain(const std::string& source, const std::string& output,
                const std::string& buildDir, std::string libraryDir) {
   if (!fileExists(source)) {
@@ -178,7 +241,13 @@ int bundleMain(const std::string& source, const std::string& output,
   }
 
   std::uint64_t size = 0;
-  if (!bundleExecutable(relinked, bytecode, output, &size, &error)) {
+  std::vector<std::pair<std::string, std::string>> resources =
+      collectResources(source, &error);
+  if (!error.empty()) {
+    std::fprintf(stderr, "%s\n", error.c_str());
+    return 1;
+  }
+  if (!bundleExecutable(relinked, bytecode, output, &size, &error, resources)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -189,6 +258,17 @@ int bundleMain(const std::string& source, const std::string& output,
               static_cast<unsigned long long>(size),
               static_cast<unsigned long long>((size - payload) / 1024),
               static_cast<unsigned long long>(payload));
+  if (!resources.empty()) {
+    // 资源也报出来：打包成功但资源没进去时，症状是「运行时说找不到 main」，
+    // 而这一行能立刻区分「没收集到」与「收集到了但名字不对」。
+    std::printf("  resources: ");
+    for (std::size_t i = 0; i < resources.size(); ++i) {
+      std::printf("%s%s (%llu bytes)", i == 0 ? "" : ", ",
+                  resources[i].first.c_str(),
+                  static_cast<unsigned long long>(resources[i].second.size()));
+    }
+    std::printf("\n");
+  }
   if (!linkResult.functions.empty()) {
     std::printf("  linked functions: ");
     for (std::size_t i = 0; i < linkResult.functions.size(); ++i) {
@@ -231,6 +311,7 @@ int runCommandLine(const std::vector<std::string>& args) {
                  "  pcc --bundle <launcher.exe> <file.bc> <out.exe>\n"
                  "  pcc --unbundle <app.exe> <out.bc>\n"
                  "  pcc --linked-info <app.exe>\n"
+                 "  pcc --resources <app.exe>\n"
                  "  pcc --pylib-info <module.pylib>\n");
     return 2;
   }
@@ -247,6 +328,30 @@ int runCommandLine(const std::vector<std::string>& args) {
       return 1;
     }
     printInfo(program);
+    return 0;
+  }
+
+  if (args[0] == "--resources") {
+    // 列出打包产物里的资源名。存在的理由与 `--linked-info` 相同：
+    // 「打包器说它收了」不是证据，「产物里真的有什么」才是。
+    if (args.size() < 2) {
+      std::fprintf(stderr, "usage: pcc --resources <app.exe>\n");
+      return 2;
+    }
+    std::vector<std::pair<std::string, std::uint32_t>> resources;
+    if (!readResources(args[1], &resources)) {
+      std::fprintf(stderr, "cannot read %s\n", args[1].c_str());
+      return 1;
+    }
+    if (resources.empty()) {
+      // 空输出会让调用方以为「解析成功但结果为空」。宁可什么都不打，
+      // 让 `--resources` 在没资源时是一行提示。
+      std::printf("(no resources)\n");
+      return 0;
+    }
+    for (const auto& entry : resources) {
+      std::printf("%s %u\n", entry.first.c_str(), entry.second);
+    }
     return 0;
   }
 

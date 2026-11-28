@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `ui.load("main")` 读的就是这一份。
+
+  ── 名字从哪来 ──
+
+  资源名 = 相对 `assets/` 的路径去掉扩展名。所以这个文件是 `main`，
+  脚本里写 `ui.load("main")`。换个格式（JSON）时脚本不用改。
+
+  ── 这个文件刻意演示的几件事 ──
+
+  1. 标签按 Android 的写法（`LinearLayout` / `TextView`），本库的小写名
+     （`group` / `label`）也认，两者映射到同一个控件。
+  2. 属性用 camelCase（`textSize` / `paddingHorizontal`），与脚本侧
+     snake_case（`font_size` / `padding_left`）是同一批字段的两个名字。
+  3. XML 只描述**结构与外观**，回调写在脚本里（按 id 找回来再赋值）。
+     这条边界是刻意的：XML 里塞不进函数，硬加一套「事件名到函数名」的
+     映射等于发明一个只有半截能力的语言。
+  4. `dragable="true"` 与 `role="maximize"` 也是属性——标题栏照样是拼出来的。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7">
+
+  <!-- 标题栏：一个 dragable 的容器 + 三个带 role 的按钮 -->
+  <LinearLayout id="bar" dragable="true" orientation="horizontal"
+                padding="8" align="center" background="#FFFFFF">
+    <TextView id="title" text="XML 布局" textSize="15" weight="1"/>
+    <Button id="min" text="—" role="minimize" width="36"/>
+    <Button id="max" text="□" role="maximize" width="36"/>
+    <Button id="close" text="×" role="close" width="36"/>
+  </LinearLayout>
+
+  <!-- 内容区：吃掉剩下的高度 -->
+  <LinearLayout id="body" orientation="vertical" padding="20" weight="1">
+
+    <TextView id="hint" text="下面这些控件全部来自 assets/main.xml"
+              textSize="16"/>
+
+    <!-- 文本节点写法：长文案不用挤在引号里 -->
+    <TextView id="detail" foreground="#666666" marginTop="6">
+      改这个文件，重新打包，界面就变了。不需要碰 C++。
+    </TextView>
+
+    <InputBox id="field" width="match" height="36" marginTop="16"
+              text="在这里打字"/>
+
+    <Button id="action" text="点我" width="match" height="40" marginTop="16"
+            background="#1E88E5" foreground="#FFFFFF" borderRadius="6"/>
+
+    <TextView id="status" foreground="#1E88E5" marginTop="10"/>
+
+    <!-- 一块留给脚本自绘的区域：XML 只给尺寸，画什么由 on_paint 决定 -->
+    <FrameLayout id="chip" width="match" height="44" marginTop="16"/>
+  </LinearLayout>
+</LinearLayout>

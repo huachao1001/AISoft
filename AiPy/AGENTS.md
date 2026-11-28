@@ -275,6 +275,52 @@ AiUI 里「能拖窗口」是 `View::setDragWindow`、「最大化按钮」是�
 测试点不动鼠标，但它可以问「这个坐标现在归谁」：`dragable = True` 之后同一
 坐标必须从 `"client"` 变成 `"caption"`。`aipy_lib_ui` 的核心用例就是这一条。
 
+**每个控件都是自绘的，一个原生控件都没有。** 全库只调一次
+`CreateWindowExW`，建的是那一个顶层窗口（`kWindowClass`）。按钮、输入框、
+文本全部走 `drawSelf(Canvas&)`，所以 `on_paint` 能改任何控件的外观——一旦
+某个控件是系统原生控件（`BUTTON` / `EDIT`），它就会带上系统配色、系统字体、
+系统的 DPI 缩放行为，那一个控件就足以让「统一外观」不成立。
+
+这条由 `aipy_layers` 静态守着（`check_ui_is_self_drawn`）：`ui` 源码里出现
+`L"EDIT"` 之类的系统控件窗口类就报错并说明原因。为什么不跑起来看有几个
+原生控件：那要看窗口树，而原生控件的外观在不同 Windows 版本上不同，测试里
+没法定量；静态判据在这里恰好更准。
+
+### XML 布局：编成资源，运行时解析
+
+```python
+root = ui.load("main")     # assets/main.xml 在打包时进了 exe
+win.set_content(root)
+```
+
+**与 AiUI / PyUI 的关键差别是「解析发生在哪一侧」。** 它们都在构建期把 XML
+编成 C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂），
+换来零解析开销。AiPy 不能走那条路：铁律九明确打包不许调 `cl.exe`，用户
+机器上只有 `link.exe`。所以这里反过来——XML 在打包期编成**资源**，运行时
+解析。付微秒级开销，换「改布局不碰 C++」。
+
+**资源跟着脚本走，位置就是身份。** `pcc --exe app.py` 会去 `app.py` 旁边的
+`assets/` 递归收集，资源名 = 相对路径去掉扩展名（`assets/pages/main.xml` →
+`pages/main`）。所以没有 `--resource` 选项：多一个就等于允许「脚本在这、
+资源在那」，而那种分裂只会多一份要维护的清单。
+
+**格式：资源区插在字节码前面**（`[launcher][资源区][资源头 12B][字节码][尾部 16B]`）。
+尾部那 16 字节是「字节码在哪」的唯一答案，`--unbundle` 与 Python 侧 oracle
+都按它定位——资源只能插在它前面，那条索引才一个字节都不用改。这条踩过：
+一开始写在字节码后面，尾部长度算出的起点就指向资源中间，`loadAttached` 读到
+垃圾并静默退化，症状是双击后弹「读不到自己的映像文件」。
+
+**XML 只描述结构与外观，回调留在脚本里。** XML 里塞不进函数，硬加一套
+「事件名 → 函数名」的映射等于发明一个只有半截能力的语言。所以模式是
+`find(id)` 找回控件再赋值。标签按 Android 写法（`LinearLayout` /
+`TextView`），属性 camelCase（`textSize`），都只是**别名**——真名仍是本库的
+`group` / `font_size`，别名只在这一层收敛，`setProperty` 不认识它们。
+
+**不做容错解析。** 未知标签、未知属性、少一个闭合标签都报错并给
+`资源名:行号`。这恰恰是 XML 相对脚本建树的唯一真实收益：错在哪个标签上一眼
+看见。静默跳过未知属性的话，`backgroud` 拼错的症状是「少一块底色」，而那时
+人会去查绘制代码。
+
 ## 铁律一：不认识界面
 
 `include/aipy/`、`src/` 下任何文件都不许出现 `View`、`Window`、`Painter`、
@@ -745,14 +791,14 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、示例实跑 |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、示例实跑 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |
 | `aipy_fs_open` | `fs.open` 与 CPython `open` 逐行 + 逐字节对拍（14 组用例） |
 | `aipy_input` | `input()` 与 CPython 逐字节对拍：提示语、行尾、EOF 文案 |
 | `aipy_vm_semantics` | VM 结果与 CPython 逐变量一致 |
-| `aipy_layers` | 边界守护：核心无界面符号、系统库只用 Win32 外壳 API、`Host` 是不透明 `void*` |
+| `aipy_layers` | 边界守护：核心无界面符号、系统库只用 Win32 外壳 API、`Host` 是不透明 `void*`、ui 的控件全部自绘 |
 | `aipy_standard` | Design.md 第 4 节：系统库与用户库同一套宏、一函数一编译单元、平台细节集中在 `tools/pcc` |
 | `aipy_merged_pylib` | 合并成 `system.pylib` 后：按需仍精确到函数、`<module>.pylib` 仍优先 |
 | `aipy_dist` | `dist/` 发布契约：只有 `.pylib`、`core` 带齐三角色、只用它就能打包 |

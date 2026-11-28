@@ -199,10 +199,67 @@ def check_no_pyui_include():
     return failures
 
 
+# ── 「每个控件都是自绘的」──
+#
+# `ui` 的全部价值在于外观可定制。一旦某个控件用系统原生控件（`BUTTON` /
+# `EDIT` / `STATIC` 窗口类），它就会带上系统的配色、字体、高 DPI 缩放行为，
+# 而且没法用 `on_paint` 改——一个这样的控件就足以让「统一外观」不成立。
+#
+# 判据是「`ui` 的源码里只出现一个窗口类，而且那个类名是本库自己的」。
+# 这条不能用「跑起来看有没有原生控件」验：原生控件外观在不同 Windows 版本
+# 上不同，测试里没法定量。静态判据在这里恰好更准。
+#
+# 为什么允许 `CreateWindowExW` 本身：那是**一个**顶层窗口，是消息循环的
+# 载体（`native_win32.cpp` 的 `kWindowClass`）。禁的是用它去建系统控件。
+def check_ui_is_self_drawn():
+    base = os.path.join(ROOT, 'src', 'libs', 'ui')
+    if not os.path.isdir(base):
+        return []
+    failures = []
+    # 系统预定义的控件窗口类。值是「为什么禁」。
+    native_classes = {
+        'BUTTON': '按钮必须是自绘的（否则无法 on_paint）',
+        'EDIT': '输入框必须是自绘的（否则无法 on_paint）',
+        'STATIC': '文本必须是自绘的（否则无法 on_paint）',
+        'COMBOBOX': '下拉框必须是自绘的',
+        'LISTBOX': '列表必须是自绘的',
+        'SCROLLBAR': '滚动条必须是自绘的',
+        'PROGRESS': '进度条必须是自绘的',
+        'TRACKBAR': '滑块必须是自绘的',
+        'TAB': '标签页必须是自绘的',
+        'TOOLBAR': '工具栏必须是自绘的',
+        'REBAR': '工具条必须是自绘的',
+        'MENU': '菜单必须是自绘的',
+        'RICHEDIT': '富文本必须是自绘的',
+        'HTML': '网页控件一律不许（它还会拖进 mshtml）',
+    }
+    class_re = re.compile(
+        r'\bL?"(' + '|'.join(native_classes) + r')(?:CLASS|_CLASS)?[A-Za-z0-9_]*"')
+    for dirpath, _, filenames in os.walk(base):
+        for name in sorted(filenames):
+            if not name.endswith(('.h', '.cpp')):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ROOT).replace('\\', '/')
+            for number, line in enumerate(read(path).splitlines(), 1):
+                code = line.split('//')[0]
+                if not code:
+                    continue
+                match = class_re.search(code)
+                if not match:
+                    continue
+                failures.append(
+                    '%s:%d: 用了系统原生控件类 %r —— %s'
+                    % (rel, number, match.group(1),
+                       native_classes[match.group(1)]))
+    return failures
+
+
 def main():
     failures = []
     for check in (check_no_ui_symbols, check_library_boundary,
-                  check_host_is_opaque, check_no_pyui_include):
+                  check_host_is_opaque, check_no_pyui_include,
+                  check_ui_is_self_drawn):
         failures.extend(check())
     if failures:
         for line in failures:
@@ -210,7 +267,7 @@ def main():
         print('aipy-layers: %d 处越界' % len(failures), file=sys.stderr)
         return 1
     print('aipy-layers OK: 核心无界面符号，系统库只用 Win32 外壳 API，'
-          'Host 是不透明 void*')
+          'Host 是不透明 void*，ui 的控件全部自绘')
     return 0
 
 

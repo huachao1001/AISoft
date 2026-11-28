@@ -60,5 +60,49 @@ bool findAttached(const std::uint8_t* file, std::size_t size, Attached* out);
 // 会让用户以为脚本逻辑被优化掉了。
 Result loadAttached(const std::uint8_t* file, std::size_t size);
 
+// ── 追加在字节码之前的资源 ──
+//
+// 打包产物里除了脚本，还要带界面布局这类「应用自己的数据」。它们不参与
+// 执行，只在运行时按名字取出来——所以不进字节码格式，而是挂在字节码
+// **前面**：
+//
+//     [launcher][资源区][资源头 12 字节][字节码][16 字节尾部]
+//
+//     资源头 = "AIPYRES1" (8) + u32 资源区字节数
+//     资源区 = u32 条目数 + (text 名字, text 内容) * 条目数   （text = u32 长度 + 字节）
+//
+// ── 为什么在字节码前面，而不是后面 ──
+//
+// 尾部那 16 字节是「字节码在哪」的唯一答案，而且已经被 `--unbundle`、Python
+// 侧的 bundle oracle、以及已经发出去的产物依赖着。资源只能放在它**前面**，
+// 那条索引才不用改一个字节。
+//
+// 定位因此是一步倒推：先读尾部拿到字节码起点，再读紧邻它前面的 12 字节
+// 资源头。头里那个长度字段既是「资源区有多长」，也是完整性校验——数字
+// 对不上就当没有资源，不猜。
+//
+// 为什么字节码读取端不必知道这件事：`load()` 按格式读完就停，从不检查
+// 「是不是还有剩余」。这条性质是刻意的——让加载器对前后的追加数据免疫，
+// 后面再加别的块就不用动它。
+inline constexpr char kResourceMagic[8] = {'A', 'I', 'P', 'Y', 'R', 'E', 'S', '1'};
+
+struct Resource {
+  std::string name;
+  const std::uint8_t* data = nullptr;
+  std::size_t size = 0;
+};
+
+// 按名字取一个内嵌资源。找不到、或产物里根本没有资源区，返回 false。
+//
+// 返回的指针指进调用方给的 file 缓冲区，不拷贝——资源动辄几十 KB，而
+// 调用方本来就持有整个映像。
+bool findResource(const std::uint8_t* file, std::size_t size,
+                  const std::string& name, Resource* out);
+
+// 列出全部资源名（排错用：报「找不到 main」时把有哪些一并说出来，
+// 比让作者去猜拼写快得多）。
+std::vector<std::string> resourceNames(const std::uint8_t* file,
+                                       std::size_t size);
+
 }  // namespace bytecode
 }  // namespace aipy

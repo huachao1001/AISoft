@@ -304,6 +304,120 @@ print("ticks:" + str(count[0]))
 '''
 
 
+# ── 用例 7：XML 布局 → View 树（不打包资源，只验解析）──
+#
+# `ui.load` 读的是产物里的资源，所以它只能整包测。但**解析**这一半可以
+# 单独验：脚本用 json 它也不该依赖 exe。这里走的是「先打包一份带 assets/
+# 的脚本」，所以它同时验了「资源真的进了产物」与「解析建出了正确的树」。
+LAYOUT_XML = '''<?xml version="1.0" encoding="utf-8"?>
+<!-- 注释必须能跳过 -->
+<LinearLayout id="root" orientation="vertical" background="#F7F7F7"
+              paddingHorizontal="12" paddingVertical="4">
+  <LinearLayout id="bar" dragable="true" orientation="horizontal" padding="8"
+                align="center" background="#FFFFFF">
+    <TextView id="title" text="标题" textSize="15" weight="1"/>
+    <Button id="max" text="□" role="maximize" width="36"/>
+  </LinearLayout>
+  <FrameLayout id="body" weight="1">
+    <InputBox id="field" width="match" height="36" text="你好 &amp; 再见"/>
+    <TextView id="hint">文本节点也认</TextView>
+  </FrameLayout>
+</LinearLayout>
+'''
+
+XML_TEST = '''import ui
+
+win = ui.window("xml")
+win.width = 360
+win.height = 240
+
+root = ui.load("main")
+win.set_content(root)
+win.layout()
+
+print("root_kind:" + root.kind)
+print("orientation:" + root.orientation)
+# paddingHorizontal 展开成左右两个方向：里面那个 bar 的左边界必须是 12。
+print("bar_left:" + str(root.find("bar").bounds[0]))
+print("bar_dragable:" + str(root.find("bar").dragable))
+print("bar_role:" + root.find("max").role)
+print("bar_text:" + root.find("title").text)
+
+# 实体解码：`&amp;` 必须变成 `&`，否则界面显示的就是 `&amp;`。
+print("field_text:" + root.find("field").text)
+# 文本节点（不是属性）也要落成 text。
+print("hint_text:" + root.find("hint").text)
+# 数字属性必须回来是数字，不是字符串。
+print("number:" + str(root.find("max").width + 1))
+# weight 是浮点：`weight="1"` 读回来应当是 1.0。
+print("weight:" + str(root.find("body").weight))
+
+# 布局真的跑过了：weight=1 的 body 吃掉剩余高度。
+body = root.find("body")
+print("body_height:" + str(body.bounds[3] - body.bounds[1]))
+'''
+
+# ── 用例 8：布局错误路径 ──
+#
+# 四类错误各说各的话，而且都必须指出**行号**：
+#
+#   1. 未知标签（拼错 Linearlayout）
+#   2. 未知属性（拼错 backgroud）
+#   3. 标签没闭合
+#   4. 资源不存在
+#
+# 为什么这值得单独测：XML 写错时最坏的症状是「界面出来了但少一块」，
+# 而那时人会去查绘制代码。报错必须直接把文件名与行号摆出来。
+XML_ERROR_TEST = '''import ui
+
+try:
+    root = ui.load("nope")
+    print("missing:silent")
+except RuntimeError as error:
+    text = str(error)
+    print("missing:" + str("main" in text))
+
+try:
+    root = ui.load("badtag")
+    print("tag:silent")
+except RuntimeError as error:
+    print("tag:" + str("Linearlayout" in str(error)))
+
+try:
+    root = ui.load("badprop")
+    print("prop:silent")
+except RuntimeError as error:
+    print("prop:" + str("backgroud" in str(error)))
+
+try:
+    root = ui.load("unclosed")
+    print("close:silent")
+except RuntimeError as error:
+    text = str(error)
+    # 报的是 EOF 处（第 3 行）「元素 <FrameLayout> 没有闭合」。
+    # 判据是「指出是哪个文件 + 哪个标签没闭合」，而不是记住行号——
+    # 行号随文件末尾换行变化，那不该让这条测试变红。
+    print("close:" + str("unclosed" in text and "FrameLayout" in text))
+'''
+
+
+def write_assets(folder, files):
+    """在 `<folder>/assets/` 下写一组资源，返回脚本应放的位置。
+
+    资源的位置就是身份：`pcc --exe <script>` 会去脚本旁边的 `assets/` 找，
+    所以测试要真的把脚本和 assets 放在同一个目录里——**不能**用
+    `libtest.write_script` 写到别处，那样资源找不到，「资源没进产物」与
+    「脚本放错地方」就分不清了。
+    """
+    root = os.path.join(folder, 'assets')
+    os.makedirs(root, exist_ok=True)
+    for name, text in files.items():
+        path = os.path.join(root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(text)
+
+
 def main(argv):
     parsed = libtest.parse_args(argv, 'check_ui.py')
     if parsed is None:
@@ -391,6 +505,92 @@ def main(argv):
                                                        ('ui', 'view')])
 
         print()
+        print('── XML 布局资源 ──')
+        #
+        # 这一组验的是「XML 编成资源、运行时加载」这条链路。判据分三层：
+        #   1. 产物里**真的**有资源（读 `--resources`，不信打包器摘要）
+        #   2. 解析确实建出了正确的树（标签、属性、实体、文本节点、数字类型）
+        #   3. 布局真的跑过了（weight 分到了剩余高度）
+        #
+        # 第 1 层单独存在是必要的：「资源进了产物」与「解析对了」是两种
+        # 完全不同的失败。混在一起时，前者的症状会被误读成后者。
+        xml_dir = os.path.join(scratch, 'xml')
+        os.makedirs(xml_dir, exist_ok=True)
+        write_assets(xml_dir, {'main.xml': LAYOUT_XML})
+        script = os.path.join(xml_dir, 'xml.py')
+        with open(script, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(XML_TEST)
+        exe = os.path.join(xml_dir, 'xml.exe')
+        built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
+        if built.returncode != 0:
+            check('XML 布局示例能打包', False,
+                  built.stderr.strip() or built.stdout.strip())
+        else:
+            found = libtest.resources_of(pcc, exe)
+            check('资源真的进了产物（%s）' % sorted(found), 'main' in found,
+                  str(found))
+            code, out, err = libtest.run_exe(exe)
+            expected = (
+                'root_kind:group\n'
+                'orientation:vertical\n'
+                'bar_dragable:True\n'
+                'bar_role:maximize\n'
+                'bar_text:标题\n'
+                'field_text:你好 & 再见\n'
+                'hint_text:文本节点也认\n'
+                'number:37\n'
+                'weight:1.0\n')
+            lines = out.splitlines()
+            ok = code == 0 and all(
+                line in lines for line in expected.splitlines())
+            # 这两条判据不能写死数字：bar_left 取决于 paddingHorizontal
+            # 是否展开（12），body_height 取决于 weight 是否真的分到了
+            # 剩余空间（> 0）。写死会变成「记住上一次的输出」。
+            bar_left = ''
+            body_height = ''
+            for line in lines:
+                if line.startswith('bar_left:'):
+                    bar_left = line.split(':', 1)[1]
+                if line.startswith('body_height:'):
+                    body_height = line.split(':', 1)[1]
+            ok = (ok and bar_left == '12' and body_height.isdigit() and
+                  int(body_height) > 0)
+            check('XML 解析出正确的树（%d 行输出）' % len(lines), ok,
+                  'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
+
+        print()
+        print('── XML 布局错误路径 ──')
+        #
+        # 四条错误各说各的话，而且都要带出处。这里的期望值不写死文案，
+        # 只断言「那句话里有出问题的那个词」——文案会改，但「必须指出
+        # 是哪个标签/哪个属性/哪一行」是判据。
+        error_dir = os.path.join(scratch, 'xmlerr')
+        os.makedirs(error_dir, exist_ok=True)
+        write_assets(error_dir, {
+            'main.xml': '<FrameLayout/>\n',
+            'badtag.xml': '<Linearlayout/>\n',
+            'badprop.xml': '<FrameLayout backgroud="#FFFFFF"/>\n',
+            'unclosed.xml': '<FrameLayout>\n  <TextView/>\n',
+        })
+        script = os.path.join(error_dir, 'xmlerr.py')
+        with open(script, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write(XML_ERROR_TEST)
+        exe = os.path.join(error_dir, 'xmlerr.exe')
+        # 不用 check_case：它把脚本写到 `folder/<name>.py`，而资源必须在
+        # 脚本旁边的 `assets/` 里。这里自己拼一次，路径关系才是显式的。
+        built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
+        if built.returncode != 0:
+            check('XML 错误用例能打包', False,
+                  built.stderr.strip() or built.stdout.strip())
+        else:
+            code, out, err = libtest.run_exe(exe)
+            expected = ('missing:True\n' 'tag:True\n' 'prop:True\n'
+                        'close:True\n')
+            check('XML 写错时指出哪一行哪个名字（4 行输出）',
+                  code == 0 and out == expected,
+                  'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
+
+        print()
         print('── 定时器与消息循环 ──')
         libtest.check_case(
             pcc, scratch, '一次性定时器能重复排', 'timer', TIMER_TEST,
@@ -431,7 +631,9 @@ print("ok")
         libtest.check_examples(
             pcc, 'ui', os.path.join(scratch, 'examples'),
             build_dir, lib_dir,
-            {'dashboard.py': ['show:True', 'closed']},
+            {'dashboard.py': ['show:True', 'closed'],
+             'xml_layout.py': ['loaded:group', 'field:在这里打字',
+                               'bar_dragable:True', 'show:True', 'closed']},
             run_it=True, timeout=120)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

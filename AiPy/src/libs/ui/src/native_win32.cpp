@@ -799,6 +799,49 @@ int lineHeight(int pixelSize, bool bold) {
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
 }
 
+// 读自己。`GetModuleFileNameW` 是内核记录的真实映像路径——argv[0] 可能是
+// 相对路径、可能没有扩展名、从快捷方式启动时还可能是别的东西。
+bool readSelfImage(std::vector<std::uint8_t>* out) {
+  if (out == nullptr) return false;
+  out->clear();
+
+  std::vector<wchar_t> path(MAX_PATH);
+  for (;;) {
+    const DWORD length = GetModuleFileNameW(
+        nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (length == 0) return false;
+    // 返回值等于缓冲区大小：路径被截断了，换个大一倍的再问。
+    // 注意**不要** resize 到 length——那样会把结尾的 L'\0' 也截掉，
+    // 后面 CreateFileW 读到的就不是一个字符串了。
+    if (static_cast<std::size_t>(length) < path.size()) break;
+    path.resize(path.size() * 2);
+  }
+
+  HANDLE file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size = {};
+  if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0) {
+    CloseHandle(file);
+    return false;
+  }
+  out->resize(static_cast<std::size_t>(size.QuadPart));
+  std::size_t done = 0;
+  while (done < out->size()) {
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(
+        (out->size() - done) > 0x10000000 ? 0x10000000 : (out->size() - done));
+    if (!ReadFile(file, out->data() + done, want, &got, nullptr) || got == 0) {
+      CloseHandle(file);
+      out->clear();
+      return false;
+    }
+    done += got;
+  }
+  CloseHandle(file);
+  return true;
+}
+
 }  // namespace native
 }  // namespace ui
 }  // namespace aipy
@@ -833,6 +876,9 @@ Size measureText(const std::string&, int pixelSize, bool bold) {
 int lineHeight(int pixelSize, bool) {
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
 }
+// 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，
+// 而不是让脚本拿到一份空数据去解析。
+bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
 
 }  // namespace native
 }  // namespace ui
