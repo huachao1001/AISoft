@@ -46,6 +46,21 @@ def check_no_ui_symbols():
     for folder in ('include', 'src'):
         base = os.path.join(ROOT, folder)
         for dirpath, _, filenames in os.walk(base):
+            # ── src/libs/ 是「能力」，不是「语言」 ──
+            #
+            # 铁律一约束的是**核心**：`src/` 与 `include/` 下的语言层不许
+            # 认识界面。系统库（托盘、文件关联）本来就该调 Win32——它们
+            # 正是「能力挡在 VM 外面」那条设计的产物。
+            #
+            # 但这条豁免不能宽到「src/libs/ 随便写」：托盘库里出现
+            # `HWND` 是对的（它就是通知区域图标），而出现某个具体 GUI
+            # 框架的类型（`View` / `Painter` / `Theme`）仍然是越界——那会
+            # 让 AiPy 绑死在一个界面上，与「能力可插拔」矛盾。
+            #
+            # 所以这里不是放行，是**换一套判据**：见 check_library_boundary。
+            rel_dir = os.path.relpath(dirpath, ROOT).replace('\\', '/')
+            if rel_dir == 'src/libs' or rel_dir.startswith('src/libs/'):
+                continue
             for name in sorted(filenames):
                 if not name.endswith(('.h', '.cpp')):
                     continue
@@ -69,6 +84,54 @@ def check_no_ui_symbols():
                     if match:
                         failures.append('%s:%d: 出现界面符号 %r -> %s'
                                         % (rel, number, match.group(0), code))
+    return failures
+
+
+# 系统库里允许出现的界面/外壳类型：它们就是 Win32 外壳 API 本身。
+#
+# `HWND` 是窗口句柄，`CreateWindowExW` 建的那个东西是**消息循环的载体**，
+# 不是界面框架。托盘库需要它，因为 `Shell_NotifyIcon` 的回调必须挂在
+# 一个窗口上——这是 Windows 的机制，不是我们选了某个 GUI 框架。
+LIBRARY_ALLOWED_SYMBOLS = {
+    'HWND', 'HDC', 'HBITMAP', 'HBRUSH', 'COLORREF', 'Point', 'Rect', 'Color',
+}
+
+# 系统库里仍然禁止的：具体 GUI 框架的概念。出现它们说明有人把某个框架
+# 拖进了 AiPy，而那条边界（能力可插拔）正是铁律一要保的东西。
+LIBRARY_FORBIDDEN_SYMBOLS = {'View', 'Window', 'Widget', 'Painter', 'Surface',
+                             'Renderer', 'Layout', 'Theme'}
+
+
+def check_library_boundary():
+    """`src/libs/` 可以用 Win32 外壳 API，但不许绑死某个 GUI 框架。"""
+    failures = []
+    base = os.path.join(ROOT, 'src', 'libs')
+    if not os.path.isdir(base):
+        return failures
+    for dirpath, _, filenames in os.walk(base):
+        for name in sorted(filenames):
+            if not name.endswith(('.h', '.cpp')):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ROOT).replace('\\', '/')
+            in_block = False
+            for number, line in enumerate(read(path).splitlines(), 1):
+                stripped = line.strip()
+                if in_block:
+                    if '*/' in stripped:
+                        in_block = False
+                    continue
+                if BLOCK_COMMENT_START.match(line):
+                    in_block = '*/' not in stripped
+                    continue
+                code = stripped.split('//')[0]
+                if not code:
+                    continue
+                for token in LIBRARY_FORBIDDEN_SYMBOLS:
+                    if re.search(r'\b%s\b' % token, code):
+                        failures.append(
+                            '%s:%d: 系统库出现 GUI 框架符号 %r -> %s'
+                            % (rel, number, token, code))
     return failures
 
 
@@ -102,15 +165,16 @@ def check_no_pyui_include():
 
 def main():
     failures = []
-    for check in (check_no_ui_symbols, check_host_is_opaque,
-                  check_no_pyui_include):
+    for check in (check_no_ui_symbols, check_library_boundary,
+                  check_host_is_opaque, check_no_pyui_include):
         failures.extend(check())
     if failures:
         for line in failures:
             print('aipy-layers: %s' % line, file=sys.stderr)
         print('aipy-layers: %d 处越界' % len(failures), file=sys.stderr)
         return 1
-    print('aipy-layers OK: 无界面符号，Host 是不透明 void*')
+    print('aipy-layers OK: 核心无界面符号，系统库只用 Win32 外壳 API，'
+          'Host 是不透明 void*')
     return 0
 
 

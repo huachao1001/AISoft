@@ -1,4 +1,4 @@
-# AiPy 开发约定
+﻿# AiPy 开发约定
 
 Python 语义的 C++ 运行时。开头是设计理念（为什么是这个形态），后面是
 **必须遵守的铁律**（具体怎么守）。
@@ -32,7 +32,7 @@ C++ 已经编译好的静态库（内置的、第三方提供的）统称 `pylib
 函数**拉进来。
 
 函数级能做到，是因为静态库的抽取粒度是 **`.obj`**：pylib 侧每个对外函数
-独立成一个编译单元（`libs/threading/src/fn_*.cpp`），打包时用
+独立成一个编译单元（`src/libs/threading/src/fn_*.cpp`），打包时用
 `/INCLUDE:<符号>` 逐个点名。脚本只用 `threading.pending`，`Thread`/
 `start`/`waitAll` 的 obj 连抽都不会被抽出——实测：不点名时注册表里函数全查
 不到，只点名 `pending` 时只有 `pending` 能被查到。
@@ -76,8 +76,9 @@ CMake 的构建配方、用 `link.exe` 把 launcher 的 obj + 选中的 pylib �
 
 ### 函数级注册：一套宏，所有库共用
 
-`libs/threading`（系统库）与 `tests/pylib/`（用户自定义库样板）用的是
-**完全相同**的两条宏，没有各库私有的 `registry.h`：
+`src/libs/threading`（系统库）、`tests/pylib/`（按需链接测试夹具）与
+`examples/custom/`（第三方库的完整样板）用的是**完全相同**的两条宏，没有
+各库私有的 `registry.h`：
 
 ```
 AIPY_PYLIB_MODULE(threading)                   → 模块级：这个库参不参与
@@ -99,25 +100,65 @@ AIPY_PYLIB_FUNCTION(threading, start, impl)    → 函数级：哪个函数进�
 PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，被 AiPy
 当作外部能力消费；反过来说，AiPy 永远不认识界面。
 
-### `libs/` 放什么
+### `src/libs/` 放什么
 
-`libs/` 下每个目录是一个独立 pylib，**不进 `aipy.lib`**。判断标准很简单：
-**它是 Python 语义，还是具体能力？** 语义留在 `src/`；能力进 `libs/`。
-线程、文件、时间、JSON、网络、界面全属于后者。
+`src/libs/` 下每个目录是一个独立 pylib，**不进 `aipy.lib`**。判断标准很简单：
+**它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
+`src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
 现有九个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
-| `libs/threading` | `threading` | 线程 |
-| `libs/fs` | `fs` | 文件对象、`open` / `input`（裸名） |
-| `libs/os` | `os` | 目录与文件系统操作 |
-| `libs/os_path` | `os.path` | 路径查询 |
-| `libs/time` | `time` | 时间与格式化 |
-| `libs/json` | `json` | 数据交换 |
-| `libs/sys` | `sys` | `argv()` / `executable()` |
-| `libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
-| `libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
+| `src/libs/threading` | `threading` | 线程 |
+| `src/libs/fs` | `fs` | 文件对象、`open` / `input`（裸名） |
+| `src/libs/os` | `os` | 目录与文件系统操作 |
+| `src/libs/os_path` | `os.path` | 路径查询 |
+| `src/libs/time` | `time` | 时间与格式化 |
+| `src/libs/json` | `json` | 数据交换 |
+| `src/libs/sys` | `sys` | `argv()` / `executable()` |
+| `src/libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
+| `src/libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
+
+**路径/换行/错误描述的共用层不在这个目录里**，它在 `src/fsutil.cpp` +
+`include/aipy/fsutil.h`。判据就是上面那一行：`src/libs/` 下每个目录都是一个
+pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块.函数`）。
+`fsutil` 三样都没有——它不导出任何脚本可见的名字，只是几个 C++ 工具函数。
+放进 `libs/` 会让它看起来像一个能 `import` 的库，而那正是「目录名在说谎」。
+
+**为什么叫 `fsutil` 而不叫 `io`**：`io` 在 Python 里是一个**能 `import` 的
+标准库**。这一层却完全不导出脚本可见的名字，叫 `io` 会让人以为
+`include/aipy/io.h` 就是将来 `io.pylib` 的起点——真要加 `io.open`，那应该是
+一个全新的 `src/libs/io/`，与本文件没有继承关系。`fsutil` 把边界写进名字：
+只服务文件系统类的那几个库。
+
+**为什么在 `src/` 下却不属于语言**：放 `src/` 是「这是本项目的代码」，
+不是「这是语言的一部分」。那条边界由 `aipy_layers` 的
+`check_library_boundary` 守着——系统库可以调 Win32 外壳 API（托盘、文件
+关联本来就是），但不许出现具体 GUI 框架的类型（`View` / `Painter` /
+`Theme`），否则 AiPy 就绑死在一个界面上了。
+
+**九个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
+库里装几个模块」无关：`/INCLUDE` 点一个 `fn_*.obj` 仍然只抽一个。实测合并
+前后「只调 open」的产物 615,105 B → 615,105 B（+0）、「不用扩展」
+568,493 B → 568,493 B（+0），注册节仍是 `[('fs','open')]`。
+
+合并唯一真实的代价是**属性必须下移到模块级**：九个模块共享一份原生库，
+但函数清单不同、裸名只有 `fs` 有、子系统只有 `os.tray` 要 `gui`。所以
+manifest 多了 `modules` 表，每个模块记自己的 `functions` / `bare_names` /
+`subsystem` / `symbolPrefix`。字段留在归档级就只能挑一个值代表九个模块。
+
+**`threading` 不并进去。** 它的存在意义是证明「一个第三方库能独立打包、
+独立按需链接」；并进 `system` 之后这条能力就只剩代码里的一句注释。
+
+**查找顺序：先 `<module>.pylib`，后 `system.pylib` 的模块表。** 这条顺序是
+「用户能替换系统实现」的全部依据，也是第三方库路径与合并前**一字不差**的
+保证（见 `findPylibForModule`）。放一份自己的 `fs.pylib` 进 lib 目录就覆盖
+掉内置的 fs；代价只是多一个「包内部有几个模块」的分支。
+
+`aipy_merged_pylib` 守着它，且不靠「构建目录里恰好有一份分库包」：那种写法
+在合并之后必然静默跳过，而跳过看起来和通过一样。它现场打一个函数清单为空的
+覆盖包，断言打包必须失败、删掉后必须恢复。
 
 它们与用户自定义库用的是**同一套** `AIPY_PYLIB_MODULE` /
 `AIPY_PYLIB_FUNCTION`，没有私有注册代码——加一个新库只需要新目录 + 两条宏。
@@ -248,16 +289,28 @@ C++ 实现而不是 Python：用户机器上不该有解释器。`tools/aipyic/`
 
 ## 铁律七：示例必须能跑，而且要有测试
 
-`examples/` 下每加一个 `.py`，`CMakeLists.txt` 的 `file(GLOB)` 会自动把它
-打进 `build/examples/<stem>.exe`，`aipy_examples` 也会自动纳入比对。
+示例分两层，各自的判据不同：
 
-两条都要满足：
+```
+examples/*.py            语言示例（语法与内建），与 CPython 逐字节对拍
+examples/<模块>/*.py     库示例（目录名就是脚本里写的模块名，如 os.path）
+examples/custom/         库作者样板（唯一有 C++ 的目录，见铁律八）
+```
 
-1. 能写成纯 Python 子集的，与 CPython 输出逐行比对
-2. 每一份都打包成 exe 实跑一遍，输出必须与脚本一致
+`CMakeLists.txt` 用 `file(GLOB)` 自动把两层都打进 `build/examples/`，所以
+加示例不用改构建。判据：
 
-第 2 条不是重复劳动：尾部索引写错时字节码本身完全正确，坏的是「怎么读
+1. **语言示例**：与 CPython 输出逐行比对（`aipy_examples`）
+2. **库示例**：由那个库自己的 `tests/libs/check_<库>.py` 打包并断言关键输出
+3. **每一份都打包成 exe 实跑一遍**，输出必须与脚本一致
+
+第 3 条不是重复劳动：尾部索引写错时字节码本身完全正确，坏的是「怎么读
 回来」，只有真的跑一次 exe 才发现。
+
+库示例为什么不用 CPython 对拍：它们演示的是 `os.tray` 这类 AiPy 独有的能力，
+CPython 里没有可比的实现。判据只能是「关键输出在不在」，而那条判据由库
+自己的测试持有——`examples/<模块>/` 里新增一份却没登记期望值时，测试当场
+报错，不会静默跳过。
 
 示例过时的受害者是照着它写代码的新用户，而他们不会去读源码确认哪边错了。
 
@@ -272,6 +325,13 @@ C++ 实现而不是 Python：用户机器上不该有解释器。`tools/aipyic/`
 「写 .py，打成 exe」。现在四份示例都是 `.py`，构建时自动产出对应 exe。
 
 `tools/` 里的 C++ 是 launcher 与测试，不是示例。
+
+**唯一豁免：`examples/custom/`。** 它演示的不是应用开发，而是**库作者**
+那条路——「怎么给 AiPy 加一个新库」天然必须有 C++，否则无以为例。豁免是
+目录级的，且必须**有判据**：`tests/libs/check_custom.py` 会真的编译它、
+打包它、读注册节确认按需链接、运行 `use_custom.py`。没有这些断言，这个
+目录就退回成「一份不跑的死示例」，那比没有更糟——它看起来像在教人怎么写
+库，实际早就编译不过了。
 
 ## 铁律九：打包不编译 C++
 
@@ -472,8 +532,13 @@ API——换平台不用改这个库。
 完全同构。`aipy_input` 拿 CPython 逐字节对拍守着提示语位置、行尾剥除与
 EOF 行为。
 
-**`os` 与 `os.path` 分开打包**：只判存在性的脚本不该把 `listdir` 的目录遍历
-拖进产物。实测 `os.path.exists` 产物比 `os.listdir` 小约 12 KB。
+**`os` 与 `os.path` 是分开的模块**：只判存在性的脚本不该把 `listdir` 的目录
+遍历拖进产物。实测 `os.path.exists` 产物比 `os.listdir` 小约 12 KB。
+
+两者现在同一个 `system.pylib` 里，但**不在同一个模块条目下**：函数级按需
+的粒度是 `.obj`，只要 `listdir` 与 `exists` 各在自己的 `fn_*.cpp` 里，合
+库不改变任何一件产物的大小（实测 ±0）。合并改的是「几个文件」，不是「抽
+哪个函数」。
 
 **点分模块名的符号规则**：`os.path` 的符号前缀是 `os_path`（C++ 标识符里
 不能有点），注册项里记带点的真名。规则只有一条——**符号前缀 = 模块名把点
@@ -482,13 +547,22 @@ EOF 行为。
 
 ### 共用代码：OBJECT 库，跟着每个 `.pylib` 走
 
-`libs/io` 是路径转换、存在性判断、换行归一、错误描述——`fs` / `os` /
-`os.path` 都要用。
+共用层是 `src/fsutil.cpp` + `include/aipy/fsutil.h`：路径转换、存在性判断、换行
+归一、错误描述——`fs` / `os` / `os.path` / `os.tray` / `os.fileassoc` 都要用。
 
-它是 **OBJECT 库**，通过 `target_sources(... $<TARGET_OBJECTS:aipy_io>)` 把
-那组 `.obj` 编进每个 `.pylib`。不能做成被依赖的 STATIC 库：静态库之间不传递，
-`fs.pylib` 里的 obj 引用了 `aipy_io` 的符号时，链接产物只有一个 `fs.pylib`，
-`aipy_io.lib` 根本不在命令行上——结果是 LNK2001 一堆未解析符号（实测踩过）。
+它是 **OBJECT 库**，通过 `$<TARGET_OBJECTS:aipy_fsutil>` 把那组 `.obj` 编进
+系统库。不能做成被依赖的 STATIC 库：静态库之间不传递，`fs` 的 obj 引用了
+`aipy_fsutil` 的符号时，链接产物里只有 `system.pylib`，`aipy_fsutil.lib` 根本不在
+命令行上——结果是 LNK2001 一堆未解析符号（实测踩过）。
+
+它开了 `/Gy`（每个函数一个 COMDAT 段），所以可以合法地写成**一个文件**：
+不开 `/Gy` 时抽出一个函数就连带整份，实测 `os.tray` 因此多 512 B。
+`/OPT:REF` 只能按段丢弃，而默认编译出的函数不是独立段。
+
+两个编码转换器里只有 `toNativeUtf8(const wchar_t*)` 是头文件 `inline`：
+它在 `os.listdir` 的目录项循环里，跨 obj 调用会失去内联（本项目关 `/GL`），
+实测多 512 B。另一个重载与 `toNativePath` 留在 `.cpp`——全 inline 反而让
+`os.path` 与 `os` 各多 1024 B。
 
 同一个 obj 被几个 `.pylib` 各带一份、一起链进产物时，MSVC 的 COMDAT 折叠加
 会把它们并成一个（实测：两个库各带一份 `shared.obj`，链接零警告）。所以这里
@@ -506,7 +580,9 @@ EOF 行为。
 dist/
   pcc.exe              编译器 / 打包器
   lib/core.pylib       语言运行时（runtime / base / launcher）
-  lib/<模块>.pylib     扩展库
+  lib/system.pylib     九个系统模块（fs / os / os.path / time / json /
+                       sys / os.tray / os.fileassoc）
+  lib/threading.pylib  独立第三方库样板（证明一个库能脱离 system 打包）
 ```
 
 **根目录只有编译器，其余全进 `lib/`。** 按类别归档而不是摊在根上：拿到
@@ -539,7 +615,15 @@ dist/
 
 **测试夹具不进 `dist/`。** `tests/pylib/text` 是验证按需链接的样板库（三个
 函数），它在构建目录里产出 `text.pylib` 供测试用，但发布清单里没有它。
+`examples/custom/` 打出的 `custom.pylib` 同理：它是「怎么写库」的样板，不是
+可用的库。
+
 所以打包清单是**三行**平行列表：目标名、模块名、是否发布。
+
+**系统库不再一模块一文件。** 九个能力模块合进 `system.pylib`，所以发布目录
+从十个文件降到三个（`core` + `system` + `threading`）。合并之后**必须**删掉
+残留的分库归档（`fs.pylib`、`os.pylib`…）：读取端先找 `<module>.pylib`，留
+一份旧的就会盖住 `system.pylib` 里的新版，而「哪个在生效」又变成两个答案。
 
 **`.obj` 绝不允许出现在这里。** 它是编译中间产物，出现就意味着有人把
 构建目录当发布目录用了。重链接确实需要 launcher 的入口代码，但它的发布
@@ -569,7 +653,7 @@ cmake --build build
 cd build && ctest --output-on-failure
 ```
 
-十七条测试：
+二十七条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
 
 | 测试 | 作用 |
 |---|---|
@@ -578,17 +662,86 @@ cd build && ctest --output-on-failure
 | `aipy_vm_tests` | 字节码端到端：循环、函数、方法、切片、错误行号、状态搬运 |
 | `aipy_compiler_parity` | C++ 版与 Python 版编译器产出逐字节相同的字节码 |
 | `aipy_disasm` | 反汇编器与 C++ 加载器各自解码同一份 `.bc` |
-| `aipy_examples` | 示例与 CPython 逐行比对；六份示例全部打包成 exe 实跑 |
+| `aipy_examples` | 语言示例（`examples/*.py`）与 CPython 逐行比对 + 打包实跑 |
 | `aipy_activity` | `class X(Activity)` 展开路径：字段、增强赋值、方法前向调用 |
 | `aipy_pylib` | 按需链接：链了能调、没链报错、不用扩展的产物里无 pylib 符号 |
-| `aipy_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
-| `aipy_system_libs` | `fs`/`os`/`os.path`/`time`/`json` 五库：功能、错误返回值约定、各自的函数级按需 |
-| `aipy_fs_open` | `fs.open` 与 CPython `open` 逐行 + 逐字节对拍 |
+| `aipy_lib_fs` | `fs`：文件对象、`open`/`input` 两个裸名、函数级按需、示例 |
+| `aipy_lib_os` | `os`：目录操作、失败返回值约定、函数级按需、示例 |
+| `aipy_lib_os_path` | `os.path`：四个查询、失败返回值、函数级按需、示例 |
+| `aipy_lib_time` | `time`：五个函数、格式化、函数级按需、示例 |
+| `aipy_lib_json` | `json`：往返、整数/浮点区分、失败返回 None、函数级按需、示例 |
+| `aipy_lib_sys` | `sys`：`argv()` / `executable()`、函数级按需、示例 |
+| `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
+| `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
+| `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
+| `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
+| `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
+| `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |
+| `aipy_fs_open` | `fs.open` 与 CPython `open` 逐行 + 逐字节对拍（14 组用例） |
+| `aipy_input` | `input()` 与 CPython 逐字节对拍：提示语、行尾、EOF 文案 |
 | `aipy_vm_semantics` | VM 结果与 CPython 逐变量一致 |
-| `aipy_layers` | 边界守护：无界面符号、`Host` 是不透明 `void*` |
-| `aipy_standard` | Design.md 第 4 节：系统库与用户库同一套宏、平台细节集中在 `tools/pcc` |
-| `aipy_os_shell` | `os.tray` / `os.fileassoc`：函数级按需、失败返回值约定、注册表写入能干净撤销 |
+| `aipy_layers` | 边界守护：核心无界面符号、系统库只用 Win32 外壳 API、`Host` 是不透明 `void*` |
+| `aipy_standard` | Design.md 第 4 节：系统库与用户库同一套宏、一函数一编译单元、平台细节集中在 `tools/pcc` |
+| `aipy_merged_pylib` | 合并成 `system.pylib` 后：按需仍精确到函数、`<module>.pylib` 仍优先 |
 | `aipy_dist` | `dist/` 发布契约：只有 `.pylib`、`core` 带齐三角色、只用它就能打包 |
+
+**库的测试为什么按模块分成十条**：一份测试同时验十个库，红了分不清是注册
+坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。合进
+`system.pylib` 只是打包形态变了，判据仍然按模块独立。
+
+**`aipy_example_linking` 为什么不并进 `aipy_lib_<库>`**：那些验的是「这个库
+提供什么、能不能调」，判据是固定期望值。这一条的判据是「**恰好**」——字节码
+里的扩展表与产物注册节逐条相等，覆盖 `examples/` 下每一份脚本（语言示例也
+一起）。按需链接退化时症状极轻：功能全对、测试全绿，只有产物偏大。而断言
+「产物里有 greet」在整库链接时同样成立，等于没验。
+
+这条测试自己踩过一个坑：最初 `AIPY` 只回退一级，`EXAMPLES` 指向不存在的
+`tests/examples`，`os.walk` 一份也收不到，然后它报「全部通过」。空集合上的
+全称命题恒真——所以它现在会先断言「至少扫到一份示例」，且「至少一份真的
+用到扩展」。
+
+**`aipy_cross_obj` 守的是「写完才发现」的那类问题**：本项目关 `/GL`（铁律
+四），跨 `.obj` 调用**无法内联**。所以「这个函数放在哪个 `.cpp` 里」直接
+决定产物大小，而代码里完全看不出来。实测踩过两次：
+
+- `fsutil::toNativeUtf8` 在 `os.listdir` 的逐项目录循环里，从库内联改成跨 obj
+  调用后 `os/directories.exe` +1024 B
+- `fsutil::toNativePath` 与 `reasonOf` 同处一个 obj，抽出前者连带后者 +512 B
+
+判据不是「禁止跨 obj」（共用层本来就是跨的），而是「**每个跨 obj 的调用点
+都被明确分类过**」：热循环里的必须 `inline`，只被一处调用的必须写明理由。
+理由写不出来，就说明那个函数只是碰巧在现在的位置。
+
+## 体积判据必须看 `.text`，不能看文件大小
+
+这一条是踩出来的，代价是一晚上。
+
+`FileAlignment = 512`。每个段的 `size of raw data` 按 512 向上取整，所以
+**只要某段的 virtual size 越过一个 512 边界，整个文件就跳 512 字节**——
+代码一个字都没多。
+
+实测：`probe.exe` 从 624,317 涨到 624,829（+512），看起来像退化。但
+`.text` 的 virtual size 是 481,324，距上一个边界 481,280 只有 44 字节，
+距下一个边界还剩 468 字节——**一直是 481,324，没有变过**。那 512 全是填充。
+
+所以：
+
+```python
+# 判据：.text 的 virtual size（真实代码量）
+# 噪声：文件大小（受 512 对齐量化）
+```
+
+用文件大小做「体积回归」的判据会产生假阳性，然后人去追一个不存在的问题。
+`aipy_example_linking` 那条之所以可靠，是因为它比的是**注册节内容**，不是
+体积。
+
+同理，**删死代码不会让产物变小**：没人引用的函数根本不会被从 `.obj` 里
+抽出来，删了只是让源码干净。实测删掉 `fs::openForUpdate` 与
+`fileassoc::keyExists` 后，六个代表性产物的 `.text` 一字节没变。
+
+**`aipy_fs_open` / `aipy_input` 为什么不并进 `aipy_lib_fs`**：那两个的判据是
+「与 CPython 跑同一段逻辑、输出逐字节相同」，而 `aipy_lib_fs` 的判据是固定
+期望值。混在一起会让「这一条红了是语义偏了还是按需坏了」分不清。
 
 `aipy_standalone` 不只是演示：它断言了算术、字符串内建、容器引用语义、
 UTF-8 字符下标等行为。哪天某个内建悄悄改了行为，它会红。

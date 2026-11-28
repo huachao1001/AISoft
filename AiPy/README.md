@@ -1,4 +1,4 @@
-# AiPy
+﻿# AiPy
 
 Python 语义的 C++ 运行时。**独立项目，不认识任何界面。**
 
@@ -98,7 +98,9 @@ build\pcc.exe --exe app.py app.exe
 dist/
   pcc.exe             编译器 + 打包器（脚本 → 字节码 / exe / 按需链接）
   lib/core.pylib      语言运行时（runtime / base / launcher 三件套）
-  lib/<模块>.pylib    扩展库，每个模块一个实体归档
+  lib/system.pylib    九个系统模块：fs / os / os.path / time / json / sys /
+                      os.tray / os.fileassoc
+  lib/threading.pylib 独立第三方库样板（证明一个库能脱离 system 打包）
 ```
 
 **`dist/` 里没有任何配置文件，只有一个 exe 加一个归档目录。** 这点是踩过
@@ -240,8 +242,11 @@ build\pcc.exe --exe app.py app.exe ^
 
 函数级靠 `/INCLUDE:<符号>` 逐个点名，清单来自 `.pylib` 的 manifest。前提是
 pylib 侧把每个对外函数做成独立编译单元——静态库的抽取粒度是 `.obj`，一个
-`.obj` 里塞几个函数就会一起被拉进来。`libs/threading/src/fn_*.cpp` 就是这么
-分的。
+`.obj` 里塞几个函数就会一起被拉进来。`src/src/libs/threading/src/fn_*.cpp` 就是
+这么分的。
+
+同理，**合并成 `system.pylib` 不影响这条**：抽的是 `.obj`，与一个库里装了
+几个模块无关。实测合并前后「只调 open」的产物是 615,105 B → 615,105 B。
 
 想知道某个产物里**实际**链进了哪些函数，不要看打包器打印的摘要（那是它
 自己说点了什么），直接读产物：
@@ -256,17 +261,28 @@ pcc --linked-info app.exe
 
 ### 内置的系统库
 
-`libs/` 下每个目录是一个独立 pylib，模块名与 CPython 标准库同名。
-五个已实现：
+`src/libs/` 下每个目录是一个独立能力，模块名与 CPython 标准库同名。
+九个能力模块打包成一个 `lib/system.pylib`：
 
 | 库 | 对标 | 函数 |
 |---|---|---|
 | `threading` | `threading` | `Thread` / `Lock` / `Event` / `current_thread` / `active_count` + `start`/`waitAll`/`poll`/`pending` |
-| `fs` | 内建 `open` | `open`（**注册为裸名**，见下） |
+| `fs` | 内建 `open` | `open` / `input`（**都注册为裸名**，见下） |
 | `os` | `os` | `listdir` `makedirs` `remove` |
 | `os.path` | `os.path` | `exists` `isfile` `isdir` `getsize` |
 | `time` | `time` | `time` `monotonic` `sleep` `localtime` `strftime` |
 | `json` | `json` | `dumps` `loads` |
+| `sys` | `sys` | `argv` `executable` |
+| `os.tray` | —（AiPy 扩展） | 托盘图标、右键菜单、左键回调 |
+| `os.fileassoc` | —（AiPy 扩展） | 扩展名关联、图标 |
+
+`threading` 单独打包（`lib/threading.pylib`），其余八个合在 `system.pylib`
+里。合库不改变任何产物大小：按需链接的粒度是 `.obj`，与一个归档装几个模块
+无关（实测 ±0）。
+
+模块属性（函数清单、裸名、子系统）记在 manifest 的 `modules` 表里、按模块
+分开：`os.tray` 要 `gui` 子系统，其余要控制台；裸名只有 `fs` 有。合成一个包
+之后这些字段不能留在归档级，否则只能挑一个值代表所有模块。
 
 ```python
 import os
@@ -369,13 +385,13 @@ UTF-8，别的编码要整体转码，那是另一件事。
 **`fs` 的路径按 UTF-8 处理**：Windows 上一律走宽字符 API，中文用户名、
 中文目录下不会出现「文件明明在却报不存在」。
 
-`json` 的两处刻意不同（理由见 `libs/json/src/codec.cpp` 文件头）：
+`json` 的两处刻意不同（理由见 `src/libs/json/src/codec.cpp` 文件头）：
 字典键**必须**是字符串（`{1: 2}` 会报错而不是静默转成 `"1"`）；
 超出 64 位的整数解析失败而不是静默截断。
 
-### 内置的 `libs/threading`
+### 内置的 `src/libs/threading`
 
-线程不是 Python 语义，是具体能力，所以在 `libs/` 下、不进 `aipy.lib`。
+线程不是 Python 语义，是具体能力，所以在 `src/libs/` 下、不进 `aipy.lib`。
 模块名与 CPython 的标准库同名，脚本搬过来时 `import threading` 不用改。
 
 ```python
@@ -432,7 +448,7 @@ with lock:                          # __enter__ 加锁、__exit__ 解锁
 线程同时 append 同一个 list」或「同时改同一个全局变量」仍是数据竞争——
 引用计数管的是生命周期，不是互斥，那要用 `threading.Lock()`。
 
-写一个 pylib 只要两步，用的是与 `libs/threading` **完全相同**的两条宏：
+写一个 pylib 只要两步，用的是与 `src/libs/threading` **完全相同**的两条宏：
 
 ```cpp
 // 一个文件声明模块
@@ -458,8 +474,9 @@ AIPY_PYLIB_FUNCTION(text, upper, upperImpl);
 里，`/INCLUDE` 点到其中一个就把其余实现一起拉进产物。这条差别来自交付
 形态，不是 API 设计失误，`include/aipy/pylib.h` 文件头有完整推导。
 
-系统库与用户自定义库用同一套，因此 `tests/pylib/`（`text`，验证按需链接）
-就是一份可直接照抄的样板，没有各库私有的 `registry.h`。
+系统库与用户自定义库用同一套，因此有两份可直接照抄的样板：
+`tests/pylib/`（`text`，验证按需链接）与 `examples/custom/`（从源码到
+`import` 的完整一条路，含脚本、打包、测试）。没有各库私有的 `registry.h`。
 
 `AIPY_PYLIB_MODULE` 展开后**必须非 `const`**——否则 `/O2` 看见没人引用就
 把整节消除，编译链接零警告、运行时扫到 0 个。这个坑实测踩过，原因写在
@@ -538,37 +555,37 @@ src/vm/names.cpp         操作码命名
 src/vm/disasm.cpp        反汇编
 src/vm/state.cpp         热加载的状态搬运
 
-libs/threading/include/aipy/threading/threading.h  线程库对外说明与边界
-libs/threading/include/aipy/threading/pool.h       池与可等待结果（共用底座）
-libs/threading/src/pool.cpp                        池、Future、按名字提交
-libs/threading/src/fn_thread.cpp                   每个导出函数一个编译单元
-libs/threading/src/fn_event.cpp
-libs/threading/src/fn_lock.cpp
-libs/threading/src/fn_start.cpp
-libs/threading/src/fn_poll.cpp
-libs/threading/src/fn_pending.cpp
-libs/threading/src/fn_wait_all.cpp
-libs/threading/src/fn_active_count.cpp
-libs/threading/src/fn_current_thread.cpp
-libs/threading/src/module.cpp                      模块级注册（AIPY_PYLIB_MODULE）
+src/libs/threading/include/aipy/threading/threading.h  线程库对外说明与边界
+src/libs/threading/include/aipy/threading/pool.h       池与可等待结果（共用底座）
+src/libs/threading/src/pool.cpp                        池、Future、按名字提交
+src/libs/threading/src/fn_thread.cpp                   每个导出函数一个编译单元
+src/libs/threading/src/fn_event.cpp
+src/libs/threading/src/fn_lock.cpp
+src/libs/threading/src/fn_start.cpp
+src/libs/threading/src/fn_poll.cpp
+src/libs/threading/src/fn_pending.cpp
+src/libs/threading/src/fn_wait_all.cpp
+src/libs/threading/src/fn_active_count.cpp
+src/libs/threading/src/fn_current_thread.cpp
+src/libs/threading/src/module.cpp                      模块级注册（AIPY_PYLIB_MODULE）
 
-libs/io/src/paths.cpp                       路径（UTF-8 ↔ 宽字符）、存在性、换行、错误描述
-libs/io/include/aipy/io/paths.h             上面那层的公开接口（fs / os / os.path 共用）
+src/fsutil.cpp                                   路径（UTF-8 ↔ 宽字符）、存在性、换行、错误描述
+include/aipy/fsutil.h                               上面那层的公开接口（fs / os / os.path / os.tray / os.fileassoc 共用）
 
-libs/fs/src/io.cpp                          打开文件、读全部、写全部
-libs/fs/src/fn_open.cpp                     文件对象（对齐 CPython 的方法表）
-libs/fs/src/bare_open.cpp                   把 open 注册成裸名（AIPY_PYLIB_BUILTIN）
+src/libs/fs/src/io.cpp                          打开文件、读全部、写全部
+src/libs/fs/src/fn_open.cpp                     文件对象（对齐 CPython 的方法表）
+src/libs/fs/src/bare_open.cpp                   把 open 注册成裸名（AIPY_PYLIB_BUILTIN）
 
-libs/os/src/fn_listdir.cpp                  os.listdir
-libs/os/src/fn_makedirs.cpp                 os.makedirs
-libs/os/src/fn_remove.cpp                   os.remove
+src/libs/os/src/fn_listdir.cpp                  os.listdir
+src/libs/os/src/fn_makedirs.cpp                 os.makedirs
+src/libs/os/src/fn_remove.cpp                   os.remove
 
-libs/os_path/src/module.cpp                 点分模块名（AIPY_PYLIB_MODULE_NAMED）
-libs/os_path/src/fn_*.cpp                   exists / isfile / isdir / getsize
+src/libs/os_path/src/module.cpp                 点分模块名（AIPY_PYLIB_MODULE_NAMED）
+src/libs/os_path/src/fn_*.cpp                   exists / isfile / isdir / getsize
 
-libs/time/src/fn_*.cpp                      time/monotonic/sleep/localtime/strftime
-libs/json/src/codec.cpp                     序列化与解析
-libs/json/src/fn_*.cpp                      dumps / loads
+src/libs/time/src/fn_*.cpp                      time/monotonic/sleep/localtime/strftime
+src/libs/json/src/codec.cpp                     序列化与解析
+src/libs/json/src/fn_*.cpp                      dumps / loads
 
 tools/pcc/src/frontend/   词法 / 语法 / AST（脚本 → 树）
 tools/pcc/src/codegen/    代码生成（树 → 字节码，逐段直译 compiler.py）
@@ -610,7 +627,9 @@ LANGUAGE.md              支持哪些 Python 语法，逐条实测（186 条）
 `internal.h` 里的 `Frame` 刻意不放进 `aipy/vm.h`：它是执行循环的私有数据，
 让宿主看见就等于承诺永不变，而这个结构会随指令集调整。
 
-## 十五条测试
+## 二十七条测试
+
+每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
 
 | 测试 | 作用 |
 |---|---|
@@ -619,21 +638,57 @@ LANGUAGE.md              支持哪些 Python 语法，逐条实测（186 条）
 | `aipy_vm_tests` | 字节码端到端：算术、循环、函数、方法、切片、错误行号、热加载搬运 |
 | `aipy_compiler_parity` | C++ 版与 Python 版编译器产出逐字节相同的字节码，拒绝原因也一致 |
 | `aipy_disasm` | 反汇编器与 C++ 加载器各自解码同一份 `.bc` |
-| `aipy_examples` | 示例与 CPython 逐行比对；六份示例全部打包成 exe 实跑 |
+| `aipy_examples` | 语言示例（`examples/*.py`）与 CPython 逐行比对 + 打包实跑 |
 | `aipy_activity` | `class X(Activity)` 展开路径：字段、增强赋值、方法前向调用 |
 | `aipy_pylib` | 按需链接：链了能调、没链报错、产物注册节里只有真的调用到的函数 |
-| `aipy_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
-| `aipy_system_libs` | `fs`/`os`/`os.path`/`time`/`json` 五库：功能、错误返回值约定、各自的函数级按需 |
-| `aipy_fs_open` | `fs.open` 与 CPython `open` 逐行 + 逐字节对拍（期望值现场跑出来） |
+| `aipy_lib_fs` | `fs`：文件对象、`open`/`input` 两个裸名、函数级按需、示例 |
+| `aipy_lib_os` | `os`：目录操作、失败返回值约定、函数级按需、示例 |
+| `aipy_lib_os_path` | `os.path`：四个查询、失败返回值、函数级按需、示例 |
+| `aipy_lib_time` | `time`：五个函数、格式化、函数级按需、示例 |
+| `aipy_lib_json` | `json`：往返、整数/浮点区分、失败返回 None、函数级按需、示例 |
+| `aipy_lib_sys` | `sys`：`argv()` / `executable()`、函数级按需、示例 |
+| `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
+| `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
+| `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
+| `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
+| `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
+| `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |
+| `aipy_fs_open` | `fs.open` 与 CPython `open` 逐行 + 逐字节对拍（14 组用例） |
+| `aipy_input` | `input()` 与 CPython 逐字节对拍：提示语、行尾、EOF 文案 |
 | `aipy_vm_semantics` | VM 结果与 CPython 逐变量一致 |
-| `aipy_layers` | 边界守护：无界面符号、`Host` 是不透明 `void*` |
-| `aipy_standard` | Design.md 第 4 节：系统库与用户库同一套宏、平台细节集中在 `tools/pcc` |
+| `aipy_layers` | 边界守护：核心无界面符号、系统库只用 Win32 外壳 API、`Host` 是不透明 `void*` |
+| `aipy_standard` | Design.md 第 4 节：系统库与用户库同一套宏、一函数一编译单元、平台细节集中在 `tools/pcc` |
+| `aipy_merged_pylib` | 合并成 `system.pylib` 后：按需仍精确到函数、`<module>.pylib` 仍优先 |
 | `aipy_dist` | `dist/` 发布契约：只有 `.pylib`、`core` 带齐三角色、只用它就能打包 |
 
-`aipy_pylib`、`aipy_threading`、`aipy_system_libs` 里那条「函数级按需」不看
-打包器打印的摘要，而是用 `pcc --linked-info` 读产物 exe 的 `.aipyfn` 节
-——摘要只是打包器自己说点了什么，而节内容是链接器实际合并的结果。这个区别
-踩过：故意注入「全点名」后摘要照旧、测试仍然报通过。
+`aipy_pylib` 与全部 `aipy_lib_*` 里那条「函数级按需」不看打包器打印的摘要，
+而是用 `pcc --linked-info` 读产物 exe 的 `.aipyfn` 节——摘要只是打包器自己
+说点了什么，而节内容是链接器实际合并的结果。这个区别踩过：故意注入「全点名」
+后摘要照旧、测试仍然报通过。
+
+`aipy_merged_pylib` 守的是合并之后最容易丢的一条：`<module>.pylib` 仍优先于
+`system.pylib`。它不靠「构建目录里恰好有一份分库包」（合并之后本来就没有），
+而是现场打一个函数清单为空的覆盖包，断言打包必须失败、删掉后必须恢复。
+
+`aipy_example_linking` 把「按需链接」从口头承诺变成可执行判据：把
+`examples/` 下**每一份**脚本的扩展表（编译器记的「真的调用到的模块.函数」）
+与产物注册节（链接器实际合并出来的）逐条对齐。判据是**恰好**而不是
+**包含**——「产物里有 greet」在整库链接时同样成立，那种断言等于没验。裸名
+要先按链接器的方式解析（`open` → `fs.open`、`input` → `fs.input`），否则这条
+检查会对着正确的产物报 6 项失败，然后没人再看它。
+
+`aipy_cross_obj` 守的是「写完才发现」的那类问题：本项目关 `/GL`（铁律四），
+跨 `.obj` 调用**无法内联**。所以「这个函数放在哪个 `.cpp` 里」直接决定产物
+大小，而代码里完全看不出来。判据不是「禁止跨 obj」（共用层本来就是跨的），
+而是「每个跨 obj 的调用点都被明确分类过」：热循环里的必须 `inline`，只被
+一处调用的必须写明理由——理由写不出来，就说明它只是碰巧在现在的位置。
+
+**体积判据必须看 `.text`，不能看文件大小。** `FileAlignment = 512`，每段的
+`raw` 按 512 向上取整，所以只要某段 virtual size 越过一个边界，文件就跳
+512 字节而代码一字未动。实测 `probe.exe` 曾「涨」512 B，`.text` 却一直是
+481,324——全是对齐填充。用文件大小做回归判据会造出假阳性，让人去追一个不
+存在的问题。同理，**删死代码不会让产物变小**：没人引用的函数根本不会被从
+`.obj` 抽出来。
 
 字节码是**构建期生成**的派生物，不入库。曾经手动放在源码树里，结果改完
 脚本忘了重新生成，测试对着旧字节码报了两次假失败。
