@@ -123,69 +123,88 @@ LOCAL_OK = {
     #
     # 注意 `hitName` 与 `parseColor`：前者给脚本一个可打印的字符串，后者是
     # 属性赋值的颜色解析。两者都只在绑定层调一次，且都不是逐像素路径。
-    'src/libs/ui/src/objects.cpp::unwrapView': '每个接收 view 的方法调一次',
-    'src/libs/ui/src/objects.cpp::wrapView': '每次造控件/查找返回一次',
-    'src/libs/ui/src/objects.cpp::wrapWindow': 'ui.window 调一次（一个进程一个窗口）',
-    'src/libs/ui/src/objects.cpp::wrapPainter': '每次 on_paint 一次',
-    'src/libs/ui/src/color.cpp::parseColor': '每个颜色属性赋值一次',
-    'src/libs/ui/src/color.cpp::formatColor': '每个颜色属性读取一次',
-    'src/libs/ui/src/view.cpp::hitName': 'win.hit_test 一次（把 Hit 翻成脚本名字）',
+    'src/libs/ui/src/script/objects.cpp::unwrapView': '每个接收 view 的方法调一次',
+    'src/libs/ui/src/script/objects.cpp::wrapView': '每次造控件/查找返回一次',
+    'src/libs/ui/src/script/objects.cpp::wrapWindow': 'ui.window 调一次（一个进程一个窗口）',
+    'src/libs/ui/src/script/objects.cpp::wrapPainter': '每次 on_paint 一次',
+    'src/libs/ui/src/painting/color.cpp::parseColor': '每个颜色属性赋值一次',
+    'src/libs/ui/src/painting/color.cpp::formatColor': '每个颜色属性读取一次',
+    'src/libs/ui/src/core/view.cpp::hitName': 'win.hit_test 一次（把 Hit 翻成脚本名字）',
     # 布局资源这条链：每一环都是「一次加载调一次」，没有逐节点循环
-    # （`buildNode` 是递归，不是跨 obj 的循环）。
-    'src/libs/ui/src/resource.cpp::loadResourceLayout':
-        'ui.load 调一次（整个布局只解析一次，结果被脚本持有）',
-    'src/libs/ui/src/resource.cpp::layoutResourceNames':
+    # （`parseCompiledLayout` 的递归读在同一个编译单元里，不是跨 obj 的循环）。
+    'src/libs/ui/src/layout/resource.cpp::loadResourceLayout':
+        'ui.load 调一次（整个布局只读一次，结果被脚本持有）',
+    'src/libs/ui/src/layout/resource.cpp::layoutResourceNames':
         '报错时列「有哪些资源」，只在失败那一刻调一次',
-    'src/libs/ui/src/layout.cpp::parseLayout':
-        'ui.load 内部一次（一段 XML 解析成一棵树）',
-    'src/libs/ui/src/layout.cpp::trim':
-        '每个元素的文本节点一次（不是每个字符）',
-    'src/libs/ui/src/native_win32.cpp::readSelfImage':
+    'src/libs/ui/src/layout/parse.cpp::isCompiledLayout':
+        'ui.load 入口判一次格式；读端内部也用它报「不是编译后的布局」',
+    'src/libs/ui/src/layout/parse.cpp::parseCompiledLayout':
+        'ui.load 调一次（整份布局只读一次，结果被脚本持有）',
+    'src/libs/ui/src/platform/native_win32.cpp::readSelfImage':
         '进程一次（`resource.cpp` 里缓存住整个映像）',
-    'src/libs/ui/src/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',
-    'src/libs/ui/src/native_win32.cpp::runLoop': '每次 show() 一次',
-    'src/libs/ui/src/native_win32.cpp::closeWindow': '每次 close() 一次',
-    'src/libs/ui/src/native_win32.cpp::setTitle': '标题属性变化时一次',
-    'src/libs/ui/src/native_win32.cpp::setTimer': '每次 after() 一次',
-    'src/libs/ui/src/native_win32.cpp::killTimer': '每个定时器到点/取消一次',
-    'src/libs/ui/src/native_win32.cpp::toggleMaximize': '每次点最大化一次',
-    'src/libs/ui/src/native_win32.cpp::minimize': '每次点最小化一次',
-    'src/libs/ui/src/native_win32.cpp::measureText': '每个文本控件量一次（布局阶段）',
+    'src/libs/ui/src/platform/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',
+    'src/libs/ui/src/platform/native_win32.cpp::runLoop': '每次 show() 一次',
+    'src/libs/ui/src/platform/native_win32.cpp::closeWindow': '每次 close() 一次',
+    'src/libs/ui/src/platform/native_win32.cpp::setTitle': '标题属性变化时一次',
+    'src/libs/ui/src/platform/native_win32.cpp::setTimer': '每次 after() 一次',
+    'src/libs/ui/src/platform/native_win32.cpp::killTimer': '每个定时器到点/取消一次',
+    'src/libs/ui/src/platform/native_win32.cpp::toggleMaximize': '每次点最大化一次',
+    'src/libs/ui/src/platform/native_win32.cpp::minimize': '每次点最小化一次',
+    'src/libs/ui/src/platform/native_win32.cpp::measureText': '每个文本控件量一次（布局阶段）',
     # ── 绘制后端（native_gdiplus.cpp）──
     #
     # 这些是「窗口层与绘制层」拆开之后必然出现的单调用点：`native_win32.cpp`
     # 是唯一知道自己有一帧要重画的地方，所以离屏目标与图标句柄的四个入口都
     # 只有它一个调用者。**拆开的价值不在调用次数**，而在「换绘制后端不用动
     # 窗口层」——合并回窗口层等于把那条边界重新抹掉。
-    'src/libs/ui/src/native_gdiplus.cpp::createOffscreen':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::createOffscreen':
         '窗口层建窗口时一次（绘制层的生命周期入口）',
-    'src/libs/ui/src/native_gdiplus.cpp::destroyOffscreen':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::destroyOffscreen':
         '窗口层销毁时一次（与 createOffscreen 成对）',
-    'src/libs/ui/src/native_gdiplus.cpp::resizeOffscreen':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::resizeOffscreen':
         '每次 WM_SIZE 一次（不是逐个控件）',
-    'src/libs/ui/src/native_gdiplus.cpp::presentOffscreen':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::presentOffscreen':
         '每次重画一次（整帧，不分脏区）',
-    'src/libs/ui/src/native_gdiplus.cpp::measureText':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::measureText':
         '每个文本控件量一次（布局阶段）',
-    'src/libs/ui/src/native_gdiplus.cpp::lineHeight':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::lineHeight':
         '每次文本布局一次（不是每个字）',
-    'src/libs/ui/src/native_gdiplus.cpp::imageSize':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::imageSize':
         '造图标时一次（取位图内在尺寸）',
-    'src/libs/ui/src/native_gdiplus.cpp::platformIcon':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::platformIcon':
         '设置窗口图标时一次（换图标时）',
-    'src/libs/ui/src/native_gdiplus.cpp::rasterizeIcon':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::rasterizeIcon':
         '设置窗口图标时一次（矢量图标渲成 HICON）',
-    'src/libs/ui/src/native_gdiplus.cpp::destroyPlatformIcon':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::destroyPlatformIcon':
         '换图标/销毁窗口时一次（与 platformIcon 成对）',
-    'src/libs/ui/src/native_gdiplus.cpp::ensureRuntime':
+    'src/libs/ui/src/platform/native_gdiplus.cpp::ensureRuntime':
         '每进程一次（幂等，后续是读一个 bool）',
     # 图标：内置几何与资源加载是两个编译单元，各自只有一个上游。
-    'src/libs/ui/src/icon.cpp::iconSourceName':
+    'src/libs/ui/src/icons/icon.cpp::iconSourceName':
         '属性读取时一次（把 Source 翻成脚本名字）',
-    'src/libs/ui/src/icon_resource.cpp::loadIconResource':
+    'src/libs/ui/src/icons/icon_resource.cpp::loadIconResource':
         'ui.icon 调一次（`icon.cpp` 的两条造图标路径共用）',
-    'src/libs/ui/src/icon_resource.cpp::parseSvgIcon':
+    'src/libs/ui/src/icons/icon_resource.cpp::parseSvgIcon':
         '每个 SVG 图标解析一次（结果缓存在 Icon 里）',
+    # 主题：两套调色板只在启动时各造一份，之后的读取都走引用。
+    'src/libs/ui/src/core/theme.cpp::defaultTheme':
+        'View::theme 兜底时一次（返回静态实例的引用，不是每次造一份）',
+    'src/libs/ui/src/core/theme.cpp::themeByName':
+        '设置主题属性时一次（结果存进 View 的指针，绘制不再查名字）',
+    # 编辑类文本的度量：每次插入点重排一次（不是每个码点一次）。
+    'src/libs/ui/src/platform/native_gdiplus.cpp::advanceText':
+        '每次文本框重排一次（整串推进量，不是逐字）',
+    'src/libs/ui/src/platform/native_gdiplus.cpp::runOffsets':
+        '每次文本/字号变化时一次（结果缓存在 Input 里）',
+    # 剪贴板：每次 Ctrl+C/X/V（或脚本调 copy/paste）一次，不在循环里。
+    'src/libs/ui/src/platform/native_win32.cpp::clipboardText':
+        '每次粘贴一次（Ctrl+V 或 paste()）',
+    'src/libs/ui/src/platform/native_win32.cpp::setClipboardText':
+        '每次复制/剪切一次（Ctrl+C/X 或 copy()/cut()）',
+    # 指针形状：每次 `WM_SETCURSOR` 一次。看起来像热路径，但那条消息只在
+    # 鼠标移动且命中区变化时来，而且它本身就是「回答这一次用什么光标」。
+    'src/libs/ui/src/platform/native_win32.cpp::setCursor':
+        '每次 WM_SETCURSOR 一次（系统问「这里用什么光标」，必须现答）',
 }
 
 # ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──

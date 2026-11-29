@@ -241,6 +241,47 @@ target_include_directories(pcc PRIVATE
 # 只有 pcc 需要它——VM 侧不解 ZIP。
 add_subdirectory(third_party/7z)
 target_link_libraries(pcc PRIVATE aipy_deflate)
+
+# ── 布局编译器 ──
+#
+# 布局 XML 在**构建期**编译成二进制，运行期只读二进制。理由见
+# `tools/layoutc/include/layoutc/format.h` 的文件头：XML 里那些「猜」的事
+# （别名、数字与布尔、简写展开）全是编译期的决定，而它们错的时候症状最差
+# ——打包成功、界面也出来，只是某一块不对。
+#
+# 两个入口共用同一份编译器代码，不是靠 `pcc` 去 spawn 一个兄弟 exe：
+#
+#     pcc --exe app.py app.exe        自动编译 assets/*.xml 再嵌进产物
+#     layoutc assets/main.xml main.bin 单独编译，可 dump 出来肉眼比对
+#
+# 静态链接同一份 .obj 而不是「按路径找 layoutc.exe」：后者要决定「在构建
+# 目录、dist 目录、被挪走时分别去哪里找」，而每一种都是一类新的失败模式
+# （找不到时报什么、报告里怎么写）。这些都与「布局能不能编译」无关。
+#
+# 这个库只依赖标准库（与 pcc 同一条约束）：它在构建期跑，不需要 VM。
+add_library(aipy_layoutc STATIC
+  tools/layoutc/src/compiler.cpp
+  tools/layoutc/src/vocabulary.cpp
+)
+target_include_directories(aipy_layoutc PUBLIC tools/layoutc/include)
+if(MSVC)
+  # 与 aipy 同一条理由（铁律四）：/GL 的产物要 c2.dll 才能链接，而它会被
+  # 链进 pcc、pcc 又被拷进 dist/。关掉只是为了与其余产物保持一致。
+  target_compile_options(aipy_layoutc PRIVATE $<$<CONFIG:Release>:/GL->)
+  target_link_options(aipy_layoutc PRIVATE $<$<CONFIG:Release>:/LTCG:OFF>)
+endif()
+target_link_libraries(pcc PRIVATE aipy_layoutc)
+
+# 可独立运行的布局编译器。存在的理由见
+# `tools/layoutc/src/main.cpp` 的文件头：让「XML 在运行期不存在」这件事
+# 有一个能看见、能验证的工具，而不是只在 pcc 内部偷偷发生。
+add_executable(layoutc tools/layoutc/src/main.cpp)
+target_link_libraries(layoutc PRIVATE aipy_layoutc)
+if(MSVC)
+  target_compile_options(layoutc PRIVATE $<$<CONFIG:Release>:/GL->)
+  target_link_options(layoutc PRIVATE $<$<CONFIG:Release>:/LTCG:OFF>)
+endif()
+
 if(WIN32)
   # 读 Windows SDK 的安装位置（注册表 KitsRoot10）。advapi32 是 RegOpenKeyExW
   # 所在的库——SDK 装在非默认盘时，不读注册表就找不到 kernel32.lib。
@@ -508,27 +549,84 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_tray/src/fn_quit.cpp
   src/libs/os_tray/src/fn_notify.cpp
   # ui：属性驱动的自绘界面（View 树 + 原生窗口，GDI+ 后端）
-  src/libs/ui/src/module.cpp
-  src/libs/ui/src/view.cpp
-  src/libs/ui/src/color.cpp
-  src/libs/ui/src/window.cpp
-  src/libs/ui/src/objects.cpp
-  src/libs/ui/src/layout.cpp
-  src/libs/ui/src/resource.cpp
-  src/libs/ui/src/native_win32.cpp
-  src/libs/ui/src/native_gdiplus.cpp
-  src/libs/ui/src/path.cpp
-  src/libs/ui/src/icon.cpp
-  src/libs/ui/src/icon_resource.cpp
-  src/libs/ui/src/fn_icon.cpp
-  src/libs/ui/src/fn_icons.cpp
-  src/libs/ui/src/fn_view.cpp
-  src/libs/ui/src/fn_group.cpp
-  src/libs/ui/src/fn_label.cpp
-  src/libs/ui/src/fn_button.cpp
-  src/libs/ui/src/fn_input.cpp
-  src/libs/ui/src/fn_window.cpp
-  src/libs/ui/src/fn_load.cpp
+  #
+  # 分层按「谁改它」分，不按文件大小分：
+  #   core/       基类语义（树、几何、布局、命中、事件、主题、窗口）
+  #   widgets/    每个控件一个文件，一个类一个编译单元
+  #   painting/   颜色、路径——纯数据，没有平台与画布
+  #   platform/   两个后端：窗口（Win32）与绘制（GDI+）
+  #   icons/      字形 / 位图 / 矢量三种图标来源
+  #   xml/        布局解析与资源读取
+  #   script/     kObject 绑定层；fn/ 下每个导出函数一个编译单元
+  #
+  # `fn_*.cpp` 一函数一文件是硬要求（见 AGENTS.md 铁律）：按需链接的粒度是
+  # `.obj`，几行写在同一个 obj 里就会一起被抽进产物。
+  src/libs/ui/src/core/module.cpp
+  src/libs/ui/src/core/theme.cpp
+  src/libs/ui/src/core/view.cpp
+  src/libs/ui/src/core/view_kit.cpp
+  src/libs/ui/src/core/window.cpp
+  src/libs/ui/src/painting/color.cpp
+  src/libs/ui/src/painting/path.cpp
+  src/libs/ui/src/layout/resource.cpp
+  src/libs/ui/src/layout/parse.cpp
+  src/libs/ui/src/icons/icon.cpp
+  src/libs/ui/src/icons/icon_resource.cpp
+  src/libs/ui/src/platform/native_win32.cpp
+  src/libs/ui/src/platform/native_gdiplus.cpp
+  src/libs/ui/src/script/objects.cpp
+  src/libs/ui/src/widgets/group.cpp
+  src/libs/ui/src/widgets/label.cpp
+  src/libs/ui/src/widgets/button.cpp
+  src/libs/ui/src/widgets/input.cpp
+  src/libs/ui/src/widgets/option.cpp
+  src/libs/ui/src/widgets/radio_group.cpp
+  src/libs/ui/src/widgets/progress.cpp
+  src/libs/ui/src/widgets/slider.cpp
+  src/libs/ui/src/widgets/combo.cpp
+  src/libs/ui/src/widgets/groupbox.cpp
+  src/libs/ui/src/widgets/tag.cpp
+  src/libs/ui/src/widgets/divider.cpp
+  src/libs/ui/src/widgets/image.cpp
+  src/libs/ui/src/widgets/choice.cpp
+  src/libs/ui/src/widgets/breadcrumb.cpp
+  src/libs/ui/src/widgets/list.cpp
+  src/libs/ui/src/widgets/scrollview.cpp
+  src/libs/ui/src/widgets/treeview.cpp
+  src/libs/ui/src/widgets/tabview.cpp
+  src/libs/ui/src/widgets/statusbar.cpp
+  src/libs/ui/src/widgets/buttonbar.cpp
+  src/libs/ui/src/widgets/sidepanel.cpp
+  src/libs/ui/src/script/fn/app/fn_window.cpp
+  src/libs/ui/src/script/fn/app/fn_themes.cpp
+  src/libs/ui/src/script/fn/icon/fn_icon.cpp
+  src/libs/ui/src/script/fn/icon/fn_icons.cpp
+  src/libs/ui/src/script/fn/resource/fn_load.cpp
+  src/libs/ui/src/script/fn/fn_view.cpp
+  src/libs/ui/src/script/fn/fn_group.cpp
+  src/libs/ui/src/script/fn/fn_label.cpp
+  src/libs/ui/src/script/fn/fn_button.cpp
+  src/libs/ui/src/script/fn/fn_input.cpp
+  src/libs/ui/src/script/fn/fn_password_box.cpp
+  src/libs/ui/src/script/fn/fn_checkbox.cpp
+  src/libs/ui/src/script/fn/fn_radio.cpp
+  src/libs/ui/src/script/fn/fn_radio_group.cpp
+  src/libs/ui/src/script/fn/fn_progress.cpp
+  src/libs/ui/src/script/fn/fn_slider.cpp
+  src/libs/ui/src/script/fn/fn_combo.cpp
+  src/libs/ui/src/script/fn/fn_groupbox.cpp
+  src/libs/ui/src/script/fn/fn_tag.cpp
+  src/libs/ui/src/script/fn/fn_divider.cpp
+  src/libs/ui/src/script/fn/fn_image.cpp
+  src/libs/ui/src/script/fn/fn_list.cpp
+  src/libs/ui/src/script/fn/fn_scroll.cpp
+  src/libs/ui/src/script/fn/fn_tree.cpp
+  src/libs/ui/src/script/fn/fn_tabview.cpp
+  src/libs/ui/src/script/fn/fn_statusbar.cpp
+  src/libs/ui/src/script/fn/fn_buttonbar.cpp
+  src/libs/ui/src/script/fn/fn_breadcrumb.cpp
+  src/libs/ui/src/script/fn/fn_choice.cpp
+  src/libs/ui/src/script/fn/fn_sidepanel.cpp
   # 共用层：路径转换、存在性判断、换行归一。以 OBJECT 库编进来——
   # 静态库之间不传递，做成独立 STATIC 会 LNK2001。
   $<TARGET_OBJECTS:aipy_fsutil>
@@ -550,7 +648,11 @@ add_library(aipy_pylib_system STATIC ${AIPY_SYSTEM_LIBRARY_SOURCES})
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/os_tray/include src/libs/os_fileassoc/include
-         src/libs/threading/include src/libs/ui/include)
+         src/libs/threading/include src/libs/ui/include
+  # ui 的源码分成 core/ widgets/ platform/ … 之后，内部头用
+  # `#include "core/view_kit.h"` 这种从 src 起算的写法——一条相对路径
+  # 在 `widgets/` 与 `platform/` 里必须指向同一个文件。
+  PRIVATE src/libs/ui/src)
 target_link_libraries(aipy_pylib_system PRIVATE aipy)
 
 if(MSVC)
@@ -883,13 +985,18 @@ add_custom_target(aipy_dist ALL
           ${AIPY_DIST_DIR}/os.fileassoc.pylib
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           $<TARGET_FILE:pcc> ${AIPY_DIST_DIR}/pcc.exe
+  # 布局编译器单独发一份。`pcc --exe` 已经内置同一份代码，所以它不是
+  # 「打包必需」——但它让「XML 只存在于构建期」这件事有一个能看见、能单独
+  # 跑、能把产物 dump 出来的工具。作者只想改一份布局时，不必打整个包。
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:layoutc> ${AIPY_DIST_DIR}/layoutc.exe
   # `.pylib` 从构建目录拷过来：构建期已经打好了，dist 只是搬运。
   # 只拷要发布的那些（text 是测试夹具，不进 dist）。
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${AIPY_DIST_PYLIB_ARCHIVES} ${AIPY_DIST_DIR}/lib/
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
           ${AIPY_CORE_ARCHIVE} ${AIPY_DIST_DIR}/lib/core.pylib
-  DEPENDS pcc aipy_pylibs aipy_core_pylib
+  DEPENDS pcc layoutc aipy_pylibs aipy_core_pylib
           ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
   COMMENT "拷贝发布件到 ${AIPY_DIST_DIR}"
   VERBATIM)

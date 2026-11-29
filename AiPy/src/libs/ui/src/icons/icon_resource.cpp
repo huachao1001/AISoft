@@ -14,12 +14,12 @@
 //
 // PNG/JPG 的解码是平台的事（WIC），所以它走 `native::loadImage`。这里只负责
 // 「从资源区取出字节」与「按后缀选路」。
-#include "icon_internal.h"
+#include "icons/icon_internal.h"
 
 #include "aipy/bytecode.h"
 
-#include "native.h"
-#include "resource_internal.h"
+#include "platform/native.h"
+#include "layout/resource_internal.h"
 
 #include <cctype>
 #include <cmath>
@@ -692,6 +692,20 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
     if (tag.name == "svg") {
       sawSvg = true;
       gridOf(tag, &gridWidth, &gridHeight);
+      // 根元素上的 `fill="none"` 也要认，而且要认成**整体**的描边开关。
+      //
+      // 真实踩到的形态是 `logo.svg`：作者在 `<svg ... fill="none">` 上写一次，
+      // 下面三条 `<path>` 都不再重复。早先只有 `<path>` 分支看 fill，于是这份
+      // 图标被判成「填充」，画出来是一个实心黑块——而 SVG 文件本身完全正确。
+      //
+      // 这是最常见的一种写法（Feather / Lucide 全套图标都是这个形状），漏掉
+      // 它等于「大多数现成 SVG 都画错」。
+      const std::string fill = attributeOf(tag, "fill");
+      if (fill == "none") sawFillNone = true;
+      if (!fill.empty() && fill != "none" && fill != "currentColor") {
+        *error = origin + ": <svg> 的 fill 不支持（颜色由控件前景色决定）";
+        return IconPtr();
+      }
       continue;
     }
 

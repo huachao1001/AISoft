@@ -13,10 +13,17 @@
 #include "pcc/frontend/parser.h"
 #include "pcc/shell/disasm.h"
 
+// 布局编译器。pcc 静态链同一份代码，而不是去 spawn 一个兄弟 exe——
+// 理由见 CMakeLists.txt 里「布局编译器」那一段。
+#include "layoutc/compiler.h"
+
+#include "aipy/bytecode.h"
+
 #include <windows.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -114,7 +121,20 @@ std::vector<std::string> extensionModules(const Program& program) {
 //
 // 名字是**文件名去掉扩展名**（与 AiUI/PyUI 的布局名一致），递归子目录时
 // 用 `/` 连接（`pages/main`）。扩展名不进名字，所以 `main.xml` 就是
-// `main`——脚本里写 `ui.load("main")`，换实现格式（XML→JSON）时脚本不用改。
+// `main`——脚本里写 `ui.load("main")`。
+//
+// ── XML 在这里编译，不进产物 ──
+//
+// `.xml` 一律当场编成二进制布局再嵌。理由见 `layout/format.h` 与
+// `tools/layoutc`：XML 里的别名、数字与布尔、简写展开全是编译期的决定，
+// 而留到运行期就得在库里带一个解析器＋两张别名表＋一套类型猜测，且那些
+// 猜错的症状是「打包成功、界面出来、只少一块」。
+//
+// **不做「XML 原样放进去、运行期再解析」的回退。** 那条路让运行期必须
+// 永久保留 XML 概念，而两条路径并存时「哪条在生效」取决于资源内容——
+// 那是最难查的一类差异（同一个包在旧版本看着对、新版本错了）。
+//
+// 其余扩展名（`.svg` / `.png`）原样搬：它们是数据，不是布局。
 std::vector<std::pair<std::string, std::string>> collectResources(
     const std::string& script, std::string* error) {
   std::vector<std::pair<std::string, std::string>> resources;
@@ -151,6 +171,22 @@ std::vector<std::pair<std::string, std::string>> collectResources(
         *error = "cannot read resource " + path;
         return {};
       }
+
+      // 布局：编译成二进制。扩展名判断用原始文件名（`stripExtension` 之
+      // 后名字已经不带扩展名了）。
+      if (extensionOf(entry) == ".xml") {
+        const std::string source(reinterpret_cast<const char*>(bytes.data()),
+                                 bytes.size());
+        std::vector<std::uint8_t> compiled;
+        // origin 用相对 assets/ 的路径：报错时作者要照着它去改文件，而
+        // 打包机上的绝对路径在别的机器上没有意义。
+        if (!layoutc::compileLayout(source, "assets/" + name, &compiled,
+                                    error)) {
+          return {};
+        }
+        bytes = std::move(compiled);
+      }
+
       resources.emplace_back(
           name, std::string(reinterpret_cast<const char*>(bytes.data()),
                             bytes.size()));
@@ -297,6 +333,57 @@ bool takeOption(std::vector<std::string>* args, const std::string& flag,
   return false;
 }
 
+// 打出每份资源的前 n 个字节（可打印字符原样，其余打成点）。
+//
+// 这条输出的唯一用途是「看产物里到底是哪种格式」：编译后的布局以
+// `AIPYLAY1` 开头，XML 原文以 `<` 开头。资源清单本身对两者都通过，所以
+// 需要一个直接看内容的手段——而把它做成断言友好的单行，比让测试去解析
+// 整个 exe 便宜得多。
+//
+// `--dump <name>` 换成完整内容，用 base64 打出来。为什么要 base64 而不是
+// 原样写：产物是二进制，stdout 走文本管道时会按控制台的代码页转一遍，
+// 那会静默改掉字节。base64 是「原样搬运」的唯一稳妥形状。
+bool printResourceHeads(const std::string& path,
+                        const std::vector<std::pair<std::string, std::uint32_t>>&
+                            resources,
+                        std::uint32_t headBytes, const std::string& dumpName) {
+  for (const auto& entry : resources) {
+    if (!dumpName.empty() && entry.first != dumpName) continue;
+    std::vector<std::uint8_t> body;
+    if (!readResourceContent(path, entry.first, &body)) {
+      std::printf("%s (missing)\n", entry.first.c_str());
+      continue;
+    }
+    if (!dumpName.empty()) {
+      std::printf("%s %u\n", entry.first.c_str(),
+                  static_cast<unsigned>(body.size()));
+      static const char kDigits[] =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      for (std::size_t at = 0; at < body.size(); at += 3) {
+        const std::uint32_t a = body[at];
+        const std::uint32_t b = at + 1 < body.size() ? body[at + 1] : 0;
+        const std::uint32_t c = at + 2 < body.size() ? body[at + 2] : 0;
+        const std::uint32_t triple = (a << 16) | (b << 8) | c;
+        std::putchar(kDigits[(triple >> 18) & 0x3F]);
+        std::putchar(kDigits[(triple >> 12) & 0x3F]);
+        std::putchar(at + 1 < body.size() ? kDigits[(triple >> 6) & 0x3F] : '=');
+        std::putchar(at + 2 < body.size() ? kDigits[triple & 0x3F] : '=');
+      }
+      std::putchar('\n');
+      continue;
+    }
+    std::printf("%s ", entry.first.c_str());
+    const std::uint32_t count = std::min<std::uint32_t>(
+        headBytes, static_cast<std::uint32_t>(body.size()));
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto ch = static_cast<unsigned char>(body[i]);
+      std::printf("%c", (ch >= 0x20 && ch < 0x7F) ? static_cast<char>(ch) : '.');
+    }
+    std::printf("\n");
+  }
+  return true;
+}
+
 }  // namespace
 
 int runCommandLine(const std::vector<std::string>& args) {
@@ -312,8 +399,44 @@ int runCommandLine(const std::vector<std::string>& args) {
                  "  pcc --unbundle <app.exe> <out.bc>\n"
                  "  pcc --linked-info <app.exe>\n"
                  "  pcc --resources <app.exe>\n"
-                 "  pcc --pylib-info <module.pylib>\n");
+                 "  pcc --layout <layout.xml> <out.bin>\n"
+                 "  pcc --pylib-info <module.pylib>\n"
+                 "\n"
+                 "布局编译：`pcc --exe` 会把脚本旁边 assets/*.xml 编成二进制"
+                 "布局后嵌入；\n"
+                 "`pcc --layout` 单独编一份，便于检查；也可用 layoutc.exe。\n");
     return 2;
+  }
+
+  // 单独编译一份布局。
+  //
+  // 为什么 pcc 也要有这条：`--exe` 里的编译是隐式的——作者改完 XML 想知道
+  // 「错在第几行」，最直接的办法是只编这一个文件，而不是打整个包再看报错。
+  // 两条入口共用同一份编译器代码（`layoutc::compileLayout`），所以它们的
+  // 报错一字不差。
+  if (args[0] == "--layout") {
+    if (args.size() < 3) {
+      std::fprintf(stderr, "usage: pcc --layout <layout.xml> <out.bin>\n");
+      return 2;
+    }
+    std::string source;
+    if (!readFileText(args[1], &source)) {
+      std::fprintf(stderr, "cannot read %s\n", args[1].c_str());
+      return 2;
+    }
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    if (!layoutc::compileLayout(source, args[1], &bytes, &error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return 1;
+    }
+    if (!writeFileBytes(args[2], bytes)) {
+      std::fprintf(stderr, "cannot write %s\n", args[2].c_str());
+      return 2;
+    }
+    std::printf("%s -> %s (%u bytes)\n", args[1].c_str(), args[2].c_str(),
+                static_cast<unsigned>(bytes.size()));
+    return 0;
   }
 
   if (args[0] == "--info") {
@@ -334,13 +457,32 @@ int runCommandLine(const std::vector<std::string>& args) {
   if (args[0] == "--resources") {
     // 列出打包产物里的资源名。存在的理由与 `--linked-info` 相同：
     // 「打包器说它收了」不是证据，「产物里真的有什么」才是。
-    if (args.size() < 2) {
-      std::fprintf(stderr, "usage: pcc --resources <app.exe>\n");
+    //
+    // `--head <n>` 额外打出每份资源的前 n 个字节（按可打印字符，不可打印的
+    // 打成点）。为什么需要：判断「产物里是编译后的布局还是 XML 原文」只能看
+    // 头几个字节，而「资源在不在」这条判据对两种形态都成立——它正好盖不住
+    // 这次要守的那件事。
+    std::uint32_t headBytes = 0;
+    std::vector<std::string> rest(args.begin(), args.end());
+    bool missing = false;
+    std::string headText;
+    if (takeOption(&rest, "--head", &headText, &missing)) {
+      headBytes = static_cast<std::uint32_t>(std::strtoul(headText.c_str(),
+                                                          nullptr, 10));
+    }
+    std::string dumpName;
+    if (takeOption(&rest, "--dump", &dumpName, &missing)) {
+      // 完整内容用 base64 打（见 printResourceHeads 的理由）。
+    }
+    if (rest.size() < 2) {
+      std::fprintf(stderr,
+                   "usage: pcc --resources <app.exe> [--head <n>] "
+                   "[--dump <name>]\n");
       return 2;
     }
     std::vector<std::pair<std::string, std::uint32_t>> resources;
-    if (!readResources(args[1], &resources)) {
-      std::fprintf(stderr, "cannot read %s\n", args[1].c_str());
+    if (!readResources(rest[1], &resources)) {
+      std::fprintf(stderr, "cannot read %s\n", rest[1].c_str());
       return 1;
     }
     if (resources.empty()) {
@@ -348,6 +490,10 @@ int runCommandLine(const std::vector<std::string>& args) {
       // 让 `--resources` 在没资源时是一行提示。
       std::printf("(no resources)\n");
       return 0;
+    }
+    if (headBytes > 0 || !dumpName.empty()) {
+      return printResourceHeads(rest[1], resources, headBytes, dumpName) ? 0
+                                                                        : 1;
     }
     for (const auto& entry : resources) {
       std::printf("%s %u\n", entry.first.c_str(), entry.second);

@@ -328,9 +328,233 @@ win.edgeless = True        # 真无边框：WS_POPUP，边框样式位全删
 | `dashboard` | 系统的（`system_frame` 默认 True） | 布局来自 XML、`weight`、输入框、`on_paint` |
 | `titlebar` | 自己拼的（`system_frame = False`） | 三种图标来源、`role` 自带外观、悬停红底白叉、贴靠浮层 |
 
-**不做脏区优化**，整窗重画。900x620 在 GDI+ 上是零点几毫秒，而脏区写错的
-症状是「某个角落停在旧画面上」——只在特定悬停路径出现，极难复现。先要
-正确，再谈优化。
+**口号是「先要正确」，但「每帧画两遍」不属于正确。** 整窗重画本身不慢
+（900x620 在 DIB 段 + 字体缓存之后约 7ms），真正的问题在下一节：
+`invalidate()` 挂的脏区与手动 `presentOffscreen` 并存时，同一帧会画两遍。
+脏矩形（局部重绘）依然没有做——它写错的症状是「某个角落停在旧画面上」，
+只在特定悬停路径出现，极难复现。已经做到的是**一帧一次**。
+
+### 像素对齐：`PixelOffsetModeHalf` 与「半像素内收」必须成对
+
+GDI+ 默认（`PixelOffsetModeDefault`）把坐标当像素的**左上角**。而
+`strokeRoundRect` 为了让 1px 描边完整落进控件矩形里，把路径**内收半个线宽**
+（这是 AiUI 的做法，也是必需的——不收的话半条线会画到矩形外，被裁掉一半）。
+
+两者叠在一起就出问题：路径落在 X.5 上，1px 线跨在两行像素之间各占一半覆盖，
+画面上是一条**两行宽的浅灰**而不是一行实色。实测同一圆角矩形、1px、#D0D5DD、
+底色 #F7F7F7：
+
+| PixelOffsetMode | 结果 |
+|---|---|
+| `Default` + 内收 0.5 | 两行都是 `E7EAEE`（各 ~46% 覆盖） |
+| `Half` + 内收 0.5 | 一行 `208,213,221` = 原色（100% 覆盖） |
+
+`Half` 把坐标当像素**中心**，正好抵消那半个线宽的内收。填充也一起变干净：
+`fillRoundRect` 在整数坐标上不再多出半格抗锯齿边（`Default` 下会，实测边缘
+多一行 `146,177,245`）。
+
+所以 `presentOffscreen` 必须 `SetPixelOffsetMode(PixelOffsetModeHalf)`。
+漏了它的症状就是用户报的「灰色边框线条看起来模糊」——线本身没错，是被劈成了
+两行。`rasterizeIcon` 里不需要：那是独立的 32×32 位图，不经过这条路径。
+
+### 强调色只能有一个：`inputFocus` 就是 `accent`
+
+`Theme` 里 `inputFocus` 与 `accent` 曾经是两个值（`#60A5FA` vs `#2563EB`）。
+单个控件看着都没问题，**一屏里就有两种蓝**——进度条、滑块、选中卡、主按钮
+都是 `accent`，只有输入框聚焦、勾选框用浅的那个。用户的原话是「输入框边框的
+蓝色要深一些，参考 AiZip 的配色」。
+
+AiZip 的生成主题（`aiui_themes.cpp`）只覆盖 `controlBorder` / `accent` 那一组，
+`inputFocus` 留在浅色默认值上，两条路就分叉了。修法是让 `inputFocus` 取同一个
+值：**改 `accent` 时它跟着变**。判据是截图里出现的蓝要收敛成一个——按「突出
+的蓝」统计时只剩 `#2563EB`（其余是 ClearType 的边缘色）。
+
+示例也不能自己造色：主按钮写 `style="primary"` 而不是
+`background="#1E88E5"`——写死一份十六进制就等于在示例里另造一种蓝，而旁边
+每一个控件都用主题那个值。
+
+### 按下态是外观，不是行为：`takesPress()`
+
+按钮按住时底色要压深一档。早先 `View::dispatchMouseDown` 里那句
+`takesPress = onMouseDown || onClick || takesFocus() || !role.empty()` 意味着
+**没绑 `on_click` 的按钮连按下态都进不去**——回调照跑不误的按钮反而有反馈，
+只用来展示的按钮按住毫无变化。「按钮点击没有反馈」有一部分就是这条。
+
+所以 `takesPress()` 抽成虚函数，`Button` 覆写返回 `true`：按下态与「脚本有没有
+绑事件」无关。判据在 `check_ui.py`：`press_down:True` / `press_up:False`，
+并且**显式底色**的按钮同样要成立（`ownfill_hover` / `ownfill_down`）。
+
+同一个缺陷还有另一半：`resolvePalette` 里是「先算三态，再无条件
+`*fill = background`」，于是写了 `background` 的按钮三态同色。现在显式底色
+只当**基准**，悬停/按下由它派生两档。
+
+### 圆角块不能有 90° 直角：`borderRadius` 与自己的半径要同步
+
+`ChoiceCard` 自己按 `cardRadius` 画圆角底色，而基类 `View::draw` 在
+`background != kNoColor || backgroundRole != nullptr` 时**先铺一层底**——它只看
+`borderRadius`，为 0 就 `fillRect`。于是下面多出一个直角矩形，四个角各留一个
+90° 白角。看起来像圆角算错了，实际是底下多画了一个方形。
+
+所以构造里 `borderRadius = cardRadius`，改 `card_radius` 时一起改。
+
+同类还有 `GroupBox` 的标题底色：为了盖掉穿过文字的那段边框线，它铺一块底色，
+早先用 `fillRect`（直角）压在圆角框上。必须用与边框相同的半径
+（`fillRoundRect`）。
+
+### 帧时钟：`SetTimer` 到不了 16ms，只有高精度可等待定时器可以
+
+「进度条动画卡顿」被查了三轮，前两轮的结论都是错的。实测出来的地面真值
+（dashboard 960x720，空闲、只跑动画）：
+
+| 做法 | 帧间隔 |
+|---|---|
+| `SetTimer(16)` | **25.04ms**，max 46ms |
+| `timeBeginPeriod(1)` + `SetTimer(16)` | 仍是 25ms |
+| 可合并定时器（`SetCoalescableTimer`） | 仍是 25ms |
+| `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` + 等待线程 | **16.25ms**，max 20ms |
+
+`SetTimer` 的 16ms 请求会被系统向它自己的时钟粒度上取整成 25ms——这不是
+`timeBeginPeriod` 能修的，那个开关影响的是睡眠与超时的精度，不是
+`WM_TIMER` 的合并策略。`SetCoalescableTimer` 更差（合并是它的目的）。
+
+所以帧时钟是一个**独立的等待线程**：`CreateWaitableTimerExW` 建一个高精度
+可等待定时器，线程 `WaitForMultipleObjects`（定时器 + 一个退出事件），到点
+`PostMessage(kFrameTickMessage)` 给窗口线程。消息里不带任何数据——真正的
+「第几帧」由窗口线程按消息到达时刻算，所以线程抖动不会传进动画相位。
+
+`kFrameTickMessage = WM_APP + 0x3FFF`：错误码区间的值只为了一眼看出来源，
+脚本自己的定时器 id 从 1 开始，两者不会撞。`kFrameTickCeiling = 60` 是
+「超过这个周期的定时器不值得为它拉高精度」的界。
+
+**为什么要单独一个线程而不是 `WM_TIMER` + 忙等**：等待线程在
+`WaitForMultipleObjects` 上阻塞，CPU 占用为零；忙等会吃掉一个核。
+
+### 一帧只能画一次：`repaint` 末尾必须 `ValidateRect`
+
+这一条是「鼠标在界面上移动时掉帧」的真正根因。
+
+`invalidate()` 做的是 `InvalidateRect(hwnd, nullptr, FALSE)`——它挂一个待
+重画区，等系统派发 `WM_PAINT` 才消费。而消息处理路径（定时器、按键、鼠标）
+在 `invalidate()` 之后**直接**调 `presentOffscreen` 把画面推上去。于是：
+
+```
+1. 定时器到点 → invalidate() 挂脏区 → repaint() 画一遍
+2. 消息处理返回 → 系统看见脏区 → WM_PAINT → repaint() 再画一遍
+```
+
+实测：61.5fps 的动画对应 **124 次/秒**的整窗绘制，正好是两倍。空闲时那多出来
+的一遍只是白烧 CPU；鼠标移动时每一帧又带一轮重画，两股叠在一起，帧间隔从
+16.2ms 涨到 22ms+、CPU 从 3.1% 涨到 33.6%。
+
+修法是 `repaint()` 末尾 `ValidateRect(handle, nullptr)`：内容刚刚真的整窗画
+过了，脏区确实不存在。安全性来自单线程——绘制期间不会有别的消息进来再挂
+一个脏区。
+
+实测（dashboard，鼠标在进度条上来回扫）：
+
+| | 绘制/秒 | 压力下 CPU | `over20` |
+|---|---|---|---|
+| 修前 | 124 | 33.6% | 2~5 / 19 帧 |
+| 修后 | 61 | 3.1% | 0~1 / 19 帧 |
+
+**拖动滑块**那条路也是同一个病：每条 `WM_MOUSEMOVE` 改 `value` →
+`invalidate()` → 整窗重画，鼠标消息的频率（125~250/s）远高于一帧能画完的
+速度，重画把消息队列占满、动画定时器被挤后。现在每条移动仍然重画（正确性
+要求的），但不再有第二遍，帧间隔回到 16.2ms。
+
+`timeBeginPeriod` 因此**完全不需要**了：帧时钟不用 `WM_TIMER`，代码里已经
+没有那个调用。
+
+另一半原因在脚本侧：`phase` 必须按 `time.monotonic()` 的真实间隔推进，不能按
+固定步长。dt 要夹住（1..64ms）——窗口被拖动或最小化时消息循环会憋很久，一帧
+吃下两秒会让色带瞬移。
+
+**离屏位图必须是 DIB 段，不是 DDB。** `CreateCompatibleBitmap` 拿到的是
+设备相关位图，GDI+ 每次绘制都要过一遍转换：实测 `draw` 22.8ms →
+`CreateDIBSection` 之后 14.5ms。
+
+**`Font` 必须按（字体族、字号、粗体）缓存。** GDI+ 建 `Font` 对象是 195µs，
+查缓存 47µs。控制台里看不出来，到逐字绘制文本（每个字一次 `DrawString`）时
+就是几毫秒。
+
+**不做异步绘制。** 瓶颈是同步 GDI+ 调用与定时器精度，不是「UI 线程太忙」；
+搬到绘制线程会引入撕裂（合成与呈现不同步）与线程安全（`Window`、`View` 树、
+GDI+ 对象全在主线程）。修完上面的双画之后，同步绘制已经能稳定 16ms。
+
+### 拖拽要 `SetCapture`，而「移出窗口」不能指望 `WM_MOUSELEAVE`
+
+`WM_LBUTTONDOWN` 里必须 `SetCapture`，否则指针一离开客户区就再也收不到
+`WM_MOUSEMOVE`——选区停在半截、滑块卡在按下时的值，松手也没人知道。
+
+但抓鼠标有个反效果：**抓着的期间系统会抑制 `WM_MOUSELEAVE`**。于是「鼠标
+移出整个软件」这一步在库里完全不可见，`selecting_` / `dragging_` 继续为真，
+用户把指针移回来一拖，选区还在继续长。
+
+用户的要求是「鼠标移动出软件界面时，等价于鼠标移出当前控件」，所以这里不能
+只靠消息，要按坐标自己判：`WM_MOUSEMOVE` 里若 `GetCapture() == handle` 而
+这一点已经不在 `GetClientRect` 里，立刻当作出窗口处理。
+
+出窗口要清的**不止 hover**：
+
+```
+content_->dispatchMouseLeave();   // 有 on_mouse_leave 的那一层
+content_->cancelGestures();       // 各控件自己的手势（递归，清 pressed）
+content_->clearHover();           // 全部悬停态
+invalidate();
+```
+
+`cancelGesture()` 是虚函数，`Input` 清 `selecting_`、`Slider` 清 `dragging_`。
+只清 `pressed` 是不够的：两个控件都有「已开始的手势」这个额外状态。
+
+**`WM_LBUTTONUP` 里必须先 `mouseUp` 再 `ReleaseCapture`。** 顺序反了的话，
+`ReleaseCapture` 会先发一条 `WM_CAPTURECHANGED`，那里面按「异常中断」清手势
+——于是**每一次正常松手都被当成中断**，选区当场消失。这个 bug 不会报错，
+只是「选不中字」。
+
+`WM_CAPTURECHANGED` 里仍然要调 `mouseLeave()`：那是真的被别处抢走焦点的
+路径（弹窗、Alt+Tab），该中断就得中断。
+
+### 顶部缩放带：视图声明比窗口兜底更精确
+
+`system_frame = False` 把系统标题栏那条非客户区还给了客户区，连同它提供的
+顶部缩放带一起。所以顶部这 8px 必须自己补。
+
+**判据必须排在 `kCaption` 的返回之前。** 这里踩过一次：缩放带那段写在
+「视图声明的角色优先」之后，而标题栏容器本身就是 `dragable`，视图树对顶上
+那一条回答 `caption`，于是 `HTCAPTION` 在更早的位置就返回了——缩放带代码
+**一次都没执行过**。症状正是用户报的「鼠标移到顶部没有触发拉伸图标」，而且
+改判据（`kClient` 改成 `kClient || kCaption`）修不好，因为问题在顺序上。
+
+现在的顺序是：
+
+1. 问视图树（`hitTest`）
+2. 顶部 8px 缩放带（只在视图回答 `client` / `caption` 时生效）
+3. 视图声明的角色（`kMaximizeButton` 直接交给系统、其余看 `wantsPointer`）
+4. `HTCLIENT`
+
+**视图层可以自己声明触发带**，这比窗口兜底精确：
+
+```xml
+<LinearLayout dragable="true" resize="top" resizePaddingTop="8">
+```
+
+`resizePaddingLeft` / `_Top` / `_Right` / `_Bottom` 各自独立，`resizePadding`
+是四边同值的简写。**为什么是四边各一份而不是一个数**：顶部需要 8px（那是最
+想抓的一条），左右下仍由系统在非客户区提供、不需要这么宽。一个数表达不了。
+
+**单边声明要按窗口的角补成斜向。** 视图只知道「我这条边归缩放」，不知道自己
+在窗口的哪个角落；于是标题栏写 `resize="top"` 之后左上角也回答 `top`，斜着
+拖没法缩——而那是熟练用户第一件会做的事。所以窗口层按**客户区**的四个角把
+单边升级成双边（`promoteCorner`）。用客户区的角而不是视图的角：一块在窗口
+中间、声明 `resize="left"` 的竖条不该因为靠近自己那个角就变斜向。
+
+角上那一段用 4px（AiUI 的 `borderResizeWidth`），上边用 8px
+（`topResizeWidth`）——同一个 8 会让角上出现一块贴着屏幕边缘的巨大三角。
+
+**按钮的上沿也在缩放带里，这是对的。** 系统标题栏的关闭按钮最上面 8px 也是
+`HTTOP`，用户就是那么用的。`kMaximizeButton` 例外：它整块都必须是
+`HTMAXBUTTON`（贴靠浮层唯一的前置条件），所以它在第 3 步就返回了，走不到
+缩放带。
 
 **`win.hit_test(x, y)` 是「属性真的接管了系统行为」的可验证形式。** 自动化
 测试点不动鼠标，但它可以问「这个坐标现在归谁」：`dragable = True` 之后同一
@@ -392,12 +616,52 @@ Segoe MDL2 Assets（Win10 起改叫 Fluent Icons）渲染码位；字体缺失�
 赋值顺序都成立。`Button` 用 `iconSet_` / `backgroundSet_` / `placementSet_`
 记住「这项用户设过」，`applyRoleDefaults()` 据此决定补哪几项。
 
-**`icon_size` 是图标框的边长，不是墨迹的边长。** 字形在框里按 0.72 画墨迹，
-所以框 14 → 墨迹 10，正是 Windows 标题栏按钮里那个叉（46x32 的按钮）。
-这里踩过一次两层错叠：`role` 给 `iconSize = 10`（以为那是墨迹），而
+**`icon_size` 是图标墨迹的边长，不是「字号格」的边长。** 后端量出这个字形
+的墨迹在字号里占多大比例，再把字号放大到「墨迹刚好填满 `icon_size`」。
+
+早先是反过来的：固定 `字号 = 框 × 0.72`，再让 `DrawString` 按 `StringFormat`
+居中进框。两处留白各算一次，于是**同一个 `icon_size` 下每个字形的视觉大小都
+不一样**——齿轮的墨迹约 0.86 格、减号只有 0.10 格高。设 18 时减号缩成一条
+几乎看不见的短线，而齿轮顶满框。「图标大小不一致」就是这条。
+
+AiUI 的做法是 `icon_windows.cpp` 里的 `measureInk` + `drawIconGlyph`：用
+`GraphicsPath::AddString` 取精确墨迹包围盒，按「墨迹最长边 = 框边长」反算
+字号，再按包围盒把绘制原点挪到框中心。这里照做（`measureInk` / `drawGlyph`）。
+
+**由此 `icon_size` 与 AiUI 的 `ButtonSpec::iconSize` 同义**，默认值也对齐：
+普通按钮 18，标题栏系统按钮 11（`title_bar_windows.cpp` 的
+`d.iconSize = 11`）。
+
+这里还踩过一个两层错叠：`role` 给 `iconSize = 10`（以为那是墨迹），而
 `placeIcon` 在 `iconPlacement == 0` 时又整个忽略它（拿控件高度当图标高度），
-于是墨迹有 23px——三个按钮像三个大字，而「设了 iconSize 没生效」没人能
-看出来。
+于是墨迹有 23px——三个按钮像三个大字，而「设了 iconSize 没生效」没人能看
+出来。现在只有一个地方决定大小：`placeIconText` 拿到的 `icon_size` 就是画
+出来那块墨迹的边长。
+
+**图标与文字必须当成一个整体排，否则 `iconGap` 形同虚设。** 用户报的是
+「带图标的按钮，图标跟文字间距太大了」，而 `icon_gap` 读回来一直是 6——因为
+那段空白不是 gap，是居中留下的余量。
+
+早先的做法是「图标钉在内容区左边，把剩下的整块交回去」，调用方再让文字在
+那块里居中。控件恰好等于内容宽度时看不出问题，而按钮一旦更宽
+（`width="match"`、或显式给了大宽度），居中余量就全落进了图标与文字之间：
+图标贴左、文字居中，中间凭空多出一大段。
+
+现在两者拼成一段 `icon + gap + text`，整段按 `text_align` 落位，间距因此恒
+等于 `icon_gap`，与控件宽度无关。这也正是 AiUI 的结构
+（`contentWidth = icon + gap + text`，然后整块居中）。
+
+**判据只能是「这一帧真的落在哪」。** `icon_gap` 在两种实现里读回来都一样，
+所以断言对着 `icon_box` / `text_box`——那是 `drawSelf` 在**这一帧**填的只读
+矩形，`text_box[0] - icon_box[2]` 就是肉眼看到的那段缝。`check_ui.py` 用窄
+（刚好容下）与宽（`width="match"`）两个按钮同时验，要求两者都是 6 且相等
+——只验窄的那个，「贴左 + 居中」的写法也能通过。
+
+**`icon_placement = "none"` 时文字整个不画，量宽也必须一致。** 早先是
+`placeIcon` 返回空矩形、调用方再 `if (iconPlacement == 0) return;`，两处各
+保证一半。现在 `placeIconText` 一处决定（`textW = placement == 0 ? 0 : ...`），
+`measureSelf` 也跟着把宽度定成图标框本身——否则量出 100、画出来 14，父容器
+里那块空白没有任何东西占着。
 
 **透明底的按钮也有悬停反馈。** 早先 `drawSelf` 里是
 `if (background != kNoColor)` 包住整段悬停逻辑，于是「透明底」等于「没有
@@ -511,18 +775,53 @@ GDI+ 的全局状态只有几十 KB，进程退出由系统回收。少一个收
 没有任何错误消息」（异常在脚本层之外）。所以 `ensureRuntime` 里连 COM 一起
 初始化，用 `RPC_E_CHANGED_MODE` 容忍脚本已经在 STA 里。
 
-### XML 布局：编成资源，运行时解析
+### XML 布局：构建期编译成二进制，运行期没有 XML
 
 ```python
-root = ui.load("dashboard")   # assets/dashboard.xml 在打包时进了 exe
+root = ui.load("dashboard")   # assets/dashboard.xml 在打包时被编译进 exe
 win.set_content(root)
 ```
 
-**与 AiUI / PyUI 的关键差别是「解析发生在哪一侧」。** 它们都在构建期把 XML
-编成 C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂），
-换来零解析开销。AiPy 不能走那条路：铁律九明确打包不许调 `cl.exe`，用户
-机器上只有 `link.exe`。所以这里反过来——XML 在打包期编成**资源**，运行时
-解析。付微秒级开销，换「改布局不碰 C++」。
+**「解析发生在哪一侧」是这一节的全部内容。** AiUI / PyUI 在构建期把 XML 编成
+C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂），换来零
+解析开销。AiPy 不能走那条路：铁律九明确打包不许调 `cl.exe`，用户机器上只有
+`link.exe`。
+
+但「不能生成 C++」不等于「运行期必须解析文本」。中间的第三条路是**构建期编成
+二进制**：`pcc --exe` 遇到 `assets/*.xml` 就调用布局编译器（`tools/layoutc`，
+与 `pcc` 静态链同一份代码）把它编成结构化的字节再嵌进资源区。运行期只做
+「读一条记录、建一个控件、把属性设上去」，库里没有：
+
+* XML 解析器
+* 标签别名表（`TextView` → `label`）
+* 属性别名表（`textSize` → `font_size`）
+* 「这个字符串像不像数字」的猜测
+* 「哪些属性名是布尔」的硬编码清单
+
+那些全是编译期的决定。留在运行期的那一份必然与编译器那份漂移，而漂移的症状
+是「同一份 XML 在两种打包方式下表现不同」。
+
+**格式由类型标记承载，不是靠猜。** `View::setProperty` 的契约是「数值就是
+数值」，而 XML 里一切都是字符串。早先运行期用 `looksNumeric()` 猜、用一张
+硬编码的布尔属性名清单把 `"false"` 翻成 False（否则非空字符串在 `toBool()`
+里是 True）。那张清单必然会漏——漏一个的症状是「`visible="false"` 的控件仍然
+显示」。现在每条属性在产物里带一个 `u8` 类型标记（字符串 / 整数 / 浮点 /
+布尔 / 列表 / 尺寸），运行期只是按标记读一个值。
+
+**`width` / `height` 是「数字或关键字」的独立类型（`kSize`）。** 它们既能是
+`"120"`（脚本写 `view.width + 1`，必须是数字），也能是 `"match"` / `"wrap"`
+（必须保持字符串）。定成字符串的症状是 `width + 1` 得到 0——因为字符串没法
+参与加法；定成整数则让 `"match"` 无处安放。
+
+**`layoutc.exe` 单独发一份。** 它不在打包链路上（`pcc` 内置同一份代码），
+存在的理由是让「XML 只存在于构建期」有可验证的形式：只想改一份布局时不必
+打整个包，出错时能单独看到 `assets/dashboard.xml:12: 元素 <FrameLayout>
+没有闭合`，产物还能用 `--dump` 摊开对照。
+
+**运行期读到未编译的布局直接报错，不回退。** 没有「认不出来就当 XML 再试
+一次」这条路：它会逼运行期永久保留整个 XML 解析器，而两条路径并存时「哪条
+在生效」取决于资源内容——那是最难查的一类差异（同一个包在旧版本看着对、
+新版本错了）。所以旧包会得到一句明确的「不是编译后的布局，请重新打包」。
 
 **资源跟着脚本走，位置就是身份。** `pcc --exe app.py` 会去 `app.py` 旁边的
 `assets/` 递归收集，资源名 = 相对路径去掉扩展名（`assets/pages/home.xml` →
@@ -539,12 +838,155 @@ win.set_content(root)
 「事件名 → 函数名」的映射等于发明一个只有半截能力的语言。所以模式是
 `find(id)` 找回控件再赋值。标签按 Android 写法（`LinearLayout` /
 `TextView`），属性 camelCase（`textSize`），都只是**别名**——真名仍是本库的
-`group` / `font_size`，别名只在这一层收敛，`setProperty` 不认识它们。
+`group` / `font_size`，别名只在编译器那一层收敛，产物里存的已经是真名。
 
-**不做容错解析。** 未知标签、未知属性、少一个闭合标签都报错并给
-`资源名:行号`。这恰恰是 XML 相对脚本建树的唯一真实收益：错在哪个标签上一眼
-看见。静默跳过未知属性的话，`backgroud` 拼错的症状是「少一块底色」，而那时
-人会去查绘制代码。
+**不做容错解析。** 未知标签、未知属性、类型不对、少一个闭合标签都在**打包**
+时失败，并给 `资源名:行号`。这恰恰是 XML 相对脚本建树的唯一真实收益：错在
+哪个标签上一眼看见，而且是在交付之前。静默跳过未知属性的话，`backgroud` 拼错
+的症状是「少一块底色」，而那时人会去查绘制代码。
+
+判据由 `aipy_lib_ui` 两头守着：静态错误必须让 `pcc` 打包失败并点出那个名字；
+产物里那段资源的头 8 字节必须是 `AIPYLAY1` 而不是 `<`（后者才证明「运行期
+没有 XML」）。
+
+### 示例要展示全部控件，不只是能跑
+
+`examples/ui/assets/dashboard.xml` 里 **每个控件类各出现一次**，按用途分进四个
+`TabView` 页签（输入 / 展示 / 列表 / 绘制）。`dashboard.py` **逐页选中**再逐个
+读出实际尺寸，打印 `drawn: 33/33`，那条计数是 `aipy_lib_ui` 的期望值之一。
+
+这条是被用户报上来的：「dashboard 没看到其他控件的演示展现」。当时那份示例
+只有容器 / 文本 / 输入框 / 按钮四样，剩下十六样控件在库里存在、在测试里能
+构造，但**没有任何一处能看见它们**——于是「这个控件长什么样」只能去翻 C++。
+
+判据是「宽高都为正」，不是「节点存在于 XML 里」：控件进了 XML 却没被排出来
+（尺寸 0×0）在画面上同样是「看不见」。而那正是下面那个布局缺陷的症状。
+
+**分页签之后判据绕了一圈：没选中的页被排成空矩形**（见「可滚动控件统一继承
+`ScrollView`」一节），所以脚本必须先 `pages.selected = index` 再读尺寸——那段
+循环本身也是「切页真的会重排」的验收，一举两得。
+
+**计数写死是有意的。** 加一个控件就该同时改示例与这个数；否则「示例完整」这条
+会在没人注意时退化回「能跑就行」。
+
+### 可滚动控件统一继承 `ScrollView`，滚动条是浮层
+
+`ScrollView` 是本库所有「内容可能比视口大」的控件的基类：`ListView` 与
+`TreeView` 直接继承它，通用可滚动容器就是它自己（XML 里写 `<ScrollView>`）。
+滚动位置、滚轮、滚动条绘制与拖动、延时隐藏全在基类；子类只回答三件事：
+
+```cpp
+int contentHeight() const;   // 行数 × 行高（列表 / 树）
+int contentWidth()  const;   // 最长一行的右边缘
+void onScrollChanged();      // 自己画内容的子类覆写成只 invalidate()
+```
+
+判据是「只要能在里面滚，行为就必须一模一样」：早先 `ListView` 自己存了一个
+`scroll_`、自己画了一条 4px 的细条，于是列表的条比树的条细一档、鼠标移上去
+也不会变粗。两个控件两套滚动实现，只要改一处就会漂一处。
+
+**滚动条是浮层，不占布局。** 它横向压在最右边那 10px 上（`ScrollBarStyle`
+的 `width`），鼠标不在控件里时不画。为什么不做成占位的（像 Win32 的
+`WS_VSCROLL`）：占位会让行宽在「内容刚好溢出」与「不溢出」之间跳 10px，而那
+一跳发生在**鼠标划过控件的那一刻**——用户看到的是「条子浮出来，文字跟着缩了
+一下」。所以：
+
+| | 行为 |
+|---|---|
+| 平时 | 不画，不占位 |
+| 鼠标进入控件 | 浮出来（`barShown_`） |
+| 鼠标离开 | 延时 `hideDelayMs`（3000）后消失 |
+| 悬停滑块 | 滑块从 6px 加粗到 9px（轨道不变粗） |
+| 点轨道空白 | 向点击方向翻一页 |
+
+**只有 `scrollBarReserve()` 那点宽度是让出来的**，且它只按「内容是否溢出」算
+（不随悬停变），否则条子一浮出来整屏文字就重排。
+
+**`hideDelayMs` 的定时器不能取消**（`Window::after` 没有返回 id），所以延时
+回调带一个单调递增的 `hideGeneration_` 序号：醒来时序号已经过了就什么都不做。
+这是「过期回调」最小的正确写法，比让 `Window` 长出定时器句柄便宜。
+
+**滚轮的两半必须分开验。** `win.wheel(x, y, delta)` 走的是「命中链 →
+`dispatchWheel`」，而真实滚轮还多两环：平台消息与坐标换算。早先只测了前者、
+漏了 `WM_MOUSEWHEEL` 分支本身，于是「脚本能滚、鼠标滚不动」。而且第一版那个
+分支把坐标从 `wparam` 取（`delta` 才在 `wparam` 高位，坐标在 `lparam`），
+读出来的是键状态，换算成一个离谱的点——命中链永远落空，症状与「没接这条消息」
+一模一样。两条都要靠真的投递一条消息才验得出来：
+
+```python
+user32.PostMessageW(hwnd, 0x020A, ((delta & 0xFFFF) << 16), (y << 16) | x)
+```
+
+`lparam` 是**屏幕坐标**，所以消息处理里必须 `ScreenToClient`；不转换时指针在
+右下角算出来的点落在原点附近，滚的永远是最上面那个控件。
+
+### `TabView`：页签文字取子视图的 `text`
+
+不另设 `tabs` 列表。那会把「第几个文字配第几个子视图」变成一份要维护的对应
+关系，而两份信息一旦错位，症状是「点了第二个页签显示第一个页的内容」。
+
+页（子视图）**总是铺满**标签条以下的整块，不理会它自己的 `width` / `height`：
+一个页的尺寸由容器决定是唯一说得通的语义，否则「切到另一个页尺寸变了」会让
+整个窗口跟着跳。
+
+**没选中的页被排成空矩形，而不是 `visible = false`。** 空矩形不画、也不参与
+命中；用 `visible` 的话脚本会看到「这个页看不见了」，而那与「它在另一个页签
+里」是两件事——按 `visible` 写的脚本会在切页时误判。
+
+切页必须走 `window()->requestLayout()`：`View::requestLayout()` 只
+`invalidate()`，页的矩形变了却不重排，症状是「页签换了、内容还是上一页的」。
+
+### 文字输入框失焦要取消选区
+
+焦点走了，那段高亮就没有主人了。留着它更糟：用户会以为「还选着，按 Ctrl+C
+能复制到」，而 `copy()` 早就跟着焦点回到空——同一个状态有两个答案。
+
+做法是给 `View::clearFocus()` 加 `virtual`，`Input` 覆写它把
+`selectBegin_ = selectEnd_ = caret_`。**光标位置留着**（`caret_` 不动）：用户
+点回来时应该还在刚才那一处，不是跳回开头。这同样是系统输入框的行为。
+
+
+### 容器量出来的尺寸必须被可用空间夹住
+
+`GroupView::measureSelf` 末尾把主轴/交叉轴的结果夹到 `available`：
+
+```cpp
+if (available.width > 0) out.width = std::min(out.width, available.width);
+if (available.height > 0) out.height = std::min(out.height, available.height);
+```
+
+**这是 `dashboard` 里「后面那些控件根本没显示」的直接原因。** 那个窗口是两栏
+布局：横排容器里两个竖排栏，栏内的 `ListView` / `ProgressBar` / `ComboBox` 都
+写 `width="match"`。`match` 在测量阶段回报的是**父给的整个可用宽度**，于是每栏
+都量出 1870，横排一加得到 3770——右栏被整块排到 960 宽的窗口外。
+
+症状与原因隔得很远：画面上是「右栏那些控件没了」，第一反应会去查控件建没建
+出来、`find()` 找没找到，而它们全都在，只是坐标在窗口外。所以修在测量这一层
+（量出来超过给的空间就是在违反契约），不是改示例的写法把它绕过去。
+
+判据在 `aipy_lib_ui` 的布局用例里：一个 300 宽的横排套两个各含 `match` 子视图
+的栏，要求 `cols_width:300`、右栏右边界不越界、两栏各占一半。
+
+### `icon`：根元素上的 `fill="none"` 与「图片控件不画图」
+
+`ImageView::drawSelf` 早先把 `kNoColor` 当 `tint` 传给 `Icon::drawInto`，而后者
+第一句是 `if ((tint >> 24) == 0) return;`——于是**图片控件一个像素都不画**，
+画面上只剩 `placeholder` 那层底色（示例里是一块白色矩形）。脚本侧完全看不出
+问题：`logo.icon` 不是 None、`fit` 也对。
+
+同一处还藏着第二个缺陷：`fill="none"` 只从 `<path>` 上读。而 Feather / Lucide
+那一整套现成图标都写成 `<svg ... fill="none">`，把开关放在根元素上——于是这类
+图标被判成「填充」，画出来是一个实心黑块。文件本身完全正确。
+
+两条都补了判据：
+* `Icon::stroke()` 只读属性 → `stroke_root` / `stroke_path` / `stroke_solid`
+  三条一起断言（只看中间那条的话，一个「永远返回描边」的实现也能通过）。
+* 图片控件的绘制由宿主侧截图验收（`check_ui.py` 里没有截图能力，脚本层只能
+  验状态）。
+
+教训是同一个：**「设了但没画」和「画了但画错」在脚本侧都不可见**。所以外观类
+缺陷要么给一个与渲染无关的只读属性（`ink` / `stroke`），要么在宿主侧真的抓一次
+像素。
 
 ### 示例不自己退出
 
@@ -956,7 +1398,8 @@ EOF 行为。
 
 ```
 dist/
-  pcc.exe              编译器 / 打包器
+  pcc.exe              编译器 / 打包器（内建布局编译）
+  layoutc.exe          布局编译器（单独编译 / dump 一份布局）
   lib/core.pylib       语言运行时（runtime / base / launcher）
   lib/system.pylib     十个系统模块（fs / os / os.path / time / json /
                        sys / os.tray / os.fileassoc / ui）
@@ -1031,7 +1474,7 @@ cmake --build build
 cd build && ctest --output-on-failure
 ```
 
-二十九条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
+二十八条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
 
 | 测试 | 作用 |
 |---|---|

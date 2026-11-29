@@ -83,6 +83,33 @@ void setWindowIcon(void* handle, void* platformIcon);
 void setTimer(void* handle, unsigned id, int milliseconds);
 void killTimer(void* handle, unsigned id);
 
+// 光标在客户区里的矩形（`Input` 聚焦时每帧更新）。输入法的组字窗口与候选
+// 列表都贴它出现——不给的话候选框会留在窗口外，中文输入时用户找不到自己在
+// 打什么。`height` 用来告诉输入法「这一行别挡住」。
+void setImeCaret(void* handle, int x, int y, int height);
+
+// ── 剪贴板 ──
+//
+// 文本是 UTF-8（脚本与 VM 里唯一的编码），平台层自己转成系统要的 UTF-16。
+// 为什么不让脚本自己拼这层：脚本侧没有 `ctypes`，而「复制」是输入框的基本
+// 能力，不是可选扩展。
+//
+// 两个都返回 bool：剪贴板是**全局共享**资源，被别的进程占着时 `OpenClipboard`
+// 会失败。静默失败会让用户以为快捷键没生效，所以调用方至少要拿到这个信号
+// （当前 UI 层不弹错误框，但保留判断能力）。
+bool clipboardText(std::string* out);
+bool setClipboardText(const std::string& utf8);
+
+// 设置当前指针形状。`shape` 取值与 `View::cursor` 一致："" / "arrow" /
+// "text" / "hand"。平台层自己映射到系统光标（`IDC_ARROW` / `IDC_IBEAM` /
+// `IDC_HAND`）。
+//
+// 为什么窗口层要提供这个而不是让控件自己调 `SetCursor`：`WM_SETCURSOR`
+// 会在每次鼠标移动时被系统重设，控件自己设的那一次立刻被覆盖。唯一有效的
+// 做法是在消息循环里按「指针底下是谁」回答，所以形状必须由 `View` 声明、
+// 由窗口层统一应用。
+void setCursor(void* handle, const std::string& shape);
+
 // ── 绘制层（每个图形 API 一份）──
 //
 // 一帧的**离屏目标**。窗口层只知道「这块东西要重画」，绘制层知道它是一张
@@ -105,6 +132,20 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window);
 // 文本度量（布局用；不是脚本可见的能力）
 Size measureText(const std::string& utf8, int pixelSize, bool bold);
 int lineHeight(int pixelSize, bool bold);
+
+// ── 编辑类文本的排版辅助 ──
+
+// 每个码点边界的 x（相对排版原点）：长度 = 码点数 + 1，[0] 恒为 0，单调不减。
+// 插入点就取这些值。后端给不出可用边界时返回空，调用方退回逐前缀测量
+// （advanceText）。
+//
+// 为什么不直接用 Canvas 的同名方法：`view.cpp` 在**没有画布**时也要算插入点
+// ——点进来定位、删字后校正滚动量都发生在绘制之外。所以按「字 + 字号」问
+// 一次，与是否正在绘制无关。
+std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold);
+
+// 整串推进量：末位插入点可以到达的最右位置。与 drawRun / runOffsets 同源。
+int advanceText(const std::string& utf8, int pixelSize, bool bold);
 
 // 解码一段图片字节。返回 shared_ptr 而不是裸指针，是因为 `Image` 在这个头里
 // 是不完整类型，`shared_ptr` 的删除器必须由**定义它的那个编译单元**生成——

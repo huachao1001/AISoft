@@ -137,6 +137,59 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     view->onKey = handler;
   } else if (name == "on_paint") {
     view->onPaint = handler;
+  } else if (name == "on_change") {
+    // 新控件的「值变了」回调都叫 on_change。它们各自是不同类、没有公共基类
+    // 能放这个字段（OptionView / Slider / ComboBox / ChoiceCard 各有一个
+    // onChange），所以这里按类型分派。
+    //
+    // 为什么不在 `View` 上放一个统一的 onChange：`View` 没有「值」这个概念，
+    // 一个空白容器被赋了 on_change 只会得到一个永远不触发的回调——那正是
+    // 「设了没生效」的典型形态。
+    if (auto* option = dynamic_cast<OptionView*>(view.get())) {
+      option->onChange = handler;
+    } else if (auto* radios = dynamic_cast<RadioGroup*>(view.get())) {
+      // 组级回调。放在 OptionView 之前无所谓（两者没有继承关系），但必须在
+      // 后面那个 `else` 之前——漏掉它的话 `radios.on_change = fn` 会被报
+      // 「radio_group 没有事件 'on_change'」，而组恰恰是最常挂回调的那个。
+      radios->onChange = handler;
+    } else if (auto* slider = dynamic_cast<Slider*>(view.get())) {
+      slider->onChange = handler;
+    } else if (auto* combo = dynamic_cast<ComboBox*>(view.get())) {
+      combo->onChange = handler;
+    } else if (auto* card = dynamic_cast<ChoiceCard*>(view.get())) {
+      card->onChange = handler;
+    } else if (auto* tabs = dynamic_cast<TabView*>(view.get())) {
+      tabs->onChange = handler;
+    } else {
+      return false;
+    }
+  } else if (name == "on_select") {
+    // 「选中了某一项」：列表、树与面包屑。
+    if (auto* list = dynamic_cast<ListView*>(view.get())) {
+      list->onSelect = handler;
+    } else if (auto* tree = dynamic_cast<TreeView*>(view.get())) {
+      tree->onSelect = handler;
+    } else if (auto* crumb = dynamic_cast<Breadcrumb*>(view.get())) {
+      crumb->onSelect = handler;
+    } else {
+      return false;
+    }
+  } else if (name == "on_activate") {
+    // 「双击 / 回车打开」——与 on_select 分开：选择是移动光标，激活是执行。
+    // 合成一个回调时，脚本没法让「点一下只高亮，双击才打开」。
+    auto* list = dynamic_cast<ListView*>(view.get());
+    if (list == nullptr) return false;
+    list->onActivate = handler;
+  } else if (name == "on_input") {
+    // 每次内容变化（打字、退格、粘贴）后一次。参数是完整的新文本——
+    // 给增量没有意义：脚本要的几乎总是「当前值」。
+    auto* field = dynamic_cast<Input*>(view.get());
+    if (field == nullptr) return false;
+    field->onInput = handler;
+  } else if (name == "on_submit") {
+    auto* field = dynamic_cast<Input*>(view.get());
+    if (field == nullptr) return false;
+    field->onSubmit = handler;
   } else {
     return false;
   }
@@ -152,7 +205,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
         diagnose("ui: " NAME " 需要一个函数");                               \
         return;                                                              \
       }                                                                      \
-      setViewHandler(view, NAME, value);                                     \
+      /* 控件类型不对时**报出来**而不是静默忽略：给一个 Label 赋 on_change， \
+         现象是「回调永远不触发」，而那种 bug 只能靠读源码发现。 */         \
+      if (!setViewHandler(view, NAME, value)) {                             \
+        diagnose(std::string("ui: ") + view->kind() + " 没有事件 '" NAME    \
+                 "'");                                                      \
+      }                                                                     \
     }                                                                        \
   }
 
@@ -204,15 +262,176 @@ const PropertyEntry kViewProperties[] = {
      nullptr},
     {"focused", [](const Value& self) { return readViewProp(self, "focused"); },
      nullptr},
+    // 图标与文字这一帧真正落的位置（只读，判据用）。
+    //
+    // 为什么需要它们：`icon_gap` 读回来一直是对的，而「图标与文字间距太大」
+    // 是**排版**的产物——图标贴左、文字在剩余区居中时，那段空白根本不是
+    // gap。所以只能验这一帧真的画在哪：`text_box[0] - icon_box[2]` 就是肉眼
+    // 看到的那段缝，它必须等于 `icon_gap`（缩放后）。
+    {"icon_box", [](const Value& self) { return readViewProp(self, "icon_box"); },
+     nullptr},
+    {"text_box", [](const Value& self) { return readViewProp(self, "text_box"); },
+     nullptr},
     // ── 系统行为：本库存在的理由 ──
     AIPY_UI_PROP("dragable"),
     AIPY_UI_PROP("resize"),
+    // `resize` 的触发带宽度：0 = 整个视图都算。标题栏是同一个容器，既要能
+    // 拖又要能抓上边缘，只能把缩放收窄成贴着那条边的一条带。
+    //
+    // 四边各一份：顶部是特殊位置（系统那条非客户区被划进了客户区，必须自己
+    // 补），左右下仍由系统给，所以宽度常常不同。`resize_padding` 是四边同值
+    // 的简写。
+    AIPY_UI_PROP("resize_padding"),
+    AIPY_UI_PROP("resize_padding_left"),
+    AIPY_UI_PROP("resize_padding_top"),
+    AIPY_UI_PROP("resize_padding_right"),
+    AIPY_UI_PROP("resize_padding_bottom"),
     AIPY_UI_PROP("role"),
+    // 指针形状："" / "arrow" / "text" / "hand"。输入框默认 "text"，
+    // 行内按钮（尾部图标、面包屑）用 "hand"。
+    AIPY_UI_PROP("cursor"),
     // ── 图标 ──
     AIPY_UI_PROP("icon"),
     AIPY_UI_PROP("icon_size"),
     AIPY_UI_PROP("icon_gap"),
     AIPY_UI_PROP("icon_placement"),
+    // 按钮外观样式（outline / primary / subtle / flat / ghost）。
+    // 为什么是 View 的表而不是单独的 Button 表：属性表一张就够——所有视图
+    // 共用一个表，子类在自己的 `setProperty` 里拦。把表拆成「每种控件一张」
+    // 会让包装层多一次查表分派，而收益只是「错名字的报错更准」。
+    AIPY_UI_PROP("style"),
+    AIPY_UI_PROP("href"),
+    // ── 主题 ──
+    AIPY_UI_PROP("theme"),
+    // 文本溢出时用 "…" 而不是硬裁（列表行、下拉框、面包屑必须开）。
+    AIPY_UI_PROP("ellipsis"),
+    // ── 勾选 / 单选 ──
+    AIPY_UI_PROP("checked"),
+    AIPY_UI_PROP("radio"),
+    AIPY_UI_PROP("box_size"),
+    AIPY_UI_PROP("gap"),
+    AIPY_UI_PROP("row_gap"),
+    AIPY_UI_PROP("checked_index"),
+    // ── 进度 / 滑块 ──
+    AIPY_UI_PROP("value"),
+    AIPY_UI_PROP("indeterminate"),
+    // 不定态进度条的相位（0..1）。库不开定时器，动画由脚本推进，所以这个
+    // 属性必须可读可写——只写不读的话脚本没法写 `p.phase = (p.phase+0.04)%1`。
+    AIPY_UI_PROP("phase"),
+    AIPY_UI_PROP("track_height"),
+    AIPY_UI_PROP("thumb_radius"),
+    // ── 下拉 / 列表 / 面包屑 ──
+    AIPY_UI_PROP("items"),
+    AIPY_UI_PROP("segments"),
+    AIPY_UI_PROP("selected"),
+    AIPY_UI_PROP("cue"),
+    AIPY_UI_PROP("row_height"),
+    AIPY_UI_PROP("pad_x"),
+    // ── 滚动（ScrollView 及其子类）──
+    //
+    // `scroll` / `scroll_x` 可读写：脚本要「滚到某处」是常见需求（点了按钮
+    // 把某一行带到视野里），而只读的话它只能靠 `selected` 这类间接手段。
+    AIPY_UI_PROP("scroll"),
+    AIPY_UI_PROP("scroll_x"),
+    // 只读：内容尺寸、两个方向能不能滚、滚动条此刻画没画。
+    //
+    // 为什么把它们露出来：滚动条是浮层，脚本截不到图，「条子到底在哪、多长」
+    // 只能靠 `scrollbar` 那个矩形断言。而 `content_height` 与 `scrollable`
+    // 是「内容真的溢出了」的可断言形式——靠肉眼看窗口是验不出来的。
+    {"scrollable", [](const Value& self) { return readViewProp(self, "scrollable"); },
+     nullptr},
+    {"scrollable_x",
+     [](const Value& self) { return readViewProp(self, "scrollable_x"); }, nullptr},
+    {"scrollbar_visible",
+     [](const Value& self) { return readViewProp(self, "scrollbar_visible"); },
+     nullptr},
+    {"scrollbar", [](const Value& self) { return readViewProp(self, "scrollbar"); },
+     nullptr},
+    {"scrollbar_x",
+     [](const Value& self) { return readViewProp(self, "scrollbar_x"); }, nullptr},
+    {"content_height",
+     [](const Value& self) { return readViewProp(self, "content_height"); }, nullptr},
+    {"content_width",
+     [](const Value& self) { return readViewProp(self, "content_width"); }, nullptr},
+    // ── 树 ──
+    //
+    // `expanded` 写是「展开全部 / 收起全部」（一个开关覆盖整棵树），读是
+    // 「现在是不是全展开」——单行状态走 `set_expanded` 风格的方法没有意义，
+    // 脚本真正要的只有「全展开」与「按 selected 展开到那一行」两种。
+    AIPY_UI_PROP("expanded"),
+    AIPY_UI_PROP("indent"),
+    {"visible_count",
+     [](const Value& self) { return readViewProp(self, "visible_count"); }, nullptr},
+    // ── 标签页 ──
+    AIPY_UI_PROP("tab_height"),
+    // 页签文字列表（只读）：与子视图的 `text` 一一对应，改它请改那个页。
+    {"tabs", [](const Value& self) { return readViewProp(self, "tabs"); }, nullptr},
+    {"tab_box", [](const Value& self) { return readViewProp(self, "tab_box"); },
+     nullptr},
+    // 输入框的尾部图标（搜索框那个放大镜）与密码模式。
+    //
+    // 为什么要在这里补：`Input::setProperty` 早就认这三个名字，XML 也早就
+    // 能写——但**脚本读不到**，因为属性表里没有它们。症状是
+    // `field.tail_icon_size` 抛 AttributeError，而设值那边一切正常。
+    // 一张表漏一条，就等于「这个属性只写不读」，那与「它不存在」在使用者
+    // 看来没有区别。
+    AIPY_UI_PROP("tail_icon"),
+    AIPY_UI_PROP("tail_icon_size"),
+    AIPY_UI_PROP("tail_icon_gap"),
+    AIPY_UI_PROP("password"),
+    // 只读：选区与选中文字。为什么单独列出来——这两个名字只在 `Input`
+    // 上存在，而属性表是全库共用的；`getProperty` 里没有的命令会让
+    // `selected` 抛 AttributeError（属性表决定「这个名字存在吗」，语义在
+    // 控件的 getProperty 里）。
+    AIPY_UI_PROP("selection"),
+    AIPY_UI_PROP("selected"),
+    // 只读：每个码点的插入点 x（相对文本起点）。为什么暴露它——
+    // 「打字时已输入的字会不会动」这件事脚本层验不了像素（没有截图能力），
+    // 能断言的是插入点表本身：追加一个字符后，**前面已有的插入点必须不变**。
+    // 早先这张表取自字形框右缘，随串长累积漂移（实测 40 个 'w' 落后 3px），
+    // 于是每加一个字整串都挪一点。现在它取自前缀推进量，只由前文决定。
+    {"caret_offsets",
+     [](const Value& self) {
+       auto* input = dynamic_cast<Input*>(viewOf(self).get());
+       if (input == nullptr) return Value();
+       Value::List out;
+       for (int x : input->caretOffsetsSnapshot()) {
+         out.push_back(Value(static_cast<long long>(x)));
+       }
+       return Value::list(std::move(out));
+     },
+     nullptr},
+    // 只读：插入点的**字节下标**（不是像素）。
+    //
+    // 为什么需要它：`selection` 只在有选区时非 None，所以「光标停在哪」在
+    // 脚本层完全不可见——探针挪完光标再读 `selection` 永远拿到 None，看起来
+    // 像按键没生效。而它是排查「光标压着字」这类问题唯一的读数。
+    AIPY_UI_PROP("caret"),
+    AIPY_UI_PROP("node_pad_x"),
+    AIPY_UI_PROP("node_pad_y"),
+    AIPY_UI_PROP("node_gap"),
+    // ── 分组框 / 标签 / 卡片 / 按钮条 / 侧栏 ──
+    AIPY_UI_PROP("title"),
+    AIPY_UI_PROP("title_height"),
+    AIPY_UI_PROP("inset"),
+    AIPY_UI_PROP("tag_height"),
+    AIPY_UI_PROP("detail"),
+    AIPY_UI_PROP("card_radius"),
+    AIPY_UI_PROP("card_icon_size"),
+    AIPY_UI_PROP("pad_y"),
+    AIPY_UI_PROP("edge_pad"),
+    AIPY_UI_PROP("centered"),
+    AIPY_UI_PROP("collapsed"),
+    AIPY_UI_PROP("expanded_width"),
+    // ── 图片 ──
+    AIPY_UI_PROP("fit"),
+    AIPY_UI_PROP("placeholder"),
+    // 行数 / 选中项（只读）——脚本遍历时常拿它，免得自己数列表。
+    {"count", [](const Value& self) { return readViewProp(self, "count"); },
+     nullptr},
+    {"popup_open",
+     [](const Value& self) { return readViewProp(self, "popup_open"); },
+     nullptr},
     // ── 只读几何 ──
     {"bounds", [](const Value& self) {
        ViewPtr view = viewOf(self);
@@ -240,6 +459,14 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_mouse_leave"),
     AIPY_UI_HANDLER_PROP("on_key"),
     AIPY_UI_HANDLER_PROP("on_paint"),
+    // 值变化 / 选择 / 打开 / 文本编辑。放在同一张表里是因为它们都走
+    // `setViewHandler` 的类型分派——控件类型不对就在那里返回 false，
+    // 报错文案与其他属性一致（`ui: slider 没有属性 'on_click'`）。
+    AIPY_UI_HANDLER_PROP("on_change"),
+    AIPY_UI_HANDLER_PROP("on_select"),
+    AIPY_UI_HANDLER_PROP("on_activate"),
+    AIPY_UI_HANDLER_PROP("on_input"),
+    AIPY_UI_HANDLER_PROP("on_submit"),
     {nullptr, nullptr, nullptr},
 };
 
@@ -314,6 +541,35 @@ Value viewChildCount(const Value& self, const Value*, int) {
   return Value(static_cast<long long>(view->children().size()));
 }
 
+// ── 输入框的选区操作 ──
+//
+// 这三条不只服务快捷键：脚本做右键菜单（复制 / 剪切 / 粘贴 / 全选）时需要的
+// 正是它们，而快捷键那侧走的是同一条实现。
+Value inputSelectAll(const Value& self, const Value*, int) {
+  auto* field = dynamic_cast<Input*>(viewOf(self).get());
+  if (field == nullptr) return Value(false);
+  field->selectAll();
+  return Value(true);
+}
+
+Value inputCopy(const Value& self, const Value*, int) {
+  auto* field = dynamic_cast<Input*>(viewOf(self).get());
+  if (field == nullptr) return Value(false);
+  return Value(field->copySelection());
+}
+
+Value inputCut(const Value& self, const Value*, int) {
+  auto* field = dynamic_cast<Input*>(viewOf(self).get());
+  if (field == nullptr) return Value(false);
+  return Value(field->cutSelection());
+}
+
+Value inputPaste(const Value& self, const Value*, int) {
+  auto* field = dynamic_cast<Input*>(viewOf(self).get());
+  if (field == nullptr) return Value(false);
+  return Value(field->pasteClipboard());
+}
+
 const MethodEntry kViewMethods[] = {
     {"add", &viewAdd},
     {"remove", &viewRemove},
@@ -322,6 +578,12 @@ const MethodEntry kViewMethods[] = {
     {"on", &viewOn},
     {"invalidate", &viewInvalidate},
     {"child_count", &viewChildCount},
+    // 输入框专属。挂在 View 上而不是另建一张表：脚本拿到的都是同一个 View
+    // 句柄，类型不对时返回 False（与属性表的做法一致——属性表也只有一份）。
+    {"select_all", &inputSelectAll},
+    {"copy", &inputCopy},
+    {"cut", &inputCut},
+    {"paste", &inputPaste},
     {nullptr, nullptr},
 };
 
@@ -418,6 +680,15 @@ const PropertyEntry kWindowProperties[] = {
        }
        setWindowHandler(window, "key", value);
      }},
+    // 只读：光标闪烁定时器开着吗。为什么把它露出来——「失焦后不该继续每
+    // 530ms 重画整窗」是性能约束，脚本层没法计时，能断言的只有这个状态位。
+    {"caret_blinking",
+     [](const Value& self) {
+       std::shared_ptr<Window> window = windowOf(self);
+       if (!window) return Value(false);
+       return Value(window->caretBlinking());
+     },
+     nullptr},
     {nullptr, nullptr, nullptr},
 };
 
@@ -534,8 +805,11 @@ Value windowLayout(const Value& self, const Value*, int) {
 Value windowMouseDown(const Value& self, const Value* args, int count) {
   std::shared_ptr<Window> window = windowOf(self);
   if (!window || count < 2) return Value(false);
+  // 第三个参数是可选的 Shift：`win.mouse_down(x, y, True)` = Shift+点击。
+  // 自动化环境里没有键盘，而「Shift+点击扩展选区」必须能被断言。
+  const bool shift = count >= 3 && args[2].toBool();
   window->mouseDown(static_cast<int>(args[0].toInt()),
-                    static_cast<int>(args[1].toInt()));
+                    static_cast<int>(args[1].toInt()), shift);
   return Value(true);
 }
 
@@ -555,6 +829,28 @@ Value windowMouseMove(const Value& self, const Value* args, int count) {
   return Value(true);
 }
 
+// `win.wheel(x, y, delta)` —— 滚轮。`delta` 正向表示向上滚（与
+// `WM_MOUSEWHEEL` 的符号一致），一格 120。
+//
+// 为什么必须能从脚本喂：滚轮是**唯一**能证明「列表/树真的能滚」的入口。
+// 只设 `scroll` 属性验的是 setter，走不到「命中链 → dispatchWheel → 滚动」
+// 那条路——而那条路的每一环（平台消息、坐标换算、冒泡）都可能断。
+Value windowWheel(const Value& self, const Value* args, int count) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window || count < 3) return Value(false);
+  return Value(window->wheel(static_cast<int>(args[0].toInt()),
+                             static_cast<int>(args[1].toInt()),
+                             static_cast<int>(args[2].toInt())));
+}
+
+// `win.double_click(x, y)` —— 双击。输入框靠它全选，而自动化环境里没有
+// 鼠标，所以必须能从脚本喂进来。返回是否有人消费。
+Value windowDoubleClick(const Value& self, const Value* args, int count) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window || count < 2) return Value(false);
+  return Value(window->doubleClick(static_cast<int>(args[0].toInt()),
+                                   static_cast<int>(args[1].toInt())));
+}
 // 返回 True 表示有视图消费了这个键。脚本据此判断「焦点在不在输入框」，
 // 而不用去猜焦点状态。
 Value windowKeyDown(const Value& self, const Value* args, int count) {
@@ -620,6 +916,9 @@ const MethodEntry kWindowMethods[] = {
     {"mouse_down", &windowMouseDown},
     {"mouse_up", &windowMouseUp},
     {"mouse_move", &windowMouseMove},
+    // 滚轮：可滚动控件的唯一可断言入口（见 `windowWheel` 的注释）。
+    {"wheel", &windowWheel},
+    {"double_click", &windowDoubleClick},
     {"key_down", &windowKeyDown},
     {"text_input", &windowTextInput},
     {nullptr, nullptr},
@@ -793,6 +1092,18 @@ const PropertyEntry kIconProperties[] = {
        return Value(static_cast<long long>(box->icon->intrinsicSize().height));
      },
      nullptr},
+    // 矢量是描边还是填充（非矢量恒为 False）。
+    //
+    // 这一条是为「`fill="none"` 写在根元素上」那个真实缺陷加的：脚本拿不到
+    // 像素，而那份 SVG 画出来是一个实心黑块——文件没错，错在解析漏了根元素
+    // 上的 fill。有了它就有一个与渲染环境无关的判据。
+    {"stroke",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(false);
+       return Value(box->icon->stroke());
+     },
+     nullptr},
     {nullptr, nullptr, nullptr},
 };
 
@@ -859,6 +1170,24 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "label") return std::make_shared<Label>();
   if (kind == "button") return std::make_shared<Button>();
   if (kind == "input") return std::make_shared<Input>();
+  if (kind == "checkbox" || kind == "radio") return std::make_shared<OptionView>();
+  if (kind == "radio_group") return std::make_shared<RadioGroup>();
+  if (kind == "progress") return std::make_shared<ProgressBar>();
+  if (kind == "slider") return std::make_shared<Slider>();
+  if (kind == "combo") return std::make_shared<ComboBox>();
+  if (kind == "groupbox") return std::make_shared<GroupBox>();
+  if (kind == "tag") return std::make_shared<Tag>();
+  if (kind == "divider") return std::make_shared<Divider>();
+  if (kind == "image") return std::make_shared<ImageView>();
+  if (kind == "choice") return std::make_shared<ChoiceCard>();
+  if (kind == "breadcrumb") return std::make_shared<Breadcrumb>();
+  if (kind == "list") return std::make_shared<ListView>();
+  if (kind == "tree") return std::make_shared<TreeView>();
+  if (kind == "tabview" || kind == "tab") return std::make_shared<TabView>();
+  if (kind == "scroll" || kind == "scrollview") return std::make_shared<ScrollView>();
+  if (kind == "statusbar") return std::make_shared<StatusBar>();
+  if (kind == "buttonbar") return std::make_shared<ButtonBar>();
+  if (kind == "sidepanel") return std::make_shared<SidePanel>();
   return ViewPtr();
 }
 

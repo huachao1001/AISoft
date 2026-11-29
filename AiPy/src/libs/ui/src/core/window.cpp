@@ -9,7 +9,7 @@
 // 一行不动。而它承载的正是「属性驱动」的全部逻辑——哪个坐标交给系统拖动、
 // 哪个交给控件——那部分跨平台是一样的。
 #include "aipy/ui/ui.h"
-#include "native.h"
+#include "platform/native.h"
 
 #include <algorithm>
 
@@ -83,6 +83,10 @@ void Window::requestLayout() {
   invalidate();
 }
 
+void Window::setImeCaret(int x, int y, int height) {
+  if (handle_ != nullptr) native::setImeCaret(handle_, x, y, height);
+}
+
 void Window::layoutIfNeeded() {
   if (!impl_->dirty) return;
   impl_->dirty = false;
@@ -120,12 +124,35 @@ ViewPtr Window::hitView(int windowX, int windowY) {
 
 bool Window::wantsPointer(int windowX, int windowY) {
   if (!content_) return false;
+  // 浮层盖在上面：它优先决定这个点归谁。
+  if (overlay_ != nullptr) {
+    auto* combo = dynamic_cast<ComboBox*>(overlay_);
+    if (combo != nullptr && combo->overlayHit(windowX, windowY)) return true;
+  }
   return content_->wantsPointer(windowX, windowY);
+}
+
+// ── 浮层 ──
+
+void Window::setOverlay(View* overlay) {
+  if (overlay_ == overlay) return;
+  overlay_ = overlay;
+  invalidate();
 }
 
 // ── 鼠标 ──
 
-void Window::mouseDown(int windowX, int windowY) {
+void Window::mouseDown(int windowX, int windowY, bool shift) {
+  gestureShift_ = shift;
+  // 浮层展开时先问它：点列表里的一行、点外面放弃选择，都由它决定。
+  // 浮层收起时（overlayPress 返回 false）再走正常路径。
+  if (overlay_ != nullptr) {
+    auto* combo = dynamic_cast<ComboBox*>(overlay_);
+    if (combo != nullptr && combo->overlayPress(windowX, windowY)) {
+      invalidate();
+      return;
+    }
+  }
   if (!content_) return;
   // 焦点按「点在哪」转移：先找出命中链上第一个要吃焦点的视图，清空整棵树再
   // 把焦点给它。为什么从命中的叶子往上找：输入框放在容器里时，点是那个输入框，
@@ -141,6 +168,8 @@ void Window::mouseDown(int windowX, int windowY) {
   }
 
   content_->dispatchMouseDown(windowX, windowY);
+  // 焦点刚变过：闪烁定时器要跟着起/停。
+  updateCaretBlink();
   invalidate();
 }
 
@@ -150,14 +179,83 @@ void Window::mouseUp(int windowX, int windowY) {
   invalidate();
 }
 
+bool Window::doubleClick(int windowX, int windowY) {
+  if (!content_) return false;
+  gestureShift_ = false;
+  // 双击也转移焦点：与按下同一条规则（点在输入框上双击 = 聚焦 + 全选）。
+  // 交给 `dispatchDoubleClick` 之前先按命中链找焦点，否则「没先点一次就
+  // 双击」时输入框还没拿到焦点，全选会落在空气上。
+  const ViewPtr target = content_->hitTest(windowX, windowY);
+  content_->clearFocus();
+  for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
+    if (!probe->takesFocus()) continue;
+    probe->focused = true;
+    probe->focusAt(windowX - probe->absoluteBounds().left);
+    break;
+  }
+  const bool handled = content_->dispatchDoubleClick(windowX, windowY);
+  updateCaretBlink();
+  invalidate();
+  return handled;
+}
+
 void Window::mouseMove(int windowX, int windowY) {
+  if (overlay_ != nullptr) {
+    auto* combo = dynamic_cast<ComboBox*>(overlay_);
+    if (combo != nullptr) combo->overlayMove(windowX, windowY);
+  }
   if (!content_) return;
   content_->dispatchMouseMove(windowX, windowY);
 }
 
 void Window::mouseLeave() {
   if (!content_) return;
+  // ── 指针出窗口 = 离开当前控件 ──
+  //
+  // 用户的原话是「鼠标移动出软件界面时，等价于鼠标移出当前控件」。这不只是
+  // 清 hover：所有「跟着指针走」的状态都必须回到「指针不在任何控件上」。
+  //
+  // 单靠 `cancelGestures` 不够：`Input` 的拖选还有一个「按在尾部图标上」的
+  // 分支、`Slider` 的拖动有自己的 `dragging_`，而它们共用的前提是
+  // `pressed`——所以先清 `pressed`，再让各控件清自己的手势，最后把悬停态
+  // 全部拨掉（`dispatchMouseLeave` 只清有 `onMouseLeave` 的那一层）。
   content_->dispatchMouseLeave();
+  content_->cancelGestures();
+  content_->clearHover();
+  invalidate();
+}
+
+void Window::applyCursor(int windowX, int windowY) {
+  if (!content_) return;
+  // 从命中的叶子往上找：第一个**声明了**形状的视图说了算。为什么不是只看
+  // 叶子：输入框里的文字、图标都是它自己画，命中的永远是输入框本身；但
+  // 一个透明的覆盖层（比如加载遮罩）会把叶子换成它自己，那时应当继续往上
+  // 找而不是退回箭头。
+  const ViewPtr target = content_->hitTest(windowX, windowY);
+  for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
+    if (probe->cursor.empty()) continue;
+    native::setCursor(handle_, probe->cursor);
+    return;
+  }
+  native::setCursor(handle_, "arrow");
+}
+
+bool Window::wheel(int windowX, int windowY, int delta) {
+  if (!content_) return false;
+  // 滚轮只送给指针底下那一条链：坐标跟着事件走（见 `View::dispatchWheel`），
+  // 所以「鼠标停在空白处」不会滚到任何一个列表去。
+  //
+  // 沿父链往上走是必要的：指针可能落在列表里的某个子视图上（`ScrollView`
+  // 可以有子视图），那个子视图自己不吃滚轮，于是轮到这个可滚的祖先。
+  // 每一层都带坐标，所以往上走不会变成「顺便广播给兄弟」。
+  const ViewPtr target = content_->hitTest(windowX, windowY);
+  for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
+    if (probe->dispatchWheel(windowX, windowY, delta)) {
+      invalidate();
+      return true;
+    }
+  }
+  return false;
 }
 
 // ── 键盘 ──
@@ -183,6 +281,8 @@ void Window::paintInto(Canvas& canvas) {
   // 先铺窗口底色：视图树可能不全覆盖客户区（透明背景透出来的就是这一层）。
   canvas.fillRect(Rect{0, 0, impl_->width, impl_->height}, background);
   if (content_) content_->draw(canvas);
+  // 浮层最后画、用窗口坐标：它在整棵树之上（见 setOverlay 的注释）。
+  if (overlay_ != nullptr) overlay_->drawOverlayAbsolute(canvas);
 }
 
 // ── 窗口事件 ──
@@ -283,6 +383,69 @@ void Window::timerFired(unsigned id) {
   }
 }
 
+void Window::frameTick() {
+  // 排帧线程只负责「到点了」，派给谁由这里决定：表里**最早排的**那个一次性
+  // 定时器。
+  //
+  // 为什么不是「所有短周期定时器都触发」：脚本每帧只排一个新定时器（回调里
+  // 再 `after(16)`），所以正常情况下表里恰好一个。同时有两个短周期定时器时
+  // （两份互不相干的小动画），让它们共用同一条到点消息会把这个节奏绑在一起，
+  // 但它们本来就都是 16ms——同一个时钟正是它们想要的。
+  //
+  // 取「最早排的」而不是「间隔最短的」：`after` 的语义是「过这么久叫我」，
+  // 表是按调用顺序压进去的，最早的就在最前面。
+  Impl::Timer* chosen = nullptr;
+  for (Impl::Timer& timer : impl_->timers) {
+    if (timer.milliseconds > 0 && timer.milliseconds <= 60) {
+      chosen = &timer;
+      break;
+    }
+  }
+  if (chosen == nullptr) return;
+  const unsigned id = chosen->id;
+  Handler fn = chosen->fn;
+  // 先摘再跑：回调里会调 `after` 排下一帧，那时表必须已经干净。
+  for (auto it = impl_->timers.begin(); it != impl_->timers.end(); ++it) {
+    if (it->id != id) continue;
+    impl_->timers.erase(it);
+    break;
+  }
+  if (fn) fn(Value());
+  invalidate();
+}
+
+// ── 光标闪烁 ──
+//
+// 530ms 是 Windows 默认的 blink rate（`GetCaretBlinkTime()` 在多数机器上
+// 返回 530）。不读它而写死，是因为这个库的观感要与系统一致，而系统那个值
+// 可被用户改；跟它走意味着同一个人在两个界面里看到的节奏一样。
+//
+// 起停由窗口层管：每次焦点变化后调 `updateCaretBlink()`，它现问一遍树
+// 「还有没有人要闪」。没有就立刻撤掉定时器——每 530ms 醒了重画整窗却什么
+// 都没变，那是纯粹的白烧。
+
+constexpr int kCaretBlinkMs = 530;
+constexpr unsigned kCaretBlinkTimerId = 0xFFFF;  // 与 after 分配的 id 不重叠
+
+void Window::updateCaretBlink() {
+  if (handle_ == nullptr) return;
+  const bool needed = content_ != nullptr && content_->anyCaretBlink();
+  if (needed && blinkTimer_ == 0) {
+    blinkTimer_ = kCaretBlinkTimerId;
+    native::setTimer(handle_, blinkTimer_, kCaretBlinkMs);
+  } else if (!needed && blinkTimer_ != 0) {
+    native::killTimer(handle_, blinkTimer_);
+    blinkTimer_ = 0;
+  }
+}
+
+void Window::caretBlinkTick() {
+  if (!content_) return;
+  // 只翻**真的有焦点**的那些视图。树里可能有多个（一个容器里两个输入框），
+  // 全部翻一遍是最简单的正确做法——实际上同时只能有一个拿到焦点。
+  content_->toggleCaretBlinkAll();
+  invalidate();
+}
 // ── 生命周期 ──
 
 bool Window::create() {
@@ -301,6 +464,9 @@ bool Window::create() {
   impl_->dirty = true;
   layoutIfNeeded();
   flushTimers();
+  // 焦点可能在 `create` 之前就设过了（脚本先 `mouse_down` 再 `show`），
+  // 那时没有 HWND 可挂定时器。这里补一次，否则光标要等下一次点击才开始闪。
+  updateCaretBlink();
   return true;
 }
 

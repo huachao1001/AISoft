@@ -355,4 +355,68 @@ bool readResources(const std::string& path,
   return true;
 }
 
+bool readResourceContent(const std::string& path, const std::string& name,
+                         std::vector<std::uint8_t>* out) {
+  if (out == nullptr) return false;
+  out->clear();
+
+  std::vector<std::uint8_t> image;
+  if (!readWholeFile(path, &image)) return false;
+
+  std::uint64_t codeLength = 0;
+  if (!readTrailer(path, &codeLength)) return false;
+  if (codeLength == 0 ||
+      codeLength > static_cast<std::uint64_t>(image.size()) - kTrailerSize) {
+    return false;
+  }
+  const std::size_t codeStart =
+      image.size() - static_cast<std::size_t>(kTrailerSize) -
+      static_cast<std::size_t>(codeLength);
+  if (codeStart < kResourceHeaderSize) return false;
+
+  const std::size_t headerStart = codeStart - kResourceHeaderSize;
+  const std::uint8_t* header = image.data() + headerStart;
+  if (std::memcmp(header, kResourceMagic, 8) != 0) return false;
+
+  std::uint32_t region = 0;
+  for (int i = 0; i < 4; ++i) {
+    region |= static_cast<std::uint32_t>(header[8 + i]) << (i * 8);
+  }
+  if (region == 0 || region > headerStart) return false;
+
+  std::size_t offset = headerStart - region;
+  auto readU32At = [&](std::uint32_t* value) -> bool {
+    if (offset + 4 > image.size()) return false;
+    *value = 0;
+    for (int i = 0; i < 4; ++i) {
+      *value |= static_cast<std::uint32_t>(image[offset + i]) << (i * 8);
+    }
+    offset += 4;
+    return true;
+  };
+  auto readBlobAt = [&](const std::uint8_t** data, std::uint32_t* size) -> bool {
+    if (!readU32At(size)) return false;
+    if (offset + *size > image.size()) return false;
+    *data = image.data() + offset;
+    offset += *size;
+    return true;
+  };
+
+  std::uint32_t count = 0;
+  if (!readU32At(&count) || count > 4096) return false;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const std::uint8_t* entryName = nullptr;
+    std::uint32_t nameSize = 0;
+    if (!readBlobAt(&entryName, &nameSize)) return false;
+    const std::uint8_t* body = nullptr;
+    std::uint32_t bodySize = 0;
+    if (!readBlobAt(&body, &bodySize)) return false;
+    const std::string entry(reinterpret_cast<const char*>(entryName), nameSize);
+    if (entry != name) continue;
+    out->assign(body, body + bodySize);
+    return true;
+  }
+  return false;
+}
+
 }  // namespace pcc

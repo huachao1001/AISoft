@@ -30,10 +30,21 @@
     标题栏：自己拼。`role` 除了声明点击行为，还补齐外观——图标取自系统
     图标字体、只画图标、透明底，所以这里一个字符都不用写。
     早先要自己写 text="—" / "□" / "×"，那等于每个人重画一遍系统图标。
+
+    ── `resize="top"` + `resizePaddingTop="8"` ──
+
+    让**同一个容器**既是标题栏、又能抓上边缘缩放：贴着上边 8px 归缩放
+    （鼠标上去变成上下双箭头），下面那一整片仍然是 `dragable` 的拖动区。
+    不写这两项也能缩——窗口层有一条同样 8px 的兜底；写出来是为了让「这点
+    归谁」在 XML 里直接可见。
+
+    这也是「四边各取不同长度」的示例：`resizePaddingLeft` / `_Top` /
+    `_Right` / `_Bottom` 各自独立，`resizePadding` 是四边同值的简写。
   -->
   <LinearLayout id="bar" dragable="true" orientation="horizontal"
                 width="match" height="32" align="center"
-                paddingLeft="12" background="#FFFFFF">
+                paddingLeft="12" background="#FFFFFF"
+                resize="top" resizePaddingTop="8">
 
     <TextView id="title" text="自定义标题栏" width="match" bold="true"/>
 
@@ -54,15 +65,19 @@
         icon="close"      系统图标字体里的码位（Win10/11 同值）
         icon="logo.svg"   矢量（SVG 路径子集）
       位图（PNG/JPG）也是同一个属性，`icon="logo.png"` 就行。
+
+      `iconGap` 是图标与**文字**之间的空白。它现在是精确的：两者拼成一段
+      `icon + gap + text` 整体居中，所以按钮比内容宽多少都不会把这个缝撑大
+      （早先图标贴左、文字在剩余区居中，那段余量全落在两者之间）。
     -->
     <Button id="action" text="带图标的按钮" icon="logo.svg" iconPlacement="left"
-            width="match" height="42" marginTop="20"/>
+            iconGap="6" width="match" height="42" marginTop="20"/>
 
     <LinearLayout id="row" orientation="horizontal" marginTop="12">
       <Button id="gear" text="设置" icon="settings" iconPlacement="left"
-              width="120" height="38"/>
+              iconGap="6" width="120" height="38"/>
       <Button id="search" text="搜索" icon="search" iconPlacement="left"
-              width="120" height="38" marginLeft="12"/>
+              iconGap="6" width="120" height="38" marginLeft="12"/>
     </LinearLayout>
 
     <FrameLayout id="chip" width="match" height="44" marginTop="20"/>

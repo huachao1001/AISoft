@@ -123,6 +123,49 @@ def resources_of(pcc, exe):
     return found
 
 
+def resource_head(pcc, exe, name, count):
+    """取产物里某份资源的前 count 个字节。
+
+    与 `resources_of` 的分工：那个回答「有没有、多大」，这个回答「里面是
+    什么格式」——布局编译成二进制之后，这两件事不再是一回事（XML 原文与
+    编译后的布局大小相近、名字相同）。
+    """
+    completed = subprocess.run([pcc, '--resources', exe, '--head',
+                                str(count)],
+                               capture_output=True, text=True,
+                               encoding='utf-8', errors='replace')
+    if completed.returncode != 0:
+        raise SystemExit('读不到 %s 的资源内容：%s'
+                         % (os.path.basename(exe), completed.stderr.strip()))
+    for line in completed.stdout.splitlines():
+        prefix = name + ' '
+        if line.startswith(prefix):
+            # 不可打印字节被打成点，所以这里只适合与 ASCII magic 比。
+            return line[len(prefix):].encode('ascii', 'replace')
+    return b''
+
+
+def resource_bytes(pcc, exe, name):
+    """取产物里某份资源的完整内容。
+
+    与 `resource_head` 的分工：那个回答「前几个字节是什么」（判格式用），
+    这个给完整字节——损坏产物的用例需要一份**真的**编译产物当作材料。
+    """
+    completed = subprocess.run([pcc, '--resources', exe, '--dump', name],
+                               capture_output=True, text=True,
+                               encoding='utf-8', errors='replace')
+    if completed.returncode != 0:
+        raise SystemExit('读不到 %s 的资源内容：%s'
+                         % (os.path.basename(exe), completed.stderr.strip()))
+    # `--dump` 打一行 "name <size>" 再打 base64，避免把二进制混进文本管道。
+    lines = completed.stdout.splitlines()
+    if not lines or not lines[0].startswith(name + ' '):
+        return None
+    body = ''.join(lines[1:])
+    import base64
+    return base64.b64decode(body)
+
+
 def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
     """跑一个产物。返回 (rc, stdout, stderr)。
 

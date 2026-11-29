@@ -75,6 +75,11 @@ struct Rect {
     if (out.isEmpty()) return Rect{};
     return out;
   }
+  // 向外扩（负数是向内收）。阴影、聚焦光晕要画在自己边界之外时用它。
+  Rect inflated(int dx, int dy) const {
+    return Rect{left - dx, top - dy, right + dx, bottom + dy};
+  }
+  Rect inflated(int all) const { return inflated(all, all); }
 };
 
 struct Size {
@@ -148,6 +153,174 @@ std::string formatColor(Color color);
 // `0xFF202020` 要写成 4279500832，完全没法看。
 Color colorFromValue(const Value& value);
 
+// ── 颜色的算术 ──
+//
+// 控件的分层色不该写死：描边要跟着底色走（浅底叠淡墨、深底叠淡白），悬停要
+// 在底色上叠一层。写死一组灰时，换一个底色就会露出「这条边界与背景同色」
+// 或「深色底上一条刺眼的白线」——而那两处正是「边框像被截掉」的常见原因。
+//
+// 全部 inline：它们只在绘制时用，跨编译单元调用在本项目（关 /GL）无法内联，
+// 而每帧每个控件都要算几次。
+inline int colorRed(Color color) {
+  return static_cast<int>((color >> 16) & 0xFFu);
+}
+inline int colorGreen(Color color) {
+  return static_cast<int>((color >> 8) & 0xFFu);
+}
+inline int colorBlue(Color color) { return static_cast<int>(color & 0xFFu); }
+inline int colorAlpha(Color color) {
+  return static_cast<int>((color >> 24) & 0xFFu);
+}
+inline Color makeColor(int r, int g, int b, int a = 0xFF) {
+  return (static_cast<Color>(a & 0xFF) << 24) |
+         (static_cast<Color>(r & 0xFF) << 16) |
+         (static_cast<Color>(g & 0xFF) << 8) | static_cast<Color>(b & 0xFF);
+}
+// base 上叠 over，ratio 是 over 的浓度（0 = 全是 base，1 = 全是 over）。
+inline Color blendColor(Color base, Color over, float ratio) {
+  if (ratio <= 0.0f) return base;
+  if (ratio >= 1.0f) return over;
+  auto mix = [ratio](int b, int o) {
+    return static_cast<int>(static_cast<float>(b) +
+                            (static_cast<float>(o) - static_cast<float>(b)) * ratio +
+                            0.5f);
+  };
+  return makeColor(mix(colorRed(base), colorRed(over)),
+                   mix(colorGreen(base), colorGreen(over)),
+                   mix(colorBlue(base), colorBlue(over)),
+                   colorAlpha(base));
+}
+
+// 依底色明暗派生描边色：浅底叠淡墨、深底叠淡白。
+//
+// 为什么控件不该写死描边色：换主题、换宿主底色时，固定灰要么糊进背景
+// （「边框像被截掉了」），要么在深底上刺眼。percent 是叠上去的墨色浓度。
+inline Color edgeOn(Color background, int percent = 18) {
+  const int luma = (colorRed(background) * 299 + colorGreen(background) * 587 +
+                    colorBlue(background) * 114) /
+                   1000;
+  const Color ink = luma < 128 ? 0xFFFFFFFF : 0xFF000000;
+  return blendColor(background, ink, static_cast<float>(percent) / 100.0f);
+}
+
+// ── 主题：一棵视图树共用的调色板 ──
+//
+// ── 为什么要有它 ──
+//
+// 早先每个控件各写一组灰（`#E8E8E8` / `#C8C8C8` / `#202020`）。三种症状随之
+// 出现，而且都不是「某个值不好看」能修的：
+//
+//   1. 同一排控件深浅不一：输入框的描边、下拉框的描边、单选圈的描边各挑
+//      了一个相近的灰，放在一行里肉眼就能看出不是一套。
+//   2. 换深色要改 N 个文件，而漏掉一个的症状是「那一块白得发光」。
+//   3. 悬停色只能从底色的明暗推，推出来的灰与系统里任何一个按钮都不一样。
+//
+// 所以颜色按**用途**命名（body / text / controlBorder / accent…），控件只
+// 认名字。换主题 = 换一份取值，绘制代码一行不动。
+struct Theme {
+  // ── 底色 ──
+  Color body = 0xFFF3F4F6;
+  Color tool = 0xFFF7F8FA;
+  Color pane = 0xFFFFFFFF;
+
+  // ── 分隔线 ──
+  Color line = 0xFFDDDDDD;
+  Color lineSoft = 0xFFF3F4F6;
+  Color lineHead = 0xFFE5E7EB;
+  Color headerBg = 0xFFF9FAFB;
+
+  // ── 文字 ──
+  // 正文取 #202020：这是本库一直以来的默认前景，主题沿用同一个值，
+  // 脚本里已有的 `foreground = "#202020"` 不会因为引入主题而突然变浅。
+  Color text = 0xFF202020;
+  Color textHead = 0xFF555555;
+  Color textMuted = 0xFF666666;
+  Color textFaint = 0xFFAAAAAA;
+  Color ink = 0xFF444444;
+
+  // ── 链接 / 选中 / 悬停 ──
+  Color link = 0xFF2563EB;
+  Color linkHover = 0xFFE8F0FE;
+  Color currentBg = 0xFFEFF6FF;
+  Color selBg = 0xFFDBEAFE;
+  Color rowHover = 0xFFF7F8FA;
+  Color hover = 0xFFF3F4F6;
+  Color activeInk = 0xFF1D4ED8;
+
+  // ── 按钮 ──
+  Color btnHoverBg = 0xFFF0F4F9;
+  Color btnDownBg = 0xFFE4EBF3;
+  Color btnDisBg = 0xFFF8F8F8;
+
+  // ── 状态栏标签 ──
+  Color tagBg = 0xFFCFE2FF;
+  Color tagInk = 0xFF084298;
+
+  // ── 对话框底色 ──
+  Color dialogBg = 0xFFF0F7FC;
+
+  // ── 输入类控件 ──
+  Color inputBg = 0xFFFFFFFF;
+  // 输入框聚焦时那圈描边。**它就是 accent，不是另一个蓝。**
+  //
+  // 早先这里是 #60A5FA（比 accent 浅两档）。单个控件看着没问题，但一屏里
+  // 进度条、滑块、选中卡、主按钮都是 accent —— 于是同一份配色出现两种蓝，
+  // 用户的原话是「输入框边框的蓝色要深一些，参考 AiZip 的配色」。
+  //
+  // AiZip 的生成主题（`aiui_themes.cpp`）只覆盖了 controlBorder / accent 那
+  // 一组，把强调色收到 #2563EB，而 inputFocus 留在浅色的默认值上——两条路
+  // 就分叉了。这里不再给它一个独立取值：**改 accent 时它跟着变**，那才是
+  // 「一套配色」的意思。
+  Color inputFocus = 0xFF2563EB;
+  // 控件默认描边：输入框、下拉框、单选/复选、分组框共用同一支。各控件仍可
+  // 单独覆盖，但默认外观要对齐，否则同一排控件会深浅不一。
+  Color controlBorder = 0xFFD0D5DD;
+
+  // ── 强调色 ──
+  // 主行动（确定按钮）、输入光标、聚焦描边、进度条共用。改这一处就能整体
+  // 换色，不要让各控件各自挑一个相近的蓝。
+  Color accent = 0xFF2563EB;
+  Color accentHover = 0xFF1D4ED8;
+  Color accentDown = 0xFF1A43BD;
+  Color accentInk = 0xFFFFFFFF;
+
+  // ── 标题栏 ──
+  Color titleBg = 0xFFFFFFFF;
+  Color titleBgInactive = 0xFFFFFFFF;
+  Color titleText = 0xFF1A1A1A;
+  Color titleTextInactive = 0xFF999999;
+  Color titleButtonHover = 0xFFE8E8E8;
+  Color titleButtonDown = 0xFFD8D8D8;
+  // Windows 自己的关闭按钮是品牌红 #C42B1C（不是 #E81123——那是更早的
+  // 设计稿）。本库一直用 #C42B1C，主题沿用它。
+  Color closeHover = 0xFFC42B1C;
+  Color closeDown = 0xFFB02318;
+  Color closeInk = 0xFFFFFFFF;
+  Color titleLine = 0xFFE5E5E5;
+
+  // ── 面包屑 / 分隔符 ──
+  Color separator = 0xFF9CA3AF;
+  Color currentInk = 0xFF111111;
+
+  // ── 图标 ──
+  Color iconMuted = 0xFF6B7280;
+
+  // ── 滚动条（浮层）──
+  //
+  // 取自 AiUI `ScrollBarStyle` 的中性灰。放在主题里而不是写死在
+  // `ScrollBarStyle` 的默认值上：深色主题下那两个浅灰会亮得像一条白杠。
+  Color scrollThumb = 0xFFC4C8D0;
+  Color scrollThumbHover = 0xFFA8AEB8;
+};
+
+// 没挂到任何视图树时用的兜底色（布局阶段还没建窗、或视图是孤立的）。
+const Theme& defaultTheme();
+// 主题名：`view.theme = "dark"`。认不出的名字返回空指针（调用方报错，
+// 不静默退回浅色——拼错 `theme = "drak"` 的症状会变成「设了没生效」）。
+const Theme* themeByName(const std::string& name);
+// 主题名列表（`ui.themes()`，报错时也用它列「认得的」）。
+std::vector<std::string> themeNames();
+
 // ── 系统行为（属性驱动的核心） ──
 //
 // 命中测试的结果：窗口过程据此把坐标交给系统（拖动 / 缩放 / 吸附）还是留给
@@ -212,6 +385,34 @@ class Canvas {
                         int fontSize, bool bold, int align) = 0;
   virtual void fillEllipse(const Rect& area, Color color) = 0;
 
+  // ── 编辑类文本：一次排版，按排版原点画 ──
+  //
+  // `drawText` 走的是 GDI+ 的 `DrawString`，它在文字左侧自带 em/6 的排版
+  // 留白。那个留白对「一段居中/右对齐的文字」是有益的，但对**输入框**是
+  // 致命的：字形从 box.left + 2 开始，而插入点按前缀推进量算，于是光标永远
+  // 比字靠左几个像素——用户看到的就是「输入框里的光标位置不对」。
+  //
+  // `drawRun` 去掉那层留白：字形从 box.left 开始，纵向与 `drawText` 一样
+  // 居中。它与 `native::advanceText` / `native::runOffsets` 共用同一套排版
+  // 格式，所以「画在哪」与「插入点在第几像素」天然一致。
+  virtual void drawRun(const std::string& utf8, const Rect& box, Color color,
+                       int fontSize, bool bold) = 0;
+  // 逐个字形画在 `offsets[i]` 处（相对 `originX`，垂直方向以 `box` 居中）。
+  //
+  // ── 为什么不直接用上面的整串 `drawRun` ──
+  //
+  // `ClearTypeGridFit` 会按**整串**重新分摊亚像素推进量：字符串一变长，
+  // 分摊结果就变，前面每个字都可能动 1px。实测「末尾多一个字母」时，
+  // 24 次里有 7 次前面的字形像素变了——用户看到的就是「打一个字，前面的字
+  // 轻微后挪」。换成逐字按固定原点绘制后是 0 次。
+  //
+  // 所以输入框走这条路：插入点表（`native::runOffsets`，前缀推进量）既是
+  // 光标位置，也是每个字形的绘制原点。一个字符画在哪，只取决于它前面有多少
+  // 字，与它后面有几个字无关。这条是「打字时已输入的字不动」的**唯一**保证。
+  virtual void drawRunAt(const std::string& utf8, const std::vector<int>& offsets,
+                         int originX, const Rect& box, Color color, int fontSize,
+                         bool bold) = 0;
+
   // ── 任意路径 ──
   //
   // 图标需要它：一个「叉」「齿轮」都是若干折线与曲线。为什么不在 Canvas 上
@@ -241,6 +442,9 @@ class Canvas {
                          int pixelSize) = 0;
 
   virtual void pushClip(const Rect& area) = 0;
+  // 圆角裁剪。容器有 `border_radius` 时子视图必须跟着被裁成圆角，否则
+  // 「头部块铺满宽度」这类写法会在四个角上露出方角，看起来像圆角坏了。
+  virtual void pushClipRound(const Rect& area, int radius) = 0;
   virtual void popClip() = 0;
   // 把原点平移到 (dx, dy)。子视图绘制前用它，配合 pushClip 实现局部坐标。
   // 为什么不给每个绘制方法加 offset 参数：那会让签名各多两个参数，而「平移」
@@ -326,7 +530,7 @@ class View : public std::enable_shared_from_this<View> {
   virtual void focusAt(int localX) { (void)localX; }
 
   // ── 树 ──
-  void add(const ViewPtr& child);
+  virtual void add(const ViewPtr& child);
   bool remove(const ViewPtr& child);
   void clearChildren();
   const std::vector<ViewPtr>& children() const { return children_; }
@@ -350,6 +554,32 @@ class View : public std::enable_shared_from_this<View> {
   void requestLayout();
   void invalidate();
 
+  // ── 主题 ──
+  //
+  // 一棵树共用一份调色板：从本视图往上找第一个设过 theme 的祖先，都没有就
+  // 用 defaultTheme()（浅色）。为什么不是每个控件各存一份：换主题要一次
+  // 换整棵树，而「设了但子孙没跟着变」的症状是某些控件仍是旧配色。
+  void setTheme(const Theme* theme);
+  const Theme* themePtr() const { return theme_; }
+  // 名字版：`v.theme = "dark"`。不认识的返回 false（调用方报错）。
+  bool setThemeName(const std::string& name);
+  // 这一帧真正会用的调色板（往上找，兜底浅色）。
+  const Theme& theme() const;
+  // 从某处向上找到的第一个显式背景色，都没有时用主题 body。
+  Color resolvedBackground() const;
+
+  // ── 图标 + 文字的排版结果（只读，供断言）──
+  //
+  // 「图标和文字挨得太远」在脚本层看不见：`icon_gap` 读回来是对的，画出来
+  // 却是「图标贴左 + 文字在剩余区居中」留下的居中余量。所以把这一帧真正
+  // 要用的两个矩形暴露出来——`textBox().left - iconBox().right` 就是肉眼
+  // 看到的那段空白，它必须等于 `icon_gap`（缩放后）。
+  //
+  // 没图标时 `iconBox()` 为空；`icon_placement = "none"` 时 `textBox()` 为空。
+  // 坐标系与 `bounds` 一致（相对本视图左上角）。
+  Rect iconBox() const { return iconBox_; }
+  Rect textBox() const { return textBox_; }
+
   // ── 命中 ──
   ViewPtr hitTest(int windowX, int windowY);
   // 最深一个「声明了系统行为」的视图说了算。
@@ -359,14 +589,74 @@ class View : public std::enable_shared_from_this<View> {
   bool wantsPointer(int windowX, int windowY);
 
   // ── 事件（窗口坐标）──
-  bool dispatchMouseDown(int windowX, int windowY);
-  bool dispatchMouseUp(int windowX, int windowY);
-  void dispatchMouseMove(int windowX, int windowY);
-  void dispatchMouseLeave();
+  //
+  // 三个都是 virtual：可拖动的控件（滑块、列表、下拉）要在「按住」期间接管
+  // 后续的 move/up，而基类只做「记录悬停/按下 + 冒泡给脚本回调」。
+  virtual bool dispatchMouseDown(int windowX, int windowY);
+  virtual bool dispatchMouseUp(int windowX, int windowY);
+  virtual void dispatchMouseMove(int windowX, int windowY);
+  // 双击。输入框用它全选；其余控件默认不消费。单独一条而不是靠
+  // `dispatchMouseDown` 数次数：双击的判据（时间 + 距离）是系统的专业，
+  // 自己数会在不同 DPI 与鼠标速度下与系统不一致。
+  virtual bool dispatchDoubleClick(int windowX, int windowY);
+  // 指针离开本视图。virtual 是给滚动容器的：滚动条要延时隐藏（见 ScrollView）。
+  virtual void dispatchMouseLeave();
+  // 指针离开窗口时打断进行中的手势（输入框的拖选、滑块的拖动）。
+  //
+  // 为什么必须在「离开窗口」这一刻打断，而不是等「回到窗口」时再判断：手势
+  // 状态（`selecting_` / `dragging_`）是一个布尔，它只由「按下」与「松开」
+  // 两个事件改变。用户把指针拖出窗口、在窗口外松手时，那条 `WM_LBUTTONUP`
+  // 落在别的窗口上，我们收不到——于是 `selecting_` 永远是 true。指针再回到
+  // 窗口里，`WM_MOUSEMOVE` 一到就继续扩选区，看起来像「拖出去再回来还能接着
+  // 取消选择」。系统的做法是靠 `SetCapture` 把松开消息抢回来；这里不抓鼠标
+  // （抓了会让窗口外的交互全被吞掉），改为在离开时直接结束手势。
+  virtual void cancelGesture() {}
   virtual bool dispatchKey(const std::string& key);
   virtual bool dispatchText(const std::string& utf8);
+  // 滚轮：`delta` 正向表示向上滚。默认不消费（没有可滚的内容）。
+  //
+  // **带窗口坐标**，与按下 / 移动同一条规矩：滚轮是「指针底下那个控件」
+  // 收的事件。早先它没有坐标、基类无条件向所有子树广播，于是鼠标停在空白处
+  // 也会滚到某个列表去——三个列表同时动、鼠标在哪儿都一样。
+  //
+  // 为什么不做成「先记下指针位置再广播」：那个位置在两帧之间会过期（窗口
+  // 被拖动、别的窗口盖上来），而过期位置的症状是「滚到了旁边那个」——比
+  // 「滚不动」难查得多。坐标跟着事件走，不存在「当前指针在哪」这个额外状态。
+  virtual bool dispatchWheel(int windowX, int windowY, int delta);
   // 清掉整棵树的键盘焦点（窗口在别的视图上按下时调）
-  void clearFocus();
+  //
+  // virtual 是给输入框的：失焦时要取消文本选区（见 `Input::clearFocus`）。
+  // 系统输入框都是这个行为——焦点走了，那段高亮就不该还亮着，否则用户会以为
+  // 「选中还留着，按 Ctrl+C 能复制到」。
+  virtual void clearFocus();
+  // 打断整棵树里进行中的手势（见 `cancelGesture`）。
+  //
+  // 由窗口层在指针**离开窗口**时调。这不只是清悬停：`pressed` 与各控件自己的
+  // `selecting_` / `dragging_` 都必须一起清，否则会留下一个再也收不到松开的
+  // 「按住」状态。
+  void cancelGestures();
+  // 把整棵树的悬停态全部拨掉（窗口指针离开时用）。
+  //
+  // 为什么单独一条而不是靠 `dispatchMouseLeave`：那条只清「自己本来 hovered」
+  // 的节点，而拖动期间指针虽然出了客户区、`hovered` 却常常还是真（拖动中
+  // 系统会抑制 `WM_MOUSELEAVE`）。窗口层在 `WM_MOUSELEAVE` 与
+  // `WM_CAPTURECHANGED` 上都要叫一次，语义是「指针现在不在任何控件上」。
+  void clearHover();
+  // 光标闪烁的一次「翻面」。默认什么都不做：只有真的画光标的控件（目前是
+  // `Input`）覆写它。窗口层用一个 530ms 的重复定时器驱动它。
+  virtual void toggleCaretBlink() {}
+  // 把闪烁翻面下发给整棵树里需要闪的视图。窗口层每 530ms 调一次。
+  void toggleCaretBlinkAll();
+  // 这个视图此刻需不需要一个会闪的光标。窗口据此决定闪烁定时器开不开——
+  // 没有聚焦控件时还每 530ms 重画整窗，那是纯粹的白烧。
+  virtual bool blinksCaret() const { return false; }
+  // 把光标重置为「可见」。打字、移动光标之后调：系统输入框在按键时都会让
+  // 光标重新亮起来，否则用户可能在按了一串键之后看到一个不闪的光标（相位
+  // 刚好停在隐藏那一半）。
+  void resetCaretBlink();
+  bool anyCaretBlink() const;
+  // 光标此刻可不可见（`Input` 的绘制直接看它）。
+  bool caretVisible = true;
 
   // ── 属性（脚本可见，实现见 view.cpp 的 switch）──
   //
@@ -420,6 +710,20 @@ class View : public std::enable_shared_from_this<View> {
   bool bold = false;
   // 文本水平对齐：0 左、1 中、2 右
   int textAlign = 0;
+  // 省略号截断：文本比可用宽度长时画 "…" 而不是被硬裁一半。
+  // 列表行、下拉框、面包屑必须开——硬裁出来的半个字比省略号难看得多。
+  bool ellipsis = false;
+
+  // ── 主题角色 ──
+  //
+  // `kNoColor` 的 `background` 不等于「透明」：它只是「用户没指定」，此时
+  // 该颜色由角色给出的主题字段决定（输入框 inputBg、面板 pane…）。角色是
+  // **成员指针**而不是枚举，因为主题字段可以随便加，而枚举要同步维护。
+  //
+  // 用户一显式写 `background = "#..."`，角色就清掉——显式值永远赢。
+  Color Theme::*backgroundRole = nullptr;
+  Color Theme::*borderRole = nullptr;
+  Color Theme::*textRole = nullptr;
 
   // ── 图标 ──
   //
@@ -461,9 +765,37 @@ class View : public std::enable_shared_from_this<View> {
   // 边缘交给系统缩放："" / "left" / "right" / "top" / "bottom" /
   // "top-left" / "top-right" / "bottom-left" / "bottom-right"
   std::string resize;
+  // `resize` 的触发带宽度（设计值，0 = 整个视图都算）。
+  //
+  // 为什么需要它：标题栏是**同一个**容器，用户既要能拖窗口又要能抓上边缘
+  // 缩放。整块都算缩放，标题栏就没得拖；整块都不算，上边缘又抓不到（用户报
+  // 的正是这个）。所以把「缩放」收窄成贴着那条边的一条带，其余部分仍按
+  // `dragable` / 控件本身处理。
+  //
+  // ── 为什么是四边各一份，不是一个数 ──
+  //
+  // 顶部是特殊位置：系统的缩放带在非客户区，隐藏标题栏后那一条被划进了客户
+  // 区，必须自己补；而左右下三边仍由系统在非客户区提供。所以顶部需要的宽度
+  // 常常与左右不同（8px vs 4px），一个数表达不了。`resize_padding` 是「四边
+  // 同值」的简写，单项设置请用 `resize_padding_top` 之类。
+  //
+  // 8 是系统标题栏边框的宽度，也是 Windows 自己给顶部缩放带的值。
+  int resizePaddingLeft = 0;
+  int resizePaddingTop = 0;
+  int resizePaddingRight = 0;
+  int resizePaddingBottom = 0;
   // 系统按钮角色："" / "minimize" / "maximize" / "close"。
   // "maximize" 交给系统处理（悬停弹贴靠浮层）；另外两个在点击时由窗口执行。
   std::string role;
+  // 指针进入这块区域时的光标形状。"" 表示「不声明」，由平台给默认箭头。
+  //
+  // 为什么是一个属性而不是「哪类控件给哪种光标」的硬编码表：这就是本库
+  // 「行为由属性声明」的一贯做法（`dragable` / `resize` / `role` 同理）。
+  // 输入框在构造里给自己填 "text"——那是它的默认外观的一部分。
+  //
+  // 取值："" / "text" / "hand" / "arrow"。手型用于行内按钮（尾部图标、
+  // 面包屑、链接式按钮），文本用于所有可编辑或可拖选的地方。
+  std::string cursor;
 
   // ── 回调 ──
   Handler onClick;
@@ -482,6 +814,19 @@ class View : public std::enable_shared_from_this<View> {
   void attach(Window* window);
   void detach();
 
+  // ── 浮层 ──
+  //
+  // 「画在自己范围之外、盖住别的视图」的那一部分。分成两个入口：
+  //   drawOverlay          裁到自己范围里画（光标、行内指示）
+  //   drawOverlayAbsolute  用**窗口坐标**画、不裁剪、由 Window 在整棵树之后调
+  //
+  // 后者是下拉列表唯一可行的形态：列表比控件高，裁在自己范围里就看不见；
+  // 混在子树里画又会被后面的兄弟视图盖住。窗口在 draw 完根视图之后把它调
+  // 一次，于是列表永远在最上层。
+  //
+  // public 而不是 protected：调用方是 `Window`，它不是 View 的子类。
+  virtual void drawOverlayAbsolute(Canvas& canvas) { (void)canvas; }
+
  protected:
   // 画自己（局部坐标；底色与边框已由 draw 处理）
   virtual void drawSelf(Canvas& canvas);
@@ -493,6 +838,13 @@ class View : public std::enable_shared_from_this<View> {
   virtual void layoutChildren(const Rect& content);
   // 点击是否算命中本控件（按钮可在松开时确认仍在内部）
   virtual bool acceptsClick(int localX, int localY) const;
+  // 「按下/松开这一下有没有可见的反馈」——决定这个视图要不要接管鼠标按下。
+  //
+  // 默认等于 `onMouseDown || onClick || takesFocus() || !role.empty()`，也就是
+  // 「有回调才响应」。但按钮的按下态是**外观**，不该取决于脚本有没有绑事件：
+  // 没绑 `on_click` 的按钮早先连按下态都进不去，画面上完全没反应——用户报的
+  // 「按钮点击没有反馈」有一部分就是这条。可压的控件覆写它返回 true。
+  virtual bool takesPress() const;
   // `role` 被赋成一个系统按钮角色之后的外观补偿。
   //
   // 为什么放在这里而不是让脚本自己写：一个「最小化按钮」的全部意义就是
@@ -509,6 +861,13 @@ class View : public std::enable_shared_from_this<View> {
   // 之间切。放成一个勾子而不是写在 `Button::drawSelf` 里，是因为它是
   // 「状态 → 外观」这一类的通例（将来还有「窗口失活时标题变灰」之类）。
   virtual void syncWindowState();
+  // 这一帧真正用来画边框的颜色。
+  //
+  // 抽出来与 `effectiveForeground()` 同理：输入框聚焦时边框要变强调色，而
+  // 那个颜色是「状态 × 主题」算出来的，不是字段。早先写在 `Input::drawSelf`
+  // 里直接改 `borderRole` / `borderColor`，副作用是绘制会修改状态——重画一次
+  // 之后字段就跟用户设的值不一样了，而「设了却被改掉」是最难查的一类。
+  virtual Color effectiveBorderColor() const;
   // 这一帧真正会用来画文字与图标的颜色。
   //
   // 抽出来不只是为了复用：它同时是**可断言的形式**。悬停变色这种事，
@@ -525,6 +884,13 @@ class View : public std::enable_shared_from_this<View> {
 
   std::vector<ViewPtr> children_;
 
+  // 图标与文字这一帧真正落的位置。由各控件在 drawSelf 开头清、画的时候填，
+  // 所以「没画」读出来就是空矩形——断言用的判据必须是「这一帧真的落在哪」，
+  // 而不是「按属性算出来应该在哪」。放在 protected：填它的是子类的
+  // `drawSelf`，读它的是下面那两个只读访问器。
+  mutable Rect iconBox_{};
+  mutable Rect textBox_{};
+
  private:
   ViewPtr self();
   void attachTree(Window* window);
@@ -535,6 +901,8 @@ class View : public std::enable_shared_from_this<View> {
   View* parent_ = nullptr;
   Window* window_ = nullptr;
   Size measured_{};
+  // 显式设过的调色板；nullptr 表示「跟随祖先」。
+  const Theme* theme_ = nullptr;
 };
 
 // ── GroupView：按主轴顺序排子视图（Linear）──
@@ -548,6 +916,16 @@ class GroupView : public View {
 
   Size measureSelf(const Size& available) override;
   void layoutChildren(const Rect& content) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  // 主轴方向上相邻子视图之间的间距（设计值）。
+  //
+  // 为什么放在 GroupView 而不是让调用方给每个子视图加 margin：间距是
+  // 「这一排/这一列」的属性（一处改、整排跟着变），而 margin 是子视图自己的。
+  // 让每个子视图都写一遍 margin 时，加一个控件就得记得给前一个补 margin，
+  // 那正是「按钮条看起来歪了一点」的来源。
+  int gap = 0;
 };
 
 // ── Icon：一个能画出来的符号 ──
@@ -616,6 +994,12 @@ class Icon {
   const std::string& name() const { return name_; }
   // 内在尺寸（位图是像素，矢量/字形是设计网格）。位图用它算等比缩放。
   Size intrinsicSize() const { return intrinsic_; }
+  // 矢量是描边还是填充。非矢量（字形/位图）恒为 `false`。
+  //
+  // 为什么暴露成只读属性：脚本层画不出像素，而「这个 SVG 被判成描边还是
+  // 填充」只有它能断言。`fill="none"` 写在根元素上被漏掉时，画面上是一个
+  // 实心黑块——文件本身完全正确，看不出是解析的问题。
+  bool stroke() const { return source_ == Source::kVector && stroke_; }
   // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
   const char* sourceName() const;
 
@@ -673,7 +1057,677 @@ class Label : public View {
   void drawSelf(Canvas& canvas) override;
 };
 
+// 勾选框 / 单选钮。`radio = true` 时画成圆环 + 实心点。
+//
+// ── 为什么两者是一个类 ──
+//
+// 差别只有「盒子是方的还是圆的」与「点已选中的要不要取消」。拆成两个类会
+// 让「同一排里混着放」变成两套测量逻辑，而它们的文字基线、盒子尺寸、行高
+// 必须一致——不一致的表现是同一行里的控件上下错开一像素，非常明显。
+class OptionView : public View {
+ public:
+  OptionView();
+  const char* kind() const override { return "checkbox"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchKey(const std::string& key) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+
+  // 切换选中态并通知（单选钮不会取消已选中的）。鼠标与键盘共用这一条，
+  // 否则两条路径各写一份「什么时候该切换」，迟早分叉。
+  void toggle();
+
+  bool checked = false;
+  bool radio = false;
+  // 盒子边长与文字间距（设计值）
+  int boxSize = 16;
+  int gap = 7;
+
+  // 选中态变化（参数是新值）。RadioGroup 靠它同步兄弟。
+  Handler onChange;
+  // RadioGroup 自己的同步钩子。
+  //
+  // 为什么另开一个字段而不是复用 onChange：`rg.add(r); r.on_change = fn`
+  // 会把组同步覆盖掉（于是两个圈可以同时亮），而反过来 `r.on_change = fn`
+  // 之后再 `rg.add(r)` 会把脚本的回调覆盖掉。两件事撞在一个槽里，谁生效
+  // 取决于调用顺序——那是「有时对、有时不对」的 bug。
+  Handler groupSync;
+  // RadioGroup 用来避免递归：`syncFrom` 里改兄弟时不该再回调。
+  bool notifyOnToggle = true;
+
+ protected:
+  void drawBox(Canvas& canvas, const Rect& box) const;
+};
+
+// RadioGroup：一组里同时只有一个选中。
+//
+// 为什么必须是一个容器而不是「让脚本自己取消兄弟」：XML 里写十行
+// `<RadioButton>` 时没有地方放那十行同步代码，而「忘了取消兄弟」的症状是
+// 两个圈同时亮着——用户一眼看到，脚本作者却很难想到是时序问题。
+class RadioGroup : public GroupView {
+ public:
+  RadioGroup();
+  const char* kind() const override { return "radio_group"; }
+  void add(const ViewPtr& child) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  // 当前选中项的序号（-1 = 都没选）
+  int checkedIndex() const;
+  void setCheckedIndex(int index);
+
+  // 整组的「选中项变了」（参数是新下标）。
+  //
+  // 为什么组上还要有一个：单选项自己的 `on_change` 只在**那一项**切换时响，
+  // 而脚本常常只想知道「用户最后选了哪个」。让它去给每个子项挂同一个回调
+  // 也能写，但那样一改动就得记着别把新加进来的项漏掉。
+  Handler onChange;
+
+ private:
+  void syncFrom(int index);
+  // 全组都没选时选第一个：XML 里不必写 checked 也能得到确定状态。
+  void ensureInitialChoice();
+  bool syncing_ = false;
+  bool initialChoiceDone_ = false;
+};
+
+// 进度条：`value` 是 0..1。`indeterminate = true` 时画一条来回跑的色带。
+class ProgressBar : public View {
+ public:
+  ProgressBar();
+  const char* kind() const override { return "progress"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  double value = 0.0;
+  bool indeterminate = false;
+  int trackHeight = 6;
+  // 动画相位（0..1）。indeterminate 时由定时器推进，见 src 里的注释。
+  double phase = 0.0;
+};
+
+// 滑块：`value` 是 0..1，拖动改变它。
+class Slider : public View {
+ public:
+  Slider();
+  const char* kind() const override { return "slider"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  bool dispatchKey(const std::string& key) override;
+  // 指针离开窗口：结束拖动（`dragging_`），否则回到窗口后还会继续跟随。
+  void cancelGesture() override;
+
+  double value = 0.0;
+  int trackHeight = 4;
+  int thumbRadius = 7;
+  Handler onChange;
+
+ private:
+  void applyValue(double next, bool notify);
+  int thumbCenterX() const;
+  void valueFromX(int localX);
+  bool dragging_ = false;
+};
+
+// 下拉框：点开在窗口浮层上画列表。
+//
+// ── 为什么要浮层而不是在控件内部展开 ──
+//
+// 控件自己的矩形装不下列表（那正是「下拉」的意义）。而列表如果只是画在
+// 自己的范围之外，就会被父容器的裁剪切掉、还会被兄弟视图盖住。所以它必须
+// 画在整棵树的**最后**，并且优先收鼠标——那是 `Window::overlay` 的职责。
+class ComboBox : public View {
+ public:
+  ComboBox();
+  ~ComboBox() override;
+  const char* kind() const override { return "combo"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  void drawOverlayAbsolute(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchKey(const std::string& key) override;
+  void focusAt(int localX) override;
+
+  // 列表展开时窗口要把鼠标先交给它。命中在浮层范围内返回 true。
+  bool overlayHit(int windowX, int windowY) const;
+  bool overlayPress(int windowX, int windowY);
+  void overlayMove(int windowX, int windowY);
+  void closePopup();
+
+  std::vector<std::string> items;
+  int selected = -1;
+  std::string cue;
+  int popupRowHeight = 30;
+  Handler onChange;
+
+  bool popupOpen = false;
+
+ private:
+  Rect popupRect() const;
+  int rowAt(int windowX, int windowY) const;
+  void openPopup();
+  int hotRow_ = -1;
+};
+
+// 分组框：一条圆角边框 + 压在顶边上的标题。
+//
+// 与普通 View 的差别是**布局内缩**：边框要占位，标题要压在中线上，所以
+// 内容区的上边距比别的容器多半个标题高。那件事必须由容器自己算，
+// 否则每个用它的脚本都要手写一遍 padding。
+class GroupBox : public View {
+ public:
+  GroupBox();
+  const char* kind() const override { return "groupbox"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  void layoutChildren(const Rect& content) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  std::string title;
+  int titleHeight = 22;
+  int inset = 12;
+};
+
+// 标签 / 胶囊：短文字 + 底色。状态栏里的「已就绪」、列表里的计数用。
+class Tag : public View {
+ public:
+  Tag();
+  const char* kind() const override { return "tag"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  int padX = 8;
+  int tagHeight = 20;
+};
+
+// 分隔线：一条 1px 的线。`orientation` 决定横还是竖。
+class Divider : public View {
+ public:
+  Divider();
+  const char* kind() const override { return "divider"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+};
+
+// 图片：把位图/矢量图标等比画进自己。
+//
+// `fit`："contain"（默认，整张放得下）/"cover"（铺满，超出裁掉）/
+// "stretch"（不等比拉满）。三种都是真实需求：图标要 contain，封面要 cover，
+// 分隔用的纹理要 stretch。
+class ImageView : public View {
+ public:
+  ImageView();
+  const char* kind() const override { return "image"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  int fit = 0;  // 0 contain、1 cover、2 stretch
+  // 占位底色（图片加载失败或还没设时露出来的那一块）
+  Color placeholder = kNoColor;
+};
+
+// 选择卡：大图标 + 标题 + 说明的整块可选项。安装器的「修复 / 卸载」那种。
+class ChoiceCard : public View {
+ public:
+  ChoiceCard();
+  const char* kind() const override { return "choice"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  std::string detail;
+  bool checked = false;
+  bool radio = true;
+  int cardRadius = 10;
+  int padX = 16;
+  int padY = 14;
+  int cardIconSize = 44;
+  int cardIconGap = 14;
+  Handler onChange;
+};
+
+// 面包屑：一串路径节点，最后一个画成高亮。
+//
+// 节点宽度、省略、命中区都在内部算——脚本只给 `segments`（字符串列表）与
+// 一个回调，回调参数是被点的序号。
+class Breadcrumb : public View {
+ public:
+  Breadcrumb();
+  const char* kind() const override { return "breadcrumb"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+   bool dispatchMouseUp(int windowX, int windowY) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+
+  std::vector<std::string> segments;
+  int nodePadX = 7;
+  int nodePadY = 4;
+  int nodeGap = 8;
+  Handler onSelect;
+
+ private:
+  struct Node {
+    std::string text;
+    Rect box;
+  };
+  // 算出每一段的矩形。**绘制与命中共用这一条**。
+  //
+  // 早先只在 drawSelf 里填一份成员缓存，于是没绘制过就点不中：窗口刚出现
+  // 的那一瞬、以及自动化里完全不绘制的场景，「点面包屑没反应」。命中位置
+  // 不该依赖「这一帧画过没有」——那是绘制副作用，不是布局。缓存也一起去掉
+  // 了：一个「上一帧的矩形」在当前尺寸下必然是错的。
+  std::vector<Node> buildNodes(int available) const;
+  int pressedIndex_ = -1;
+};
+
+// ── ScrollView：一切可滚动视图的基类，滚动条自绘 ──
+//
+// ── 为什么滚动条要自己画 ──
+//
+// 整棵树共用一个原生窗口（`Window` 只有一个 HWND），所以没有 `WS_VSCROLL`
+// 可言——加上去的是「那个窗口」的滚动条，它会横在整窗右边，与「这个列表
+// 滚自己的行」完全不是一件事。
+//
+// ── 滚动条是浮层 ──
+//
+// 平时不占位、不显示，指针进入视图才浮出来，离开后延时隐藏。滑块只在鼠标
+// 停在它上面时加粗，停在轨道上不变——那一条是 AiUI 踩出来的：轨道悬停也
+// 加粗的话，指针在轨道上滑动时整条子会一跳一跳。
+//
+// ── 子类只回答两个数 ──
+//
+// `contentHeight()` / `contentWidth()` 说「内容有多大」，滚动位置由基类管。
+// 内容不溢出某个方向时，那个方向既不滚动也不画条。
+struct ScrollBarStyle {
+  // 轨道厚度；0 表示不画轨道
+  int width = 10;
+  // 滑块平时的厚度
+  int thumbWidth = 6;
+  // 鼠标停在滑块上时的厚度；只比平时略粗，太粗会盖住内容
+  int hotThumbWidth = 9;
+  // 滑块长度下限，太短的滑块不好拖
+  int minThumbLength = 28;
+  int margin = 3;  // 与视图边缘的距离
+  // 两端是圆的，半径取厚度的一半；留开关便于将来改成直角
+  bool rounded = true;
+  Color track = kNoColor;  // kNoColor 表示不画轨道
+  // `kNoColor` = 用主题里的那一对（`theme().scrollThumb` /
+  // `scrollThumbHover`）。为什么不在这里写死 AiUI 的那两个中性灰：深色主题下
+  // #C4C8D0 压在 #252526 上会亮得像一条白杠，而本库每个控件的样子都由主题
+  // 决定（`background != kNoColor ? … : theme().*`）。要固定颜色就显式给。
+  Color thumb = kNoColor;
+  Color thumbHover = kNoColor;
+  // 鼠标离开多久后隐藏；0 表示不自动隐藏
+  int hideDelayMs = 3000;
+};
+
+class ScrollView : public View {
+ public:
+  ScrollView();
+  const char* kind() const override { return "scroll"; }
+
+  // ── 内容尺寸（物理像素）──
+  //
+  // 子类按行数 × 行高、最长文本等回答。默认按子视图排出来的外接矩形算，
+  // 于是「往 ScrollView 里塞一棵比视口高的子树」不需要写任何 C++。
+  virtual int contentHeight() const;
+  virtual int contentWidth() const;
+
+  // ── 视口 ──
+  //
+  // 「内容真正露出来的那一块」。默认是扣掉 padding 后的自身；有固定表头的
+  // 子类把 `viewportTop()` 报成表头高度，滚动条就会从表头下沿开始。
+  virtual int viewportTop() const;
+  virtual int viewportLeft() const;
+  virtual int viewportHeight() const;
+  virtual int viewportWidth() const;
+
+  int maxScroll() const;
+  int maxScrollX() const;
+  bool isScrollable() const;
+  bool isScrollableX() const;
+
+  // ── 方向开关：默认两个方向都开启 ──
+  void setVerticalScrollEnabled(bool enabled);
+  void setHorizontalScrollEnabled(bool enabled);
+  bool isVerticalScrollEnabled() const { return verticalScroll_; }
+  bool isHorizontalScrollEnabled() const { return horizontalScroll_; }
+
+  // ── 滚动状态 ──
+  int scrollOffset() const { return scroll_; }
+  int scrollOffsetX() const { return scrollX_; }
+  void setScrollOffset(int offset);
+  void scrollBy(int delta);
+  void setScrollOffsetX(int offset);
+  void scrollByX(int delta);
+  void scrollToTop() { setScrollOffset(0); }
+  void scrollToBottom() { setScrollOffset(maxScroll()); }
+  void scrollToLeft() { setScrollOffsetX(0); }
+  void scrollToRight() { setScrollOffsetX(maxScrollX()); }
+
+  // ── 滚动条 ──
+  void setScrollBarStyle(const ScrollBarStyle& style);
+  const ScrollBarStyle& scrollBarStyle() const { return scrollStyle_; }
+  // 内容要避让的右边距：浮层只在纵向可滚动时才让位（列表的行要缩一点，
+  // 否则末字被滑块压住）。
+  int scrollBarReserve() const;
+  bool scrollBarVisible() const;
+  bool hScrollBarVisible() const;
+  Rect vTrackRect() const;
+  Rect hTrackRect() const;
+  Rect vThumbRect() const;
+  Rect hThumbRect() const;
+  // 让滚动条现在出现（内容变多、滚轮之后调）。
+  void revealScrollBar();
+
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  void layoutChildren(const Rect& content) override;
+  void drawOverlay(Canvas& canvas) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
+  bool dispatchWheel(int windowX, int windowY, int delta) override;
+  void cancelGesture() override;
+  Size measureSelf(const Size& available) override;
+
+ protected:
+  // ── 滚动条交互的三个入口 ──
+  //
+  // 子类（列表 / 树）自己要处理「点在某一行上」，所以那些按下/移动/松开
+  // 必须能先问一句「这一下是不是滚在滚动条上」。返回值只代表滚动条，不含
+  // 基类的通用按下逻辑——否则子类分不清「滚了」与「按下了一个按钮」。
+  bool scrollBarMouseDown(int windowX, int windowY);
+  void scrollBarMouseMove(int windowX, int windowY);
+  // 返回 true 表示这次松开是在结束一次滚动条拖动。
+  bool scrollBarMouseUp();
+
+  Rect viewportRect() const;
+  // 滚轮一格对应的像素数（96 DPI 设计值）
+  virtual int wheelStep() const { return 60; }
+  // 滚动位置变了。默认要**重排**：子视图的位置含滚动量，光重画不会移动。
+  // 自己画内容的子类（列表 / 树）覆写成只 `invalidate()`——它们没有子视图，
+  // 每滚一格重排整棵树是白做。
+  virtual void onScrollChanged();
+
+  ScrollBarStyle scrollStyle_{};
+  int scroll_ = 0;
+  int scrollX_ = 0;
+  // 两个方向默认都开启
+  bool verticalScroll_ = true;
+  bool horizontalScroll_ = true;
+  // 内容总尺寸。`layoutChildren` 里量一次，绘制与命中共用。
+  int contentHeight_ = 0;
+  int contentWidth_ = 0;
+
+ private:
+  enum class Bar { kNone, kVertical, kHorizontal };
+
+  bool hitVThumb(Point local) const;
+  bool hitHThumb(Point local) const;
+  bool hitVTrack(Point local) const;
+  bool hitHTrack(Point local) const;
+  int scrollForVThumb(int thumbTop) const;
+  int scrollForHThumb(int thumbLeft) const;
+  int clampScroll(int offset) const;
+  int clampScrollX(int offset) const;
+  void setBarShown(bool shown);
+  // 离开后延时隐藏。延时回调只认「这一次」的序号，所以不需要可取消的定时器
+  // （`Window::after` 没有返回 id），旧回调醒来时看到序号已过就什么都不做。
+  void scheduleBarHide();
+  void hideBarIfIdle(unsigned generation);
+
+  Bar dragging_ = Bar::kNone;
+  bool vThumbHot_ = false;
+  bool hThumbHot_ = false;
+  bool barShown_ = false;
+  unsigned hideGeneration_ = 0;
+  // 按下点到滑块起始边的距离，拖动时保持不变
+  int dragGrab_ = 0;
+};
+
+// 列表：一列文本行，可选中、可滚动。
+//
+// ── 为什么不是 ListView + Adapter ──
+//
+// AiUI 的适配器模式是为了「几千行按需供数」。脚本层的列表通常几十行，
+// 而适配器在脚本里没有函数类型可用（`Value` 没有函数值）。所以这里直接
+// 收一个字符串列表，行号解析在 C++ 侧——脚本写 `lst.items = rows` 就够了。
+//
+// ── 滚动交给 ScrollView ──
+//
+// 行区、滚动量、滚动条、滚轮全是基类的；这里只剩「怎么画一行」与「点到第
+// 几行」。早先它自己存了一个 `scroll_` 并画了一条 4px 的细条——同一个库里
+// 两套滚动实现，症状是列表的条比树的条细一档、且鼠标移上去不会变粗。
+class ListView : public ScrollView {
+ public:
+  ListView();
+  const char* kind() const override { return "list"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  int contentHeight() const override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  bool dispatchKey(const std::string& key) override;
+
+  std::vector<std::string> items;
+  int selected = -1;
+  int rowHeight = 30;
+  int listPadX = 12;
+  Handler onSelect;
+  Handler onActivate;
+
+ protected:
+  void onScrollChanged() override;
+  int wheelStep() const override;
+
+ private:
+  void ensureSelectedVisible();
+  int rowAt(int windowX, int windowY) const;
+  int pressedRow_ = -1;
+};
+
+// 树：一行一个节点，缩进表示层级，可展开 / 折叠。
+//
+// ── 数据为什么是一串带缩进的字符串 ──
+//
+// `Value` 里没有结构体也没有函数值，所以「节点对象 + 懒加载回调」那条路在
+// 脚本层写不出来（AiUI 的 `TreeNode` 是 C++ 的）。缩进字符串是能同时满足
+// 三件事的最小形态：
+//
+//   * XML 里写得下（`items="根,  项目,    文件"`）
+//   * 一眼看得出层级，不需要另一张 depth 表
+//   * 折叠只改「哪几行可见」，不要求脚本重新造树
+//
+// 每 **两个空格** 一级（一个制表符也算一级）。多行文本不做（树的标签本来就是
+// 一行）。
+class TreeView : public ScrollView {
+ public:
+  TreeView();
+  const char* kind() const override { return "tree"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  int contentHeight() const override;
+  int contentWidth() const override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
+  bool dispatchKey(const std::string& key) override;
+
+  // 每一行一个字符串，前导空格表示层级。
+  std::vector<std::string> items;
+  int selected = -1;
+  int rowHeight = 30;
+  int indent = 18;
+  int treePadX = 12;
+  Handler onSelect;
+
+  // 第 index 行的层级（0 = 根）、去掉缩进后的标签。
+  int depthOf(int index) const;
+  std::string labelOf(int index) const;
+  // 该行是不是某个更深的「下一行」的父节点（只看相邻那行）。
+  bool hasChildren(int index) const;
+  // 当前可见的行号（折叠掉的子树不在里面）。
+  std::vector<int> visibleRows() const;
+  void setExpanded(int index, bool expanded);
+  bool isExpanded(int index) const;
+  void expandAll();
+  void collapseAll();
+
+ protected:
+  void onScrollChanged() override;
+  int wheelStep() const override;
+
+ private:
+  // 可见行变了（items / 折叠状态 / 尺寸变化）后重算一遍。
+  void rebuildRows();
+  void ensureSelectedVisible();
+  int rowAt(int windowX, int windowY) const;
+  // 折叠箭头的横向范围（局部坐标）。点击它只折叠，不选中。
+  Rect chevronRect(int visibleIndex) const;
+  Rect rowRect(int visibleIndex) const;
+  void toggleRow(int index);
+
+  // 每个「行号」一个展开标志。行号就是 items 的下标——脚本换掉 items 时
+  // 一起重置，所以不会出现「下标留着、含义已经不是那一行」。
+  std::vector<bool> expanded_;
+  std::vector<int> visible_;
+  // 可见行的最长宽度（缓存）。逐行量文本在长列表里很贵，而它只在 items /
+  // 折叠状态变化时才变。
+  mutable int contentWidthCache_ = -1;
+  int hotRow_ = -1;
+  int pressedRow_ = -1;
+  // `expanded` 属性最近一次的值。`items` 换了之后按它重置——XML 里属性的
+  // 书写顺序不该决定结果，而「先 expanded 后 items」是最自然的写法。
+  bool expandDefault_ = false;
+};
+
+// 标签页：顶上一排页签，底下只显示选中的那一页。
+//
+// ── 页签文字取子视图的 `text` ──
+//
+// 不另设 `tabs` 列表：那会把「第几个文字配第几个子视图」变成一份要维护的
+// 对应关系，而两份信息一旦错位，症状是「点了第二个页签显示第一个页面的
+// 内容」。子视图自己的 `text` 只有一个来源，不可能对错。
+//
+// 页（子视图）**总是铺满**标签条以下的整块：不给它按 `width` / `height`
+// 提示尺寸的机会。一个页的尺寸由容器决定是唯一说得通的语义——否则「切到
+// 另一个页尺寸变了」会让整个窗口跟着跳。
+//
+// 没选中的页被排成**空矩形**（而不是 `visible = false`）：空矩形不画、也
+// 不参与命中，切换回来时重新排一次就好了。用 `visible` 的话脚本会看到
+// 「这个页看不见了」，而那与「它在另一个页签里」是两件事。
+class TabView : public View {
+ public:
+  TabView();
+  const char* kind() const override { return "tabview"; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  void layoutChildren(const Rect& content) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void cancelGesture() override;
+
+  int selected = 0;
+  int tabHeight = 36;
+  int tabPadX = 14;
+  int tabGap = 2;
+  // 用户点了别的页签（参数是新下标）。
+  Handler onChange;
+
+  // 页签文字：子视图的 `text`，空时用「页 N」。
+  std::string tabLabel(int index) const;
+  // 第 index 个页签的矩形（本视图局部坐标）。绘制与命中共用这一条。
+  Rect tabRect(int index) const;
+  // 点 (x, y)（窗口坐标）落在第几个页签上；不在任何页签上返回 -1。
+  int tabAt(int windowX, int windowY) const;
+
+ private:
+  void selectTab(int index, bool notify);
+  // 切页要**重排**（页的矩形变了），而 `View::requestLayout` 只 invalidate。
+  void requestWindowLayout();
+  int pressedTab_ = -1;
+  int hotTab_ = -1;
+};
+
+// 状态栏：一行内容 + 顶部一条分隔线。只是一个预先配好外观的容器。
+class StatusBar : public GroupView {
+ public:
+  StatusBar();
+  const char* kind() const override { return "statusbar"; }
+  void drawSelf(Canvas& canvas) override;
+};
+
+// 按钮条：横向排一组按钮，间距与两端留白统一。
+class ButtonBar : public GroupView {
+ public:
+  ButtonBar();
+  const char* kind() const override { return "buttonbar"; }
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  void layoutChildren(const Rect& content) override;
+  Size measureSelf(const Size& available) override;
+
+  int edgePad = 12;
+  bool centered = false;
+};
+
+// 可折叠侧栏：`collapsed = true` 时宽度收敛到 0，内容被裁掉。
+//
+// 收起时不改 visible：中途隐藏内容会让画面空一阵，反而更跳。宽度收到 0
+// 之后内容自然被裁——「缩没了」与「一下消失」的观感差别就在这里。
+class SidePanel : public GroupView {
+ public:
+  SidePanel();
+  const char* kind() const override { return "sidepanel"; }
+  Size measureSelf(const Size& available) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  bool collapsed = false;
+  int expandedWidth = 230;
+};
+
 // 按钮：悬停变亮/变暗。点击在「按下与松开都在内部」时算数。
+//
+// ── `style` 而不是枚举类 ──
+//
+// 五种外观（outline / primary / subtle / flat / ghost）是 AiUI 的 ButtonStyle。
+// 这里用整数（0..4）而不是枚举，理由与 `iconPlacement` 相同：它在脚本里是
+// `button.style = "primary"`，字符串解析在 setProperty 收敛，C++ 侧要在一个
+// switch 里用。写成枚举只会多一层转换，脚本仍然写字符串。
 class Button : public View {
  public:
   Button();
@@ -681,11 +1735,25 @@ class Button : public View {
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
   void applyRoleDefaults() override;
   void syncWindowState() override;
   Color effectiveForeground() const override;
 
+  // 外观样式：0 outline、1 subtle、2 flat、3 ghost、4 primary。
+  int style = 0;
+  // 按钮**永远**接管鼠标按下，与脚本有没有绑 `on_click` 无关。
+  //
+  // 按下态是外观（底色压深一档），不是行为。早先它跟着 `onClick` 走，于是
+  // 一个只用来展示的按钮按住时毫无变化——用户报的「按钮点击没有反馈」。
+  bool takesPress() const override { return true; }
+  // 打开一个地址（`ui.button("官网", href="https://...")`）。本库不实现网络，
+  // 只有窗口层的 `role="link"` 会用；留着它是为了让「按钮带目标」有地方放。
+  std::string href;
+
  private:
+  // 样式 → 三个颜色。见 view.cpp 里那段长注释：不能按底色明暗算。
+  void resolvePalette(Color* fill, Color* edge, Color* ink) const;
   // 用户是否**显式**设过这两项。`role` 的默认外观只补没设过的，
   // 所以 `<Button icon="x.svg" role="close"/>` 与
   // `<Button role="close" icon="x.svg"/>` 结果相同——两种顺序都该赢的
@@ -719,6 +1787,16 @@ class Button : public View {
   bool maximizeStateKnown_ = false;
 };// 单行输入框。真的能收字符、能显示并移动光标——「能打字」是输入框唯一的
 // 判据，一个只画方框的假输入框在示例里会立刻露馅。
+//
+// ── 光标位置为什么曾经是错的 ──
+//
+// 早先这里用 `canvas.drawText` 画字（GDI+ `DrawString`，左侧自带 em/6 排版
+// 留白），却用 `measureText` 的前缀宽度算光标。两套排版算法的原点差几个
+// 像素，于是光标永远比字靠左——用户看到的就是「输入框里的光标位置不对」。
+//
+// 现在绘制走 `drawRun`、插入点走 `native::runOffsets`、推进量走
+// `native::advanceText`，三者共用同一套 `GenericTypographic` 格式（见
+// `native_gdiplus.cpp` 的 `applyRunFormat`）。坐标同源，光标才落在字缝里。
 class Input : public View {
  public:
   Input();
@@ -726,32 +1804,138 @@ class Input : public View {
   bool takesFocus() const override { return true; }
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
   bool dispatchKey(const std::string& key) override;
   bool dispatchText(const std::string& utf8) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  bool dispatchDoubleClick(int windowX, int windowY) override;
+  // 指针离开窗口：结束拖选。不结束的话「拖出去、在外面松手、再回窗口」会
+  // 继续扩选区（见 `View::cancelGesture` 的注释）。
+  void cancelGesture() override;
+  // 光标闪烁（见 View::toggleCaretBlink）。只有聚焦的输入框要闪。
+  void toggleCaretBlink() override;
+  bool blinksCaret() const override { return focused; }
+  // 失焦时取消文本选区。
+  //
+  // 为什么必须在这里：焦点转移发生在 `Window::mouseDown` / `doubleClick`，
+  // 它先 `clearFocus()` 整棵树再给新的控件。那段高亮如果留着，用户看到的是
+  // 「选中的字还在」，而 `selected` / `copy()` 已经跟着焦点走了——同一个
+  // 状态有两个答案。系统输入框失焦时也是取消选区，不是保留高亮。
+  void clearFocus() override;
 
-  // 光标放到离 (localX, localY) 最近的位置（点进来时调）
+  // 聚焦时边框换成强调色（用户显式设过的描边不碰：那是刻意的）。
+  //
+  // 为什么是「算」而不是在 drawSelf 里改字段：绘制不该写状态。早先的写法是
+  // 聚焦时把 `borderColor` 改掉、失焦时再改回来，于是「用户设的色」与「控件
+  // 算出来的色」混在同一个字段里，重画一次就丢了原值。
+  Color effectiveBorderColor() const override;
+
+  // 光标放到离 localX 最近的位置（点进来时调）
   void placeCaretAt(int localX);
+  // Shift 点击 / 拖拽：把光标移到 localX 处并保留锚点，从而形成选区。
+  void extendCaretTo(int localX);
   void setCaretToEnd();
   void insertText(const std::string& utf8);
   void backspace();
   void eraseForward();
+  // ── 选区与剪贴板（脚本也能调，用来做右键菜单 / 外部工具按钮）──
+  void selectAll();
+  // 选中 [begin, end) 的字节区间。下标超出范围时夹住。
+  void selectRange(std::size_t begin, std::size_t end);
+  std::string selectedText() const;
+  // 选区下标的 Value 形式（属性表与 getProperty 共用）。
+  Value selectionIndices() const;
+  bool copySelection();
+  bool cutSelection();
+  bool pasteClipboard();
   // takesFocus() 为真时，窗口在点中后调它放光标
-  void focusAt(int localX) override { placeCaretAt(localX); }
+  void focusAt(int localX) override;
+
+  // 焦点变化：拿到焦点时把光标坐标交给输入法（否则中文输入时候选框不会
+  // 出现在输入框下面），失焦时不用做什么——`updateImeCaret` 会自己忽略。
+  void syncWindowState() override;
+
+  // 插入点表的只读快照。脚本层用它断言「追加字符后前面的插入点不变」——
+  // 那是「打字时已输入的字不会动」的可断言形式（脚本没有像素能力）。
+  std::vector<int> caretOffsetsSnapshot() const { return caretOffsets(); }
+
+  // 文本变化时回调（参数是新文本）。脚本用它在输入过程中做过滤/联动。
+  Handler onInput;
+  // 回车。参数是当前文本（`def submit(ev):`）。
+  Handler onSubmit;
+
+  // ── 输入框的外观与语义 ──
+  // 空内容时的提示文字。为什么不是 `text` 的默认值：提示不该被当成内容
+  // 提交出去，`field.text` 读到的必须是用户真的打进去的字。
+  std::string cue;
+  // 密码模式：显示为圆点，内容仍是原文，可选中可复制。
+  bool password = false;
+  // 尾部图标（`icon` 的右端位置）——密码显隐、清空按钮这类行内按钮。
+  // 与前置图标一样参与文字区宽度计算，否则文字会压到图标上。
+  bool tailIconVisible = false;
+  IconPtr tailIcon;
+  int tailIconSize = 14;
+  int tailIconGap = 8;
+  // 大纲留白（设计值）。早先的 10/7 是照着 `#C8C8C8` 那套老配色调的，
+  // 换成 pane 底 + controlBorder 之后 11 才与按钮的 12 对齐。
+  int padX = 11;
 
  private:
-  // 文本实际占的像素宽度（按当前字号）
-  int textWidth(const std::string& value) const;
-  // 光标在第 byteIndex 字节处时的像素位置（相对文本起点）
-  int caretOffset(std::size_t byteIndex) const;
+  // 显示用文本：密码模式下一个码点一个 U+2022。
+  std::string displayText() const;
+  // 「第几个码点」与「第几个 UTF-8 字节」的换算。插入点、选区下标全用字节
+  // 下标（与 `text` 的语义一致），而排版表按码点存。
+  std::vector<int> caretOffsets() const;
+  // 第 byteIndex 字节处的像素位置（相对文本起点）。命中测试与光标共用。
+  int xForByte(std::size_t byteIndex) const;
+  // 最接近 localX 的字节下标。
+  std::size_t hitTestByte(int localX) const;
   // 保证光标在可视区内（推进 scroll_）
   void ensureCaretVisible();
+  // 把光标的客户区坐标交给窗口层，让输入法的组字串/候选框贴过来。
+  // 移动光标、输入、删除、滚动之后都要调一次——输入法不会自己猜。
+  void updateImeCaret();
   // 删掉 [begin, end) 的字节
   void eraseRange(std::size_t begin, std::size_t end);
+  // 文本区的左右边界（物理像素）。滚动、裁剪、绘制必须同一口径，否则
+  // 「滚动量够了但末字仍被切」。
+  Rect textRect() const;
+  Rect tailIconRect() const;
+  // 有选区时返回 true 并写出字节区间。
+  bool selectionRange(std::size_t* begin, std::size_t* end) const;
+  void deleteSelection();
+  // 光标移到 target；`extend` 为真时保留锚点（Shift 扩展选区）。
+  bool moveCaret(std::size_t target, bool extend);
+  // 这次手势是否按着 Shift（读窗口上的手势状态，不去问系统）。
+  bool shiftGesture() const;
 
   // 光标位置（UTF-8 字节下标）
   std::size_t caret_ = 0;
+  // 选区（字节下标）。两者相等表示没有选区。
+  //
+  // 为什么两个字段而不是一个「锚点 + 光标」：这是**系统输入框**的模型——
+  // 拖选时锚点不动、光标跟着鼠标走，所以选区可以反向（从右往左拖）。
+  // 早先只有这条路径（键盘移动时把两者都清掉），于是「从右往左拖选中」永远
+  // 只能选到一个字。
+  std::size_t selectBegin_ = 0;
+  std::size_t selectEnd_ = 0;
+  // 拖选状态。按下时置真，移动时把 `selectEnd_` 拖过去；松开时置假。
+  //
+  // 为什么不靠 `pressed`：`pressed` 是「按下态外观」的状态位，容器也会用；
+  // 而拖选要求「按下点在本控件内」之后**即使指针移出控件**也继续跟随——
+  // 那需要本控件自己记住这次手势。
+  bool selecting_ = false;
   // 文本比框宽时，文本整体左移的像素数
   int scroll_ = 0;
+  // 排版缓存：文本/字号/DPI 变了才重算。插入点每帧都要，而重排一次不便宜。
+  mutable std::vector<int> offsets_;
+  mutable std::string offsetsKey_;
+  mutable int offsetsFont_ = 0;
+  // 是否已经把光标坐标上报给输入法。见 `syncWindowState`。
+  bool imeReported_ = false;
 };
 
 // ── Window ──
@@ -834,6 +2018,19 @@ class Window : public std::enable_shared_from_this<Window> {
   // 与其让脚本记这个时序，不如给一个明确的入口。
   void layoutNow();
 
+  // ── 浮层（下拉列表、弹出菜单）──
+  //
+  // 浮层画在整棵树**之上**、用**窗口坐标**、并且优先收鼠标。这三条缺一不可：
+  // 画在树里会被父容器的裁剪切掉、被后面的兄弟视图盖住；用局部坐标则会与
+  // 控件自身的滚动量缠在一起。控件在展开时把自己登记进来，收起时置空。
+  //
+  // 为什么是裸指针而不是 shared_ptr：浮层的生命周期由控件持有（控件析构时
+  // 会自己撤），窗口只是「知道现在有谁要盖在上面」。用 shared_ptr 会让
+  // 窗口延长控件的寿命，而这个库的树是脚本显式管理的——多活一会儿反而
+  // 让 `box.clear()` 之后还留着看不见的控件。
+  void setOverlay(View* overlay);
+  View* overlay() const { return overlay_; }
+
   void invalidate();
   void requestLayout();
 
@@ -844,6 +2041,17 @@ class Window : public std::enable_shared_from_this<Window> {
   // 取消全部未触发的定时器（关窗时调，避免回调打到已销毁的窗口上）
   void cancelTimers();
 
+  // 光标闪烁：按需起一个 530ms 的重复定时器，没有聚焦控件时立刻撤掉。
+  //
+  // 为什么由窗口层管而不是控件自己排 `after`：控件会随界面重排被销毁、
+  // 重建，各自的定时器很容易在销毁之后还留着回调。窗口层只有一个点，
+  // 「有没有人需要闪」每次现问一遍树，状态不会漏。
+  void updateCaretBlink();
+  void caretBlinkTick();
+  // 闪烁定时器此刻开着吗。暴露成只读方法是为了可断言：脚本没法看定时器，
+  // 「失焦后不该再每 530ms 重画整窗」只能靠这个状态判断。
+  bool caretBlinking() const { return blinkTimer_ != 0; }
+
   // ── 事件 ──
   Handler onClose;
   Handler onResize;
@@ -853,12 +2061,24 @@ class Window : public std::enable_shared_from_this<Window> {
   Hit hitTest(int windowX, int windowY);
   ViewPtr hitView(int windowX, int windowY);
   bool wantsPointer(int windowX, int windowY);
-  void mouseDown(int windowX, int windowY);
+  void mouseDown(int windowX, int windowY, bool shift = false);
   void mouseUp(int windowX, int windowY);
   void mouseMove(int windowX, int windowY);
+  bool doubleClick(int windowX, int windowY);
   void mouseLeave();
+  // 按「指针底下那个视图声明的形状」设置系统光标。`WM_SETCURSOR` 调。
+  void applyCursor(int windowX, int windowY);
+
+  // 这一次鼠标手势的修饰键状态。由平台层在 `WM_LBUTTONDOWN` 时按真实键盘
+  // 填好，脚本调 `win.mouse_down(x, y, True)` 时也能显式给。
+  //
+  // 为什么不在控件里直接问系统：那让「Shift+点击扩展选区」在自动化里无法
+  // 触发（测试跑在没有键盘的进程里），而它是一个必须能被断言的行为。
+  bool gestureShift() const { return gestureShift_; }
   bool keyDown(const std::string& key);
   bool textInput(const std::string& utf8);
+  // 滚轮。`delta` 正向表示向上滚（与 WM_MOUSEWHEEL 的符号一致）。
+  bool wheel(int windowX, int windowY, int delta);
   // 系统按钮动作（role 属性触发）
   void performRole(const std::string& role);
   void toggleMaximize();
@@ -869,6 +2089,12 @@ class Window : public std::enable_shared_from_this<Window> {
   void dispatchResize(int width, int height);
   // 到点的定时器；平台层在 WM_TIMER 里调
   void timerFired(unsigned id);
+  // 排帧定时器到点（平台层在 `kFrameTickMessage` 里调）。
+  //
+  // 它与 `timerFired` 分开：`WM_TIMER` 自带定时器 id（wparam），而排帧线程
+  // 发来的消息没有 id。这里按「表里最早的那个到点」派发——脚本的动画形态是
+  // 「一帧一个 16ms 定时器」，表里同时最多一两个，取最早的那个正是它。
+  void frameTick();
   // 排布（若需要）并画进 canvas
   void paintInto(Canvas& canvas);
   // 窗口创建后把积压的定时器挂上（`after` 可能在 create 之前调）
@@ -876,6 +2102,13 @@ class Window : public std::enable_shared_from_this<Window> {
 
   void* nativeHandle() const { return handle_; }
   void setNativeHandle(void* handle) { handle_ = handle; }
+
+  // 把输入法的候选/组字窗口贴到光标处（客户区坐标）。
+  //
+  // 由 `Input` 在光标位置变化时调。抽到 Window 这一层的原因是「谁在画光标」
+  // 与「输入法在哪开候选框」必须是同一个坐标：输入框算完之后往上走一层，
+  // 而不是让输入框自己去拿 HWND。
+  void setImeCaret(int x, int y, int height);
 
   // 属性读写（脚本可见）。表在 objects.cpp，语义在这里——与 View 同一分工。
   bool setProperty(const std::string& name, const Value& value);
@@ -886,8 +2119,14 @@ class Window : public std::enable_shared_from_this<Window> {
 
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  // 当前鼠标手势的 Shift 状态。见 `gestureShift()`。
+  bool gestureShift_ = false;
   ViewPtr content_;
+  // 当前的浮层（下拉列表等）。裸指针：见 setOverlay 的注释。
+  View* overlay_ = nullptr;
   void* handle_ = nullptr;
+  // 光标闪烁定时器的 id（0 = 没开）。见 `updateCaretBlink`。
+  unsigned blinkTimer_ = 0;
 };
 
 // ── 脚本侧对象 ──

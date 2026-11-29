@@ -74,8 +74,42 @@ edge.width = 8
 edge.height = 200
 edge.resize = "left"
 
+# ── 顶部抠出 8px 缩放带：同一块容器既要能拖又要能缩 ──
+#
+# `resize_padding` 把「这点归缩放」收窄成贴着那条边的一条带。没有它，一个
+# `resize="top"` 的容器整块都是缩放，而标题栏整块都要能拖——两者只能选一个。
+band = ui.view()
+band.x = 40
+band.y = 0
+band.width = 100
+band.height = 40
+band.resize = "top"
+band.resize_padding_top = 8
+
+# 没有 padding 的对照组：整块都是缩放。
+smsh = ui.view()
+smsh.x = 160
+smsh.y = 0
+smsh.width = 100
+smsh.height = 40
+smsh.resize = "top"
+
+# 四边各取不同值：只验「一个数管四边」的话，一个把四边硬写成同一个值的
+# 实现也能通过。这里左边 12、上边 30，两个方向各自可辨。
+corner = ui.view()
+corner.x = 280
+corner.y = 40
+corner.width = 80
+corner.height = 60
+corner.resize = "top-left"
+corner.resize_padding_left = 12
+corner.resize_padding_top = 30
+
 root.add(bar)
 root.add(edge)
+root.add(band)
+root.add(smsh)
+root.add(corner)
 win.set_content(root)
 
 # 窗口还没建、但只要排布过，hit_test 就能answer——所以先 layout()。
@@ -85,6 +119,20 @@ print("bar_blank:" + win.hit_test(100, 20))
 print("bar_button:" + win.hit_test(320, 20))
 print("left_edge:" + win.hit_test(4, 120))
 print("body:" + win.hit_test(200, 200))
+# 贴边 4px 在带内 → 缩放；同一条容器往下 20px 就出了带 → 落回底下的标题栏。
+print("band_top:" + win.hit_test(90, 4))
+print("band_inside:" + win.hit_test(90, 20))
+# 没设 padding 的仍然是整块都算缩放（旧语义不能被改掉）。
+print("nopad_top:" + win.hit_test(210, 4))
+print("nopad_inside:" + win.hit_test(210, 20))
+print("padding_value:" + str(band.resize_padding))
+print("padding_top_value:" + str(band.resize_padding_top))
+# 四边各取不同值：角上两道带各自按自己那条边算。
+# (285, 45) 在左 12px、上 30px 两道带内 → 左上角缩放；
+# (285, 95) 出了上边那道带 → 客户区（corner 本身不可拖）。
+print("corner_both:" + win.hit_test(285, 45))
+print("corner_top_out:" + win.hit_test(285, 95))
+print("corner_left_out:" + win.hit_test(299, 45))
 '''
 
 
@@ -131,6 +179,47 @@ print("kind:" + second.kind)
 print("children:" + str(column.child_count()))
 found = root.find("nope")
 print("found:" + ("none" if found == None else "hit"))
+
+# ── 量出来的宽度必须被父容器给的空间夹住 ──
+#
+# 真实踩到的形态是「两栏布局」：横排容器里两个竖排栏，每栏内部的控件都写
+# `width="match"`，于是每栏量出来的宽度都是**整个可用宽度**，横排把两者一加
+# 就是两倍——右栏被整块排到窗口外，症状是「后面那些控件根本没显示」。
+#
+# 这里直接摆那个形状：一个 300 宽的横排，两栏各含一个 match 子视图。
+# 早先 `columns` 量出 600（两倍），修复后必须是 300，而两栏各占一半。
+wide = ui.window("wide")
+wide.width = 300
+wide.height = 120
+wroot = ui.view()
+wcols = ui.group()
+wcols.orientation = "horizontal"
+wcols.width = "match"
+left_col = ui.group()
+left_col.orientation = "vertical"
+left_col.weight = 1.0
+left_fill = ui.view()
+left_fill.width = "match"
+left_fill.height = "match"
+left_col.add(left_fill)
+right_col = ui.group()
+right_col.orientation = "vertical"
+right_col.weight = 1.0
+right_fill = ui.view()
+right_fill.width = "match"
+right_fill.height = "match"
+right_col.add(right_fill)
+wcols.add(left_col)
+wcols.add(right_col)
+wroot.add(wcols)
+wide.set_content(wroot)
+wide.layout()
+print("cols_width:" + str(wcols.bounds[2] - wcols.bounds[0]))
+# 右栏必须落在容器内：它的右边界不能超过 cols 的右边界。
+print("right_inside:" + str(right_col.bounds[2] <= wcols.bounds[2]))
+# 两栏各占一半（允许 1px 取整差）。
+print("cols_split:" + str(abs((left_col.bounds[2] - left_col.bounds[0]) -
+                              (right_col.bounds[2] - right_col.bounds[0])) <= 1))
 '''
 
 # ── 用例 3：回调、焦点、输入 ──
@@ -177,6 +266,725 @@ print("after_type:" + field.text)
 win.key_down("Home")
 win.key_down("Delete")
 print("after_delete:" + field.text)
+
+# ── 打字时已输入的字不能动 ──
+#
+# 用户报的是「还没满时，输入新的字，前面的字会轻微后挪」。脚本层没有像素
+# 能力，但插入点表就是每个字形的绘制原点（`drawRunAt` 直接用它），所以
+# 「追加字符后前面的插入点不变」与「前面的字不动」是同一件事。
+#
+# 判据：逐字输入一串**互不相同**的字母，每一步都取表，与下一步比较已有项。
+# 有任何一项变了就是缺陷回归。
+stable = ui.input()
+stable.width = 300
+stable.height = 32
+sroot = ui.view()
+sroot.add(stable)
+swin = ui.window("stable")
+swin.width = 400
+swin.height = 100
+swin.set_content(sroot)
+swin.layout()
+swin.mouse_down(10, 10)
+
+LETTERS = "aemwibgndlqrp"
+drifted = 0
+prev_offsets = []
+for i in range(len(LETTERS)):
+    swin.text_input(LETTERS[i])
+    cur = stable.caret_offsets
+    # 只比「上一帧已有的插入点」。新出现的那个点随新字产生，不参与比较。
+    k = 0
+    while k < len(prev_offsets) and k < len(cur):
+        if prev_offsets[k] != cur[k]:
+            drifted += 1
+            break
+        k += 1
+    prev_offsets = cur
+print("caret_drift_steps:" + str(drifted))
+monotonic = True
+for k in range(len(prev_offsets) - 1):
+    if prev_offsets[k] > prev_offsets[k + 1]:
+        monotonic = False
+print("caret_monotonic:" + str(monotonic))
+# 插入点数量 = 码点数 + 1（"aemwibgndlqrp" 是 13 个 ASCII 字符）
+print("caret_count:" + str(len(prev_offsets)))
+
+# ── 插入点取整规则必须与系统一致 ──
+#
+# 用户报的「光标不在两个字正中间，感觉偏右了一点」有两个来源，两个都得钉住：
+#
+#  1. **向上取整**（更早的 `+0.999`）：14px 的 'a' 前缀宽是 7.738，抬成 8，
+#     每个字整体右移约 1px；20px 更明显（awe 给 0/12/27/39，系统是 0/11/27/38）。
+#  2. **前缀取整**：舍入误差逐个累积，25 个字母的串里第 19 个插入点偏 2px。
+#
+# 系统的规则是「每个字的推进量各自取整，再整数累加」。下面这组数字取自
+# 真实 Windows EDIT 控件的 `EM_POSFROMCHAR`（14px 微软雅黑），所以它不只是
+# 「与我们自己的实现自洽」，而是与系统真的对齐。
+ref = ui.input()
+ref.width = 300
+ref.height = 32
+rroot = ui.view()
+rroot.add(ref)
+rwin = ui.window("ref")
+rwin.width = 400
+rwin.height = 100
+rwin.set_content(rroot)
+rwin.layout()
+rwin.mouse_down(10, 10)
+
+ref.text = "awe"
+print("round_awe:" + str(ref.caret_offsets))
+ref.text = "abcdefghij"
+print("round_letters:" + str(ref.caret_offsets))
+# 连续插入点必须严格递增：任意两个相邻插入点都不该相同（同宽会重叠成一条）。
+ref.text = "aemwibgndlqrp"
+steps = ref.caret_offsets
+gaps_ok = True
+for k in range(len(steps) - 1):
+    if steps[k + 1] <= steps[k]:
+        gaps_ok = False
+print("caret_strictly_increasing:" + str(gaps_ok))
+
+# ── 选区与复制 ──
+#
+# 用户报的两条：「不支持选中多个文字」「没有 Ctrl+C 复制」。这里按系统输入
+# 框的四种选法各验一次，再验复制/剪切/粘贴真的走了剪贴板。
+#
+# 判据不止「有没有选区」：`selected` 要真的等于那一段文字——只看
+# `selection` 的话，一个「下标对但内容错」的实现（比如把字节下标当成码点
+# 下标用）也能通过。
+sel = ui.input("abcdefghij")
+sel.width = 380
+sel.height = 32
+selroot = ui.view()
+selroot.add(sel)
+selwin = ui.window("sel")
+selwin.width = 480
+selwin.height = 200
+selwin.set_content(selroot)
+selwin.layout()
+
+# 输入框右上角在窗口里的位置。点击坐标**从这里算**，不写死——写死的坐标
+# 在字体/DPI 变化后可能落到控件外，那时「没选中」看起来像功能坏了。
+#
+# 右边界要取框内：点到框外时命中链会落到 root，焦点/光标都不会给输入框
+# （那是对的——点外面不该改光标），而测试会误以为「功能坏了」。
+box = sel.bounds
+ox = box[0]
+oy = box[1]
+w = box[2] - box[0]
+h = box[3] - box[1]
+mid_y = oy + h // 2
+near_left = ox + 2
+near_right = ox + w - 6
+
+
+def click(x, shift=False):
+    selwin.mouse_down(x, mid_y, shift)
+    selwin.mouse_up(x, mid_y)
+
+
+def drag(x1, x2):
+    selwin.mouse_down(x1, mid_y)
+    selwin.mouse_move(x2, mid_y)
+    selwin.mouse_up(x2, mid_y)
+
+
+# 点击点按**插入点表**取，不写死像素。
+#
+# 写死 120 的问题：14px 下 "abcdefghij" 整串只有 72px 宽，120 已经越过末尾，
+# 于是「点到中间」实际是「点到末尾」——部分选中就变成了全选，看起来像
+# 「Shift 分支无条件 selectAll」，而那是判据本身错了。
+#
+# `pad_x` 必须算进去：文本不是从控件左边缘开始排的（默认 pad_x=11，实测
+# x=10..15 都落在插入点 0 上、x=16 才跳到 1，正好对上 offsets[1]=8）。
+def x_at(index):
+    return ox + sel.pad_x + sel.caret_offsets[index]
+
+
+# 窗口先建出来：`caret_blinking` 背后是真的 `SetTimer`，而焦点可以在
+# `create()` 之前就设过（脚本可以点一个还没显示的窗口）。先建再点，
+# 「聚焦前不该有闪烁定时器」才有意义。
+selwin.create()
+
+
+# 1) 拖选（左往右）：从框左内边到接近末尾
+#
+# 断言用「选中了几个字符」而不是具体下标：下标取决于字形宽度，而字形随
+# 字体版本与 DPI 变。`len(selected)` 是那个行为的形状，跨环境稳定。
+drag(near_left, ox + 120)
+first = sel.selected
+print("drag_multi:" + str(len(first) > 1))
+print("drag_prefix:" + str(first == "abcdefghij"[:len(first)]))
+
+# 2) 拖选（右往左）——锚点不动、光标跟随，所以反向也要成段
+drag(ox + 250, near_left)
+back = sel.selected
+print("drag_back_multi:" + str(len(back) > 1))
+print("drag_back_starts_at_zero:" + str(sel.selection[0] == 0))
+
+# 3) Shift+点击：从当前光标扩到点击处（第三个参数是 Shift）
+#
+# 「光标在末尾」用 `End` 而不是「点到末尾」：点的坐标取决于 pad_x、圆角内缩
+# 与字形宽度，少算一项就只到第 9 个字（实测 x_at(9) 给 caret=9 而不是 10），
+# 那时「全选」不成立，看起来像功能坏了，实际是判据里的坐标算错了。
+selwin.key_down("End")
+click(x_at(0), True)
+print("shift_click_all:" + str(sel.selected == "abcdefghij"))
+
+# Shift+点击之前先有一个普通点击的话，锚点应当来自那一次的光标位置，
+# 所以结果不该永远是「全选」——这一条防的是「Shift 分支无条件 selectAll」。
+click(x_at(0))
+click(x_at(4), True)
+print("shift_click_partial:" + str(0 < len(sel.selected) < 10))
+
+# 4) 双击全选
+selwin.key_down("End")
+selwin.double_click(x_at(4), mid_y)
+print("double_click_all:" + str(sel.selected == "abcdefghij"))
+
+# 5) Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V
+selwin.key_down("Ctrl+A")
+print("ctrl_a:" + sel.selected)
+print("ctrl_c:" + str(sel.copy()))
+selwin.key_down("End")
+selwin.key_down("Ctrl+A")
+selwin.key_down("Ctrl+X")
+print("ctrl_x:" + sel.text + "|" + str(sel.selection))
+selwin.key_down("Ctrl+V")
+print("ctrl_v:" + sel.text)
+
+# 6) 键盘 Shift 扩展（Shift+Left 是「往左扩一格」，不是「选到开头」）
+sel.text = "abcdefghij"
+selwin.key_down("End")
+selwin.key_down("Shift+Left")
+print("shift_left:" + sel.selected)
+selwin.key_down("Shift+Left")
+print("shift_left2:" + sel.selected)
+selwin.key_down("Shift+Right")
+print("shift_right:" + sel.selected)
+
+# 6b) 失焦取消选区
+#
+# 用户的要求是「文字输入框在失焦的时候，如果有选中文字，则在失焦的时候取消
+# 选中」。系统输入框都是这个行为：焦点走了，那段高亮就没有主人了——留着它
+# 反而更糟，用户会以为「还选着，按 Ctrl+C 能复制到」，而 `copy()` 早就跟着
+# 焦点回到空。
+#
+# 光标位置要留着（`caret_` 不动）：用户点回来时还在刚才那一处，不是跳回开头。
+selwin.key_down("Ctrl+A")
+print("blur_before:" + str(sel.selection))
+selwin.mouse_down(ox + 4, 190)
+selwin.mouse_up(ox + 4, 190)
+print("blur_after:" + str(sel.selection))
+print("blur_text_kept:" + str(sel.text == "abcdefghij"))
+# 聚焦 + 全选，回到后面几条用例需要的前置状态。
+click(near_left)
+selwin.key_down("End")
+selwin.key_down("Shift+Left")
+print("blur_reselect:" + str(sel.selection))
+
+# 7) 非输入框上这几个方法返回 False，不崩
+plain = ui.label("x")
+print("label_copy:" + str(plain.copy()))
+print("label_select_all:" + str(plain.select_all()))
+
+# 8) 光标形状与闪烁
+#
+# 形状是 `WM_SETCURSOR` 里回答的，脚本层能断言的是「声明了」；「系统真的
+# 换了形状」由宿主侧截图验证（check_ui 没有那个能力）。
+# 闪烁则能完整断言：聚焦后定时器该开、失焦后该关——后者是「不白烧 CPU」
+# 的判据，而不只是功能。
+#
+# 前置条件是窗口**已经创建**：`caret_blinking` 背后是一个真的 `SetTimer`，
+# 没有 HWND 时它恒为 False（那是设计，不是缺陷）。窗口在上面已经 `create()`
+# 过了。
+print("cursor_default:" + sel.cursor)
+sel.cursor = "hand"
+print("cursor_set:" + sel.cursor)
+sel.cursor = "text"
+
+# 「失焦后」而不是「聚焦前」：前面那些用例已经点过这个窗口很多次，焦点
+# 一定在里面。先点空白处清掉，再断言定时器撤了；然后点回来再断言它起了。
+selwin.mouse_down(ox + 4, 190)
+selwin.mouse_up(ox + 4, 190)
+print("blink_when_unfocused:" + str(selwin.caret_blinking))
+click(x_at(4))
+print("blink_on_focus:" + str(selwin.caret_blinking))
+selwin.mouse_down(ox + 4, 190)
+selwin.mouse_up(ox + 4, 190)
+print("blink_on_blur:" + str(selwin.caret_blinking))
+'''
+
+# ── 用例 3b：新增控件（AiUI 有、AiPy 原先没有的那一批）──
+#
+# 这一组验三件事，缺一件都不够：
+#   1. **构造得出来**——工厂函数真的注册在扩展表里；
+#   2. **读写对得上**——赋进去的值读回来还是那个（属性表 → setProperty →
+#      getProperty 三处都通）；
+#   3. **交互真的发生**——点击/拖动会改值并回调。
+#
+# 第 3 条是这组用例存在的理由。只验 1、2 时，一个「画得很好但点不动」的
+# 控件完全能通过：属性赋值走的是 setProperty，而点击走的是 dispatch*，
+# 两条路在 C++ 里没有交集。
+WIDGET_TEST = '''import ui
+
+win = ui.window("widgets")
+# 窗口必须装得下整列：竖排容器溢出时后面的控件会压在前面那些上面，
+# 于是「点到的是上面那个」——那不是命中测试的缺陷，是布局真的重叠了。
+win.width = 420
+win.height = 1000
+
+root = ui.group()
+root.orientation = "vertical"
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+calls = []
+
+
+def record(v):
+    calls.append(str(v))
+
+
+# 勾选框：赋值要读得回，点击要真的切换（整行可点，不只是那个 16px 方框）。
+box = ui.checkbox("记住我")
+box.on_change = record
+root.add(box)
+print("box_default:" + str(box.checked))
+box.checked = True
+print("box_set:" + str(box.checked) + "|" + ",".join(calls))
+
+# 单选组：两件事必须同时成立——组内互斥、脚本回调不被覆盖。
+radios = ui.radio_group()
+first = ui.radio("甲")
+second = ui.radio("乙")
+radios.add(first)
+radios.add(second)
+root.add(radios)
+print("radio_initial:" + str(radios.checked_index))
+second.on_change = record
+calls.clear()
+radios.checked_index = 1
+print("radio_set:" + str(radios.checked_index) + "|" + str(first.checked) +
+      str(second.checked) + "|" + ",".join(calls))
+
+# 滑块 / 进度：值都夹在 0..1，脚本赋值与拖动走同一条回调。
+slider = ui.slider(0.0)
+slider.on_change = record
+root.add(slider)
+calls.clear()
+slider.value = 1.5
+print("slider:" + str(slider.value) + "|" + ",".join(calls))
+
+progress = ui.progress(0.25)
+root.add(progress)
+print("progress:" + str(progress.value))
+progress.value = -1.0
+print("progress_clamp:" + str(progress.value))
+
+# 下拉框：赋 selected 要回调；`text` 读回来是选中那一条。
+combo = ui.combo(["一", "二", "三"])
+combo.on_change = record
+root.add(combo)
+calls.clear()
+combo.selected = 2
+print("combo:" + str(combo.selected) + "|" + combo.text + "|" + ",".join(calls))
+
+# 静态容器与装饰件。
+group_box = ui.groupbox("选项")
+group_box.add(ui.label("内容"))
+root.add(group_box)
+print("groupbox:" + group_box.title + "|" + str(group_box.inset))
+
+tag = ui.tag("就绪")
+root.add(tag)
+print("tag:" + str(tag.tag_height))
+
+card = ui.choice("修复")
+card.detail = "重新安装运行库"
+root.add(card)
+print("card:" + card.detail + "|" + str(card.checked))
+
+crumbs = ui.breadcrumb(["根", "项目", "文件"])
+root.add(crumbs)
+print("crumb:" + ",".join(crumbs.segments))
+
+items = ui.list(["one", "two", "three"])
+items.on_select = record
+root.add(items)
+calls.clear()
+items.selected = 1
+print("list:" + str(items.count) + "|" + items.text + "|" + ",".join(calls))
+
+side = ui.sidepanel()
+root.add(side)
+print("side:" + str(side.collapsed) + "|" + str(side.expanded_width))
+
+bar = ui.buttonbar()
+bar.add(ui.button("确定"))
+bar.add(ui.button("取消"))
+root.add(bar)
+print("bar:" + str(bar.gap) + "|" + str(bar.edge_pad))
+
+status = ui.statusbar()
+root.add(status)
+print("status:" + status.kind)
+
+# 已有控件的扩展属性：按钮的五种外观、图片的三种适配。
+button = ui.button("主要")
+root.add(button)
+button.style = "primary"
+print("btn_primary:" + button.style)
+button.style = "ghost"
+print("btn_ghost:" + button.style)
+
+picture = ui.image()
+picture.fit = "cover"
+print("image:" + picture.fit)
+
+print("themes:" + ",".join(ui.themes()))
+
+# 空图片在竖排里不该占高度：按可用空间撑开时，它会把后面所有控件挤出屏幕。
+column = ui.group()
+column.orientation = "vertical"
+column.width = "match"
+root.add(column)
+column.add(ui.label("above"))
+rule = ui.divider()
+column.add(rule)
+blank = ui.image()
+column.add(blank)
+column.add(ui.label("below"))
+
+# 主题沿树继承：子视图自己设过就用自己那份。
+child = ui.label("主题")
+root.add(child)
+child.theme = "dark"
+print("theme:" + child.theme + "|" + root.theme)
+
+win.layout()
+print("divider:" + str(rule.bounds[2] - rule.bounds[0]) + "x" +
+      str(rule.bounds[3] - rule.bounds[1]))
+print("blank_h:" + str(blank.bounds[3] - blank.bounds[1]))
+
+# ── 交互：属性对了还不够，点下去要有反应 ──
+
+spot = box.bounds
+win.mouse_down(spot[0] + 4, spot[1] + 4)
+win.mouse_up(spot[0] + 4, spot[1] + 4)
+print("box_click:" + str(box.checked))
+
+# 下拉框展开后浮层优先收鼠标：点列表里的一行要选中它（而不是穿到下面）。
+win.layout()
+pick = combo.bounds
+win.mouse_down(pick[0] + 5, pick[1] + 5)
+win.mouse_up(pick[0] + 5, pick[1] + 5)
+print("combo_open:" + str(combo.popup_open))
+row = pick[3] + 2 + 45
+calls.clear()
+win.mouse_down(pick[0] + 6, row)
+win.mouse_up(pick[0] + 6, row)
+print("combo_pick:" + str(combo.selected) + "|" + str(combo.popup_open) + "|" +
+      ",".join(calls))
+
+# 滑块：在 3/4 处按下，值应接近 0.75（夹紧与拖动都要真的算）。
+sl = slider.bounds
+mid_y = sl[1] + (sl[3] - sl[1]) // 2
+win.mouse_down(sl[0] + (sl[2] - sl[0]) * 3 // 4, mid_y)
+win.mouse_up(sl[0] + (sl[2] - sl[0]) * 3 // 4, mid_y)
+print("slider_drag:" + ("near" if slider.value > 0.6 else "off"))
+
+# 列表：点第三行。
+lb = items.bounds
+calls.clear()
+win.mouse_down(lb[0] + 10, lb[1] + 30 * 2 + 10)
+win.mouse_up(lb[0] + 10, lb[1] + 30 * 2 + 10)
+print("list_click:" + str(items.selected) + "|" + ",".join(calls))
+# 面包屑：点第一段触发 on_select（末段是「当前所在层」，点了没意义）。
+picked = []
+
+
+def on_crumb(i):
+    picked.append(str(i))
+
+
+crumbs.on_select = on_crumb
+cb = crumbs.bounds
+win.mouse_down(cb[0] + 10, cb[1] + 1)
+win.mouse_up(cb[0] + 10, cb[1] + 1)
+print("crumb_click:" + ",".join(picked))
+
+# 单选组：点第二个选项，整组只能剩它一个亮着。
+win.layout()
+r2 = second.bounds
+win.mouse_down(r2[0] + 4, r2[1] + 4)
+win.mouse_up(r2[0] + 4, r2[1] + 4)
+print("radio_click:" + str(radios.checked_index) + "|" + str(first.checked) +
+      str(second.checked))
+'''
+
+# ── 用例 3d：可滚动控件（ScrollView / ListView / TreeView / TabView）──
+#
+# 这一组的关键是「滚动条不是自己画的一条线」。`ScrollView` 是三者共用的基类，
+# 判据因此必须落在**基类暴露的几何与状态**上：
+#
+#   `scrollable`       内容真的溢出没有
+#   `content_height`   溢出多少（滑块长度由它算）
+#   `scrollbar`        滑块此刻的矩形（浮层画在哪、多长）
+#   `scrollbar_visible` 浮层露出来了没有
+#
+# 只验前两个的话，一个「有滚动位置但从来不画条子」的实现能全绿；只验最后一个
+# 的话，一个「条子恒在」的实现也能全绿——那是两个不同的缺陷。
+SCROLL_TEST = '''import ui
+
+win = ui.window("scroll")
+win.width = 520
+win.height = 640
+
+root = ui.group()
+root.orientation = "vertical"
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+rows = []
+for i in range(1, 21):
+    rows.append("行 " + str(i))
+
+# ── ListView ──
+# 6 行 × 30px = 600，视口 120：溢出 480。
+files = ui.list(rows)
+files.height = 120
+files.width = "match"
+root.add(files)
+
+tree = ui.tree(["项目", "  源码", "    main.py", "    ui.py",
+                "  资源", "    logo.svg", "  构建", "  缓存"])
+tree.height = 200
+tree.width = "match"
+root.add(tree)
+
+scroller = ui.scroll()
+scroller.height = 80
+scroller.width = "match"
+inner = ui.label("第三百像素处的文字")
+inner.y = 300
+scroller.add(inner)
+root.add(scroller)
+
+tabs = ui.tabview()
+tabs.width = "match"
+tabs.height = 200
+page_a = ui.group()
+page_a.text = "甲页"
+page_a.add(ui.label("甲的内容"))
+page_b = ui.group()
+page_b.text = "乙页"
+page_b.add(ui.label("乙的内容"))
+tabs.add(page_a)
+tabs.add(page_b)
+root.add(tabs)
+
+win.layout()
+
+print("list_scrollable:" + str(files.scrollable) + "|" + str(files.content_height))
+# 浮层式：鼠标没进去之前不显示，进去才浮出来（不占布局，所以行宽不变）。
+print("bar_before:" + str(files.scrollbar_visible))
+lb = files.bounds
+win.mouse_move(lb[0] + 20, lb[1] + 20)
+print("bar_after:" + str(files.scrollbar_visible))
+
+bar = files.scrollbar
+# 滑块落在控件里、长 28（= min_thumb_length，内容再长也不能缩成一根线）。
+print("bar_inside:" + str(bar[0] >= lb[0]) + "|" + str(bar[3] - bar[1]) + "|" +
+      str(bar[2] <= lb[2]))
+top0 = bar[1]
+files.scroll = 60
+print("scroll_pos:" + str(files.scroll) + "|" + str(files.scrollbar[1] > top0))
+# 越界赋值要夹住：最大值 = 内容高 - 视口高 = 600 - 120。
+files.scroll = 100000
+print("scroll_max:" + str(files.scroll))
+# 到底时滑块底边贴住轨道底边——这条同时验「滑块行程算对了」。
+print("bar_bottom:" + str(files.scrollbar[3] == lb[3]))
+
+# ── 滚轮：唯一能证明「真的能滚」的入口 ──
+#
+# 只设 `scroll` 属性验的是 setter，走不到「命中链 → dispatchWheel → 滚动」
+# 那条路。一格 120 = 三行 = 90px；四分之一格的增量只滚四分之一。
+files.scroll = 300
+win.wheel(lb[0] + 40, lb[1] + 40, 120)
+print("wheel_up:" + str(files.scroll))
+win.wheel(lb[0] + 40, lb[1] + 40, -120)
+print("wheel_down:" + str(files.scroll))
+files.scroll = 300
+win.wheel(lb[0] + 40, lb[1] + 40, -30)
+print("wheel_small:" + str(files.scroll))
+# 到底之后再滚：夹住不变。
+files.scroll = 100000
+edge = files.scroll
+win.wheel(lb[0] + 40, lb[1] + 40, -120)
+print("wheel_clamped:" + str(files.scroll == edge))
+# 指针不在控件上：滚轮只给指针底下那一条链，列表不该动。
+files.scroll = 100
+win.wheel(lb[2] + 200, lb[3] + 200, 120)
+print("wheel_outside:" + str(files.scroll))
+
+# ── 一个点只命中一个控件 ──
+#
+# 另开一个窗口：上面那棵树加四个控件已经把 640 高占满了，再塞两个列表会被
+# 排到窗口外——那时的「谁都不滚」是坐标在窗口外，证明不了命中逻辑。
+#
+# 这条防的是滚轮被实现成「广播给整棵子树」：那时的症状正是用户报的「三个
+# 滚轮同时滚」，鼠标在空白处也照样滚到某一个。
+#
+# 判据不能只看「有一个动了」：三个都动时它同样成立。要逐个位置验，且必须
+# 包含「谁都不该动」的那一次。
+win2 = ui.window("siblings")
+win2.width = 460
+win2.height = 400
+root2 = ui.group()
+root2.orientation = "vertical"
+root2.width = "match"
+root2.height = "match"
+win2.set_content(root2)
+siblings = []
+for index in range(2):
+    extra = ui.list(rows)
+    extra.height = 90
+    extra.width = "match"
+    root2.add(extra)
+    siblings.append(extra)
+win2.layout()
+
+second = siblings[1].bounds
+first = siblings[0].bounds
+win2.wheel(second[0] + 40, second[1] + 40, -120)
+print("sibling_second:" + str(siblings[0].scroll) + "|" + str(siblings[1].scroll))
+win2.wheel(first[0] + 40, first[1] + 40, -120)
+print("sibling_first:" + str(siblings[0].scroll) + "|" + str(siblings[1].scroll))
+# 两个列表之外的空白：都别动。
+state = str(siblings[0].scroll) + "|" + str(siblings[1].scroll)
+win2.wheel(first[0] + 40, second[3] + 160, -120)
+print("sibling_blank:" +
+      str(state == str(siblings[0].scroll) + "|" + str(siblings[1].scroll)))
+
+# ── TreeView：折叠只改「哪几行可见」，不改数据 ──
+print("tree_count:" + str(tree.count) + "|" + str(tree.visible_count))
+print("tree_expanded_default:" + str(tree.expanded))
+tree.expanded = True
+print("tree_expanded_all:" + str(tree.expanded) + "|" + str(tree.visible_count))
+tree.expanded = False
+print("tree_collapsed:" + str(tree.visible_count))
+# 折叠状态下选一个孙子：祖先链必须自动展开，否则选中项在画面上不存在。
+tree.selected = 5
+print("tree_select_deep:" + str(tree.selected) + "|" + tree.text + "|" +
+      str(tree.visible_count))
+
+win.layout()
+tb = tree.bounds
+# 点第 0 行（有孩子、已展开、但不是当前选中）：只选中，不动结构。
+win.mouse_down(tb[0] + 60, tb[1] + 10)
+win.mouse_up(tb[0] + 60, tb[1] + 10)
+print("tree_click_select:" + str(tree.selected) + "|" + str(tree.visible_count))
+# 再点同一行 = 折叠（AiUI 的规矩：不需要点中那个小箭头）。
+win.mouse_down(tb[0] + 60, tb[1] + 10)
+win.mouse_up(tb[0] + 60, tb[1] + 10)
+print("tree_click_fold:" + str(tree.visible_count))
+# 第三次 = 展开回来。
+win.mouse_down(tb[0] + 60, tb[1] + 10)
+win.mouse_up(tb[0] + 60, tb[1] + 10)
+print("tree_click_unfold:" + str(tree.visible_count))
+
+# ── ScrollView：同一条滚动条，内容按子视图的 y 算 ──
+print("scroll_view:" + str(scroller.scrollable) + "|" + str(scroller.content_height))
+scroller.scroll = 100000
+print("scroll_view_max:" + str(scroller.scroll))
+
+# ── TabView ──
+print("tabs:" + "/".join(tabs.tabs) + "|" + str(tabs.count) + "|" + str(tabs.selected))
+print("tab_height:" + str(tabs.tab_box[3] - tabs.tab_box[1]))
+# 未选中的页排成空矩形：不画、不参与命中，但 `visible` 仍是 True——
+# 「在另一个页签里」与「被藏起来了」是两件事。
+print("page_hidden:" + str(page_a.bounds[2] - page_a.bounds[0]) + "|" +
+      str(page_b.bounds[2] - page_b.bounds[0]) + "|" + str(page_b.visible))
+
+picked = []
+
+
+def on_tab(index):
+    picked.append(str(index))
+
+
+tabs.on_change = on_tab
+tabs.selected = 1
+win.layout()
+print("tab_switch:" + str(tabs.selected) + "|" + ",".join(picked) + "|" +
+      str(page_a.bounds[2] - page_a.bounds[0]) + "|" +
+      str(page_b.bounds[2] - page_b.bounds[0]))
+
+# 点第二个页签的**标签条**：与属性赋值走同一条 `selectTab`。
+tabs.selected = 0
+win.layout()
+tbx = tabs.bounds
+first = tabs.tab_box
+win.mouse_down(tbx[0] + first[2] + 20, tbx[1] + 12)
+win.mouse_up(tbx[0] + first[2] + 20, tbx[1] + 12)
+print("tab_click:" + str(tabs.selected))
+# 点标签条**以下**不该切页：那一片是活的内容，不是页签。
+tabs.selected = 0
+win.layout()
+win.mouse_down(tbx[0] + 20, tbx[1] + 120)
+win.mouse_up(tbx[0] + 20, tbx[1] + 120)
+print("tab_click_body:" + str(tabs.selected))
+'''
+
+# ── 用例 3c：事件属性挂错控件要报错 ──
+#
+# `label.on_change = fn` 没有任何意义（标签没有「值」），而静默忽略时的现象
+# 是「回调永远不触发」——那是只能靠读源码发现的 bug。这里钉住「报错而不是
+# 静默」这一条，同时确认正确的控件上真的能挂上。
+EVENT_TEST = '''import ui
+
+win = ui.window("events")
+root = ui.group()
+win.set_content(root)
+
+hits = []
+
+
+def note(v):
+    hits.append(str(v))
+
+
+label = ui.label("x")
+root.add(label)
+
+# 挂错控件：标签没有「值」，on_change 无处可放。这里只能验「没把程序搞崩」
+# 且诊断走了 stderr（测试在 Python 侧读它）——真正的判据在下面那条。
+label.on_change = note
+print("label_rejected:ok")
+
+slider = ui.slider(0.0)
+slider.on_change = note
+slider.value = 0.5
+print("slider_ok:" + str(slider.value) + "|" + ",".join(hits))
+
+# 列表的 on_select 与 on_activate 是两件事：选中移动光标，再次点击才激活。
+calls = []
+lines = ui.list(["one", "two"])
+lines.on_select = lambda i: calls.append("sel" + str(i))
+lines.on_activate = lambda i: calls.append("act" + str(i))
+root.add(lines)
+win.layout()
+lb = lines.bounds
+win.mouse_down(lb[0] + 10, lb[1] + 40)
+win.mouse_up(lb[0] + 10, lb[1] + 40)
+win.mouse_down(lb[0] + 10, lb[1] + 40)
+win.mouse_up(lb[0] + 10, lb[1] + 40)
+print("list_events:" + ",".join(calls))
 '''
 
 # ── 用例 4：自定义绘制（连 Painter 的尺寸一起）──
@@ -314,12 +1122,13 @@ LAYOUT_XML = '''<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout id="root" orientation="vertical" background="#F7F7F7"
               paddingHorizontal="12" paddingVertical="4">
   <LinearLayout id="bar" dragable="true" orientation="horizontal" padding="8"
-                align="center" background="#FFFFFF">
+                align="center" background="#FFFFFF" spacing="6">
     <TextView id="title" text="标题" textSize="15" weight="1"/>
     <Button id="max" role="maximize" width="46"/>
   </LinearLayout>
   <FrameLayout id="body" weight="1">
-    <InputBox id="field" width="match" height="36" text="你好 &amp; 再见"/>
+    <InputBox id="field" width="match" height="36" text="你好 &amp; 再见"
+              placeholder="输入点什么" tailIcon="search"/>
     <TextView id="hint">文本节点也认</TextView>
   </FrameLayout>
 </LinearLayout>
@@ -347,6 +1156,16 @@ print("bar_text:" + root.find("title").text)
 print("field_text:" + root.find("field").text)
 # 文本节点（不是属性）也要落成 text。
 print("hint_text:" + root.find("hint").text)
+# 别名收敛：`placeholder` → cue、`tailIcon` → tail_icon、`spacing` → gap。
+# 这三条钉的是「词汇表里有、运行期真的认」。早先它们只在脚本侧成立，
+# 写进 XML 会被当成未知属性——而词汇表是全局的，漏一条就是静默无效。
+#
+# `tail_icon` 读回来是空串而不是 `"search"`：字形图标的 `name_` 是空的
+# （它按码位画，不是按资源名）。所以这里断言的是「属性可读」而不是值——
+# 早先它连读都读不到（属性表漏了这条），症状是 AttributeError。
+print("field_cue:" + root.find("field").cue)
+print("field_tail:" + str(root.find("field").tail_icon_size))
+print("bar_gap:" + str(root.find("bar").gap))
 # 数字属性必须回来是数字，不是字符串。
 print("number:" + str(root.find("max").width + 1))
 # weight 是浮点：`weight="1"` 读回来应当是 1.0。
@@ -359,15 +1178,15 @@ print("body_height:" + str(body.bounds[3] - body.bounds[1]))
 
 # ── 用例 8：布局错误路径 ──
 #
-# 四类错误各说各的话，而且都必须指出**行号**：
+# 这里有一条**判据的迁移**：早先四类错误全在运行期报（XML 在产物里，运行时
+# 解析）。XML 编译挪到构建期之后，三类静态错误（未知标签、未知属性、没闭合）
+# 在 `pcc` 打包那一刻就报，只有「资源名不存在」还留在运行期。
 #
-#   1. 未知标签（拼错 Linearlayout）
-#   2. 未知属性（拼错 backgroud）
-#   3. 标签没闭合
-#   4. 资源不存在
+# 这不是为了测试好写——恰恰相反，它才是这次改动的**目的本身**：布局写错时
+# 应该在交付之前被发现，而不是等用户双击之后界面缺一块才有人来查。
 #
-# 为什么这值得单独测：XML 写错时最坏的症状是「界面出来了但少一块」，
-# 而那时人会去查绘制代码。报错必须直接把文件名与行号摆出来。
+# 所以文案不写死，判据是「报错里有没有那个出问题的名字」。文案会改，但
+# 「必须指出是哪个标签/属性/文件」不变。
 XML_ERROR_TEST = '''import ui
 
 try:
@@ -376,29 +1195,21 @@ try:
 except RuntimeError as error:
     text = str(error)
     print("missing:" + str("main" in text))
-
-try:
-    root = ui.load("badtag")
-    print("tag:silent")
-except RuntimeError as error:
-    print("tag:" + str("Linearlayout" in str(error)))
-
-try:
-    root = ui.load("badprop")
-    print("prop:silent")
-except RuntimeError as error:
-    print("prop:" + str("backgroud" in str(error)))
-
-try:
-    root = ui.load("unclosed")
-    print("close:silent")
-except RuntimeError as error:
-    text = str(error)
-    # 报的是 EOF 处（第 3 行）「元素 <FrameLayout> 没有闭合」。
-    # 判据是「指出是哪个文件 + 哪个标签没闭合」，而不是记住行号——
-    # 行号随文件末尾换行变化，那不该让这条测试变红。
-    print("close:" + str("unclosed" in text and "FrameLayout" in text))
 '''
+
+# 三类编译期错误：每一类都单独打一个包，断言**打包失败**且报错点出名字。
+#
+# 为什么分三次而不是一次塞进一个文件：一次只留一个错误，报错才是可预测的。
+# 同一份文件里两个错误，先报哪个取决于遍历顺序——那种断言只会变成「记住
+# 上一次的顺序」。
+XML_COMPILE_ERRORS = [
+    ('badtag', '<Linearlayout/>\n', 'Linearlayout'),
+    ('badprop', '<FrameLayout backgroud="#FFFFFF"/>\n', 'backgroud'),
+    ('unclosed', '<FrameLayout>\n  <TextView/>\n', 'FrameLayout'),
+    # 类型错误也在这里：早先运行期会把 `bold="maybe"` 当成 True（非空字符串），
+    # 现在编译期就拒绝。
+    ('badtype', '<FrameLayout bold="maybe"/>\n', 'bold'),
+]
 
 
 # ── 用例：无标题栏 ≠ 无边框 ──
@@ -469,6 +1280,18 @@ print("bitmap:" + ui.icon("markb.png").source)
 print("bitmap_size:" + str(ui.icon("markb.png").width))
 print("bitmap_height:" + str(ui.icon("markb.png").height))
 
+# 描边还是填充。三条一起看才有意义：根元素上的 fill、`<path>` 上的 fill、
+# 以及「都没写」（按 SVG 规范是填充）。只看中间那条的话，一个「永远返回
+# 描边」的实现也能通过。
+#
+# 这一条对应的真实缺陷：`logo.svg` 把 `fill="none"` 写在 `<svg>` 上（Feather
+# / Lucide 那一整套现成图标都是这个形状），而解析只读了 `<path>`——于是图标
+# 被当成实心填充，画出来是一个黑块。
+print("stroke_root:" + str(ui.icon("marks.svg").stroke))
+print("stroke_path:" + str(ui.icon("pathfill.svg").stroke))
+print("stroke_solid:" + str(ui.icon("solid.svg").stroke))
+print("stroke_bitmap:" + str(ui.icon("markb.png").stroke))
+
 names = ui.icons()
 print("names_has_close:" + str("close" in names))
 print("names_has_minimize:" + str("minimize" in names))
@@ -486,9 +1309,8 @@ print("role_icon_source:" + btn.icon.source)
 print("role_placement:" + btn.icon_placement)
 print("role_min_width:" + str(btn.min_width))
 print("role_background:" + btn.background)
-# 图标尺寸是**图标框的边长**（字形墨迹是它的 0.72 倍）：14 → 墨迹 10，
-# 正是 Windows 标题栏按钮里那个叉。设成 0 或让按钮高度顶掉它，墨迹会有
-# 23px——三个按钮看起来像三个大字，而「设了 iconSize 没生效」很难看出来。
+# `icon_size` 是**可见墨迹**的边长：后端量出字形的墨迹在字号里占多大，
+# 再把字号放大到「墨迹刚好填满这个边长」。所以它给 11，画出来就是 11px 的叉 —— AiUI 的 `title_bar_windows.cpp` 也是 11。
 print("role_icon_size:" + str(btn.icon_size))
 
 # 用户自己给的不能被 role 盖掉——两种顺序都要成立。
@@ -652,6 +1474,59 @@ own2.hover_foreground = "#0000FF"
 own2.role = "close"
 print("own2_hover_fg:" + own2.hover_foreground)
 
+# ── 按下态：按钮在按住时必须真的进入 pressed ──
+#
+# 用户报的「按钮点击没有反馈」。`pressed` 是只读属性，脚本层能验的正是这一位：
+# `mouse_down` 之后为 True、`mouse_up` 之后为 False。
+#
+# 为什么这一条不能只看「点击回调有没有跑」：回调照跑不误，坏的只是中间那一帧
+# 的外观，而那是用户唯一能看见的东西。
+press_win = ui.window("press")
+press_win.width = 400
+press_win.height = 200
+press_root = ui.group()
+press_root.orientation = "vertical"
+press_btn = ui.button("按下")
+press_btn.style = "primary"
+press_btn.width = 160
+press_btn.height = 36
+press_root.add(press_btn)
+press_win.set_content(press_root)
+press_win.layout()
+press_win.mouse_move(5000, 5000)
+print("press_base:" + str(press_btn.pressed))
+press_win.mouse_down(80, 18)
+print("press_down:" + str(press_btn.pressed))
+press_win.mouse_up(80, 18)
+print("press_up:" + str(press_btn.pressed))
+
+# ── 显式底色的按钮也要有悬停/按下两档 ──
+#
+# 早先 `resolvePalette` 里是「算完三态再无条件 `*fill = background`」，于是
+# 写了 `background` 的按钮三态同色——那正是「点击没有反馈」的根因之一。
+# 现在底色只当基准，两档由它派生。判据取 `ink` 之外的东西做不到（底色不在
+# 只读属性里），所以这里验的是**行为**：`pressed` 真的会变，且同一颗按钮在
+# 显式底色下依然响应鼠标。
+own_win = ui.window("ownfill")
+own_win.width = 400
+own_win.height = 200
+own_root = ui.group()
+own_root.orientation = "vertical"
+own_btn = ui.button("自定义底色")
+own_btn.background = "#1E88E5"
+own_btn.foreground = "#FFFFFF"
+own_btn.width = 160
+own_btn.height = 36
+own_root.add(own_btn)
+own_win.set_content(own_root)
+own_win.layout()
+own_win.mouse_move(80, 18)
+print("ownfill_hover:" + str(own_btn.hovered))
+own_win.mouse_down(80, 18)
+print("ownfill_down:" + str(own_btn.pressed))
+own_win.mouse_up(80, 18)
+print("ownfill_up:" + str(own_btn.pressed))
+
 # ── 贴靠浮层的前提：客户区顶部必须是窗口顶部 ──
 #
 # `role="maximize"` 的按钮返回 `HTMAXBUTTON` 只是浮层的必要条件，不是充分
@@ -719,6 +1594,59 @@ print("max_icon_name:" + max_btn.icon.name)
 print("max_icon_source:" + max_btn.icon.source)
 # 没建窗口时 IsZoomed 问不到，状态恒为 False —— 这条钉住「不会假报最大化」。
 print("maximized_before:" + str(max_win.maximized()))
+
+# ── 图标与文字之间的空白必须等于 icon_gap ──
+#
+# 用户报的是「带图标的按钮，图标跟文字间距太大了」。根因不是 gap 设错，而是
+# 排版：图标钉在内容区左边、文字在**剩下的整块**里居中，于是按钮比内容宽多少，
+# 两者之间就凭空多出多少——改 `icon_gap` 毫无作用。
+#
+# 判据只能是「这一帧真正画在哪」：`icon_gap` 读回来一直是对的。所以读
+# `icon_box` / `text_box`（drawSelf 填的），算两者之间的空隙。
+#
+# 两个宽度一起验（窄：刚好容下；宽：`width="match"` 撑满）。只验窄的那个，
+# 「贴左 + 居中」的写法也能过——它只在控件比内容宽时才露馅。
+gap_win = ui.window("icongap")
+gap_win.width = 420
+gap_win.height = 160
+gap_root = ui.group()
+gap_root.orientation = "vertical"
+gap_root.padding = 10
+
+gap_narrow = ui.button("图标")
+gap_narrow.icon = ui.icon("settings")
+gap_narrow.icon_size = 16
+gap_narrow.icon_gap = 6
+gap_narrow.width = 120
+gap_narrow.height = 36
+
+gap_wide = ui.button("图标")
+gap_wide.icon = ui.icon("settings")
+gap_wide.icon_size = 16
+gap_wide.icon_gap = 6
+gap_wide.width = -2  # match
+gap_wide.height = 36
+
+gap_root.add(gap_narrow)
+gap_root.add(gap_wide)
+gap_win.set_content(gap_root)
+
+
+def report_gap(_):
+    # 建窗口之后必须真的画一帧，`icon_box` / `text_box` 才有值。
+    for name, btn in (("narrow", gap_narrow), ("wide", gap_wide)):
+        ib = btn.icon_box
+        tb = btn.text_box
+        print("gap_" + name + ":" + str(tb[0] - ib[2]))
+        print("gap_" + name + "_icon:" + str(ib[2] - ib[0]))
+    # 两者必须是同一段空白——这是「整体居中」与「贴左 + 居中」的分水岭。
+    print("gap_same:" + str((gap_narrow.text_box[0] - gap_narrow.icon_box[2]) ==
+                            (gap_wide.text_box[0] - gap_wide.icon_box[2])))
+    gap_win.close()
+
+
+gap_win.after(150, report_gap)
+gap_win.show()
 '''
 
 
@@ -792,7 +1720,24 @@ def main(argv):
             'bar_blank:caption\n'
             'bar_button:maximize\n'
             'left_edge:left\n'
-            'body:client\n',
+            'body:client\n'
+            # `resize_padding` 把缩放收窄成贴着那条边的一条带：贴着上边 8px
+            # 归缩放，带外落回**底下那块标题栏**（`caption`）——那正是用户要
+            # 的效果：同一块区域，上边 8px 拉伸、其余拖动。没有底下那层
+            # dragable 时带外是 `client`。
+            'band_top:top\n'
+            'band_inside:caption\n'
+            'nopad_top:top\n'
+            # 没设 padding 的整块都是缩放：同一条容器往下 20px 仍然是 top。
+            'nopad_inside:top\n'
+            # `resize_padding` 只在四边同值时才给一个数；这里是单项设的，
+            # 所以读回 None。
+            'padding_value:None\n'
+            'padding_top_value:8\n'
+            # 四边各取不同值：角上两道带各按自己那条边算。
+            'corner_both:top-left\n'
+            'corner_top_out:client\n'
+            'corner_left_out:client\n',
             build_dir, lib_dir)
         if exe is not None:
             libtest.check_linked(pcc, '命中用例', exe, [('ui', 'window'),
@@ -807,7 +1752,12 @@ def main(argv):
             'second:[0, 50, 300, 200]\n'
             'kind:view\n'
             'children:2\n'
-            'found:none\n',
+            'found:none\n'
+            # 量出来的宽度被可用空间夹住：两栏各含 match 子视图时，横排
+            # 不能量出两倍宽度——那会把右栏整个推到窗口外。
+            'cols_width:300\n'
+            'right_inside:True\n'
+            'cols_split:True\n',
             build_dir, lib_dir)
 
         print()
@@ -824,8 +1774,184 @@ def main(argv):
             # 再退一次删掉「好」，留下「你」——证明没把一个汉字劈开
             'after_bs3:你\n'
             'after_type:你!\n'
-            'after_delete:!\n',
+            'after_delete:!\n'
+            # 打字时已输入的字不能动：追加字符后前面已有的插入点必须不变。
+            # 这条是用户报的「前面的字轻微后挪」的可断言形式——插入点表就是
+            # 每个字形的绘制原点（`drawRunAt` 直接用它）。
+            'caret_drift_steps:0\n'
+            'caret_monotonic:True\n'
+            'caret_count:14\n'
+            # ── 插入点取整规则（与系统 EDIT 的 EM_POSFROMCHAR 对齐）──
+            # 14px 微软雅黑，真实 Windows EDIT 控件给出的就是这两组值。
+            # 这两条防的是「向上取整」（awe 会给 0/8/19/28 → 20px 时 0/12/27/39）
+            # 与「前缀取整」（长串上舍入误差累积，第 19 位偏 2px）。
+            'round_awe:[0, 8, 19, 27]\n'
+            'round_letters:[0, 8, 17, 24, 33, 41, 46, 55, 64, 68, 72]\n'
+            # 相邻插入点必须严格递增：相等意味着两个同宽字符的插入点重合，
+            # 光标停在同一个像素上
+            'caret_strictly_increasing:True\n'
+            # ── 选区与复制 ──
+            # 拖选（两个方向）都要能成段，且从左往右拖出来的必须是**前缀**：
+            # 只验「选中了几个」的话，一个「从末尾倒着选」的实现也能通过。
+            'drag_multi:True\n'
+            'drag_prefix:True\n'
+            'drag_back_multi:True\n'
+            'drag_back_starts_at_zero:True\n'
+            # Shift+点击：从末尾扩到开头是全选；从开头扩到中间是**部分**选中
+            # ——后者防「Shift 分支无条件 selectAll」。
+            'shift_click_all:True\n'
+            'shift_click_partial:True\n'
+            'double_click_all:True\n'
+            # Ctrl+A / C / X / V 走真的系统剪贴板
+            'ctrl_a:abcdefghij\n'
+            'ctrl_c:True\n'
+            'ctrl_x:|None\n'
+            'ctrl_v:abcdefghij\n'
+            # Shift+Left 是「往左扩一格」，不是「选到开头」
+            'shift_left:j\n'
+            'shift_left2:ij\n'
+            'shift_right:j\n'
+            # ── 失焦取消选区 ──
+            # 焦点走了，高亮必须消失（`selection` 回到 None = 没有选区），
+            # 但文字与光标位置都留着——那是系统输入框的行为。
+            'blur_before:[0, 10]\n'
+            'blur_after:None\n'
+            'blur_text_kept:True\n'
+            'blur_reselect:[9, 10]\n'
+            # 非输入框上这些方法返回 False，不崩
+            'label_copy:False\n'
+            'label_select_all:False\n'
+            # ── 光标形状与闪烁 ──
+            # 输入框默认声明 I 形光标；可改可读
+            'cursor_default:text\n'
+            'cursor_set:hand\n'
+            # 闪烁定时器：聚焦后开，失焦后关（不白烧 CPU）
+            'blink_when_unfocused:False\n'
+            'blink_on_focus:True\n'
+            'blink_on_blur:False\n',
             build_dir, lib_dir)
+
+        print()
+        print('── 新增控件：构造、读写、交互 ──')
+        #
+        # 一批控件分三组断言：静态外观（groupbox / tag / card / divider /
+        # image）、带值的控件（checkbox / radio / slider / progress / combo /
+        # list）、以及容器（buttonbar / sidepanel / statusbar）。
+        #
+        # 期望值的形状照 `record` 那个回调来：`|` 后面是回调收到的参数，
+        # 它证明「改值 → 通知」这条链是通的，而不是只改了字段。
+        libtest.check_case(
+            pcc, scratch, '新控件能构造、能读写、能点', 'widgets', WIDGET_TEST,
+            'box_default:False\n'
+            'box_set:True|True\n'
+            'radio_initial:0\n'
+            # 组同步不覆盖脚本回调：`True` 是 second.on_change 收到的。
+            'radio_set:1|FalseTrue|True\n'
+            'slider:1.0|1.0\n'
+            'progress:0.25\n'
+            'progress_clamp:0.0\n'
+            'combo:2|三|2\n'
+            'groupbox:选项|12\n'
+            'tag:20\n'
+            'card:重新安装运行库|False\n'
+            'crumb:根,项目,文件\n'
+            'list:3|two|1\n'
+            'side:False|230\n'
+            'bar:8|12\n'
+            'status:statusbar\n'
+            'btn_primary:primary\n'
+            'btn_ghost:ghost\n'
+            'image:cover\n'
+            'themes:light,dark\n'
+            # 主题沿树继承：子设了 dark，根仍是默认 light。
+            'theme:dark|light\n'
+            # 分隔线铺满一行且只占 1px 高；空图片不占高度。
+            'divider:420x1\n'
+            'blank_h:0\n'
+            'box_click:False\n'
+            'combo_open:True\n'
+            # 第二行（beta）被选中，回调收到 1。
+            'combo_pick:1|False|1\n'
+            'slider_drag:near\n'
+            'list_click:2|2\n'
+            'crumb_click:0\n'
+            'radio_click:1|FalseTrue\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 可滚动控件：ScrollView / ListView / TreeView / TabView ──')
+        #
+        # 期望值的形状对着每一层的语义来：
+        #   `bar_*`   滚动条是浮层（进去才露、滑块落点与行程要对）
+        #   `tree_*`  折叠改的是「哪几行可见」，不是数据
+        #   `tab_*`   页签文字来自页自己的 text，切页要真的重排
+        libtest.check_case(
+            pcc, scratch, '滚动条共用一条、树能折叠、页签能切', 'scroll',
+            SCROLL_TEST,
+            # 20 行 × 30 = 600，视口 120 → 溢出 480。
+            'list_scrollable:True|600\n'
+            # 浮层：鼠标进去之前不显示。
+            'bar_before:False\n'
+            'bar_after:True\n'
+            # 滑块在框内、长 28（= min_thumb_length，内容很长时按下限）、不越界。
+            'bar_inside:True|28|True\n'
+            'scroll_pos:60|True\n'
+            'scroll_max:480\n'
+            'bar_bottom:True\n'
+            # 滚轮：一格 = 三行 = 90px；小增量按比例；到底夹住；不在控件上不动。
+            'wheel_up:210\n'
+            'wheel_down:300\n'
+            'wheel_small:322\n'
+            'wheel_clamped:True\n'
+            'wheel_outside:100\n'
+            # 一个点只命中一个控件：鼠标在谁上面只有谁滚，空白处谁都不滚。
+            'sibling_second:0|90\n'
+            'sibling_first:90|90\n'
+            'sibling_blank:True\n'
+            # 折叠之后只剩根行；`count` 始终是 8。
+            'tree_count:8|1\n'
+            'tree_expanded_default:False\n'
+            'tree_expanded_all:True|8\n'
+            'tree_collapsed:1\n'
+            # 选中孙子会把祖先链展开（选中项必须在画面上）。
+            'tree_select_deep:5|logo.svg|8\n'
+            # 点未选中的行只选中；再点同一行才折叠 / 展开。
+            'tree_click_select:0|8\n'
+            'tree_click_fold:1\n'
+            'tree_click_unfold:8\n'
+            # 容器级滚动：子视图 y=300 + 自身高度 = 320，视口 80 → 最大 240。
+            'scroll_view:True|320\n'
+            'scroll_view_max:240\n'
+            'tabs:甲页/乙页|2|0\n'
+            'tab_height:36\n'
+            # 未选中的页是空矩形，但 `visible` 仍是 True。
+            'page_hidden:520|0|True\n'
+            'tab_switch:1|1|0|520\n'
+            'tab_click:1\n'
+            'tab_click_body:0\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 事件属性 ──')
+        #
+        # 挂错控件必须报出来而不是静默。脚本层看不到 diagnose（它走 stderr），
+        # 所以判据只能是「正确的那条路仍然通」——回调在滑块上真的触发了，
+        # 而标签那次赋值没有让程序崩掉。
+        exe = libtest.check_case(
+            pcc, scratch, '事件属性挂错控件不静默', 'events', EVENT_TEST,
+            'label_rejected:ok\n'
+            'slider_ok:0.5|0.5\n'
+            # 第一次点：选中（0）；第二次点同一行：激活。两条路分开是刻意的
+            # ——合成一个回调时脚本没法实现「点一下只高亮，双击才打开」。
+            'list_events:sel1,act1\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            # 同时钉住报错文案：`label 没有事件 'on_change'`。这条断言比
+            # 「没崩」强得多——没崩也可能是因为赋值被完全忽略了。
+            code, out, err = libtest.run_exe(exe)
+            libtest.check('挂错控件时说清是哪个控件哪个事件',
+                          "label 没有事件 'on_change'" in err,
+                          err.strip())
 
         print()
         print('── 自定义绘制 ──')
@@ -888,6 +2014,14 @@ def main(argv):
         write_assets(icon_dir, {
             'marks.svg': ('<svg viewBox="0 0 32 32" fill="none">'
                          '<path d="M4 8 L28 8 L28 24 L4 24 Z"/></svg>\n'),
+            # 对照组一：fill 写在 `<path>` 上（老路径），两者都必须判成描边。
+            'pathfill.svg': ('<svg viewBox="0 0 32 32">'
+                             '<path d="M4 8 L28 8 L28 24 L4 24 Z" fill="none"/>'
+                             '</svg>\n'),
+            # 对照组二：省略 fill = 按 SVG 规范填充。它必须**不**被判成描边，
+            # 否则上面那条可能只是「永远返回描边」而恰好通过。
+            'solid.svg': ('<svg viewBox="0 0 32 32">'
+                          '<path d="M4 8 L28 8 L28 24 L4 24 Z"/></svg>\n'),
         })
         # 一张 32x24 的纯色图：宽高不同才能证明「内在尺寸」是从位图问出来的
         # （方形图的宽高相等，写死 24 也能骗过判据）。
@@ -914,6 +2048,13 @@ def main(argv):
                 # 位图高度是 24 而不是 32：宽高取错一个在方图上完全看不出来，
                 # 所以这里刻意用一张非方形图，而这一行就是那条判据。
                 'bitmap_height:24\n'
+                # 描边 / 填充：根元素上的 fill、`<path>` 上的 fill、都没写。
+                # 三条一起才有意义——只看中间那条的话，「永远返回描边」的实现
+                # 也能通过。第一行对应的缺陷是 `logo.svg` 画成实心黑块。
+                'stroke_root:True\n'
+                'stroke_path:True\n'
+                'stroke_solid:False\n'
+                'stroke_bitmap:False\n'
                 'names_has_close:True\n'
                 'names_has_minimize:True\n'
                 'names_has_maximize:True\n'
@@ -923,8 +2064,10 @@ def main(argv):
                 'role_placement:none\n'
                 'role_min_width:0\n'
                 'role_background:transparent\n'
-                # 图标框 14 → 字形墨迹约 10，与系统标题栏按钮一致。
-                'role_icon_size:14\n'
+                # role 给系统按钮的 `icon_size` 是 11，与 AiUI 的
+                # `title_bar_windows.cpp` 同值。它的语义是**可见墨迹**的边长
+                # （后端按墨迹缩放字形），所以 11 就是画出来那个叉的大小。
+                'role_icon_size:11\n'
                 # 用户自己给图标 / 底色时，role 的默认值不能盖回去。
                 'own_icon_kept:vector\n'
                 'own_icon_kept_late:vector\n'
@@ -955,6 +2098,16 @@ def main(argv):
                 # 用户显式指定的悬停前景色必须赢，两种赋值顺序都成立。
                 'own_hover_fg:#00FF00\n'
                 'own2_hover_fg:#0000FF\n'
+                # 按下态真的会置位：按住 True、松开 False。「按钮点击没有
+                # 反馈」就是这一位没生效——只验点击回调跑没跑抓不到它。
+                'press_base:False\n'
+                'press_down:True\n'
+                'press_up:False\n'
+                # 显式底色不吞掉状态：写了 background 的按钮照样悬停、照样
+                # 进入按下态（早先三态同色，等于完全不响应鼠标）。
+                'ownfill_hover:True\n'
+                'ownfill_down:True\n'
+                'ownfill_up:False\n'
                 # 贴靠浮层的前提：拼标题栏时 system_frame=False，于是
                 # 客户区顶边就是窗口顶边（inset top = 0），而左右下三条边框
                 # 还在（> 0）。取消隐藏时 caption 带会把客户区推下去，浮层
@@ -968,19 +2121,32 @@ def main(argv):
                 # 在宿主侧截图里验。
                 'max_icon_name:maximize\n'
                 'max_icon_source:glyph\n'
-                'maximized_before:False\n')
+                'maximized_before:False\n'
+                # ── 图标与文字的间距必须恒等于 icon_gap ──
+                #
+                # 窄（刚好容下）与宽（`width="match"` 撑满）两种都必须给 6，
+                # 且两者相同。早先「图标贴左 + 文字在剩余区居中」时宽的那个
+                # 会是几十像素，而 `icon_gap` 读回来一直是 6——所以判据只能
+                # 是这几条（`gap_same` 是「整体居中」的分水岭）。
+                'gap_narrow:6\n'
+                'gap_narrow_icon:16\n'
+                'gap_wide:6\n'
+                'gap_wide_icon:16\n'
+                'gap_same:True\n')
             ok = code == 0 and out == expected
             check('图标三种来源、role 自带系统外观、图标进布局（%d 行输出）'
                   % len(lines), ok,
                   'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
 
         print()
-        print('── XML 布局资源 ──')
+        print('── 布局：XML 在构建期编译，运行期只读二进制 ──')
         #
-        # 这一组验的是「XML 编成资源、运行时加载」这条链路。判据分三层：
+        # 这一组验的是「XML → layoutc → 资源 → 运行期建树」整条链路。判据分四层：
         #   1. 产物里**真的**有资源（读 `--resources`，不信打包器摘要）
-        #   2. 解析确实建出了正确的树（标签、属性、实体、文本节点、数字类型）
-        #   3. 布局真的跑过了（weight 分到了剩余高度）
+        #   2. 而**不是** XML 原文：这一条是「运行期没有 XML」的可验证形式。
+        #      早先产物里存的就是 XML 字节，所以「资源在不在」能通过而这条不能。
+        #   3. 建出的树等价于源文件（标签、属性、实体、文本节点、数字类型）
+        #   4. 布局真的跑过了（weight 分到了剩余高度）
         #
         # 第 1 层单独存在是必要的：「资源进了产物」与「解析对了」是两种
         # 完全不同的失败。混在一起时，前者的症状会被误读成后者。
@@ -991,6 +2157,9 @@ def main(argv):
         with open(script, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(XML_TEST)
         exe = os.path.join(xml_dir, 'xml.exe')
+        # 先置空：下面那段「损坏产物」用例要用它，而打包失败时它不该是
+        # UnboundLocal（那会把一个布局错误报成测试脚本崩溃）。
+        compiled_blob = None
         built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
         if built.returncode != 0:
             check('XML 布局示例能打包', False,
@@ -999,6 +2168,18 @@ def main(argv):
             found = libtest.resources_of(pcc, exe)
             check('资源真的进了产物（%s）' % sorted(found), 'main' in found,
                   str(found))
+            # 「运行期没有 XML」的可验证形式：产物里那段资源必须以布局的
+            # magic 开头，而不是 `<`。
+            #
+            # 为什么这条不能只看「树建对了」：XML 原文 + 运行期解析也能建出
+            # 完全一样的树。这一条钉住的是**交付形态**——它决定了库里要不要
+            # 带一整套 XML 概念。
+            head = libtest.resource_head(pcc, exe, 'main', 8)
+            check('产物里是编译后的布局，不是 XML 原文（头 %r）' % head,
+                  head == b'AIPYLAY1', repr(head))
+            # 损坏产物的用例要一份**真的**编译产物，而不是在 Python 里拼
+            # magic —— 拼出来的那份走不到「节点数荒谬」这类分支。
+            compiled_blob = libtest.resource_bytes(pcc, exe, 'main')
             code, out, err = libtest.run_exe(exe)
             expected = (
                 'root_kind:group\n'
@@ -1008,6 +2189,9 @@ def main(argv):
                 'bar_text:标题\n'
                 'field_text:你好 & 再见\n'
                 'hint_text:文本节点也认\n'
+                'field_cue:输入点什么\n'
+                'field_tail:14\n'
+                'bar_gap:6\n'
                 'number:47\n'
                 'weight:1.0\n')
             lines = out.splitlines()
@@ -1025,23 +2209,25 @@ def main(argv):
                     body_height = line.split(':', 1)[1]
             ok = (ok and bar_left == '12' and body_height.isdigit() and
                   int(body_height) > 0)
-            check('XML 解析出正确的树（%d 行输出）' % len(lines), ok,
+            check('编译后的布局建出等价于源文件的树（%d 行输出）' % len(lines), ok,
                   'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
 
         print()
-        print('── XML 布局错误路径 ──')
+        print('── 布局错误路径：静态错误在打包期，名字错误在运行期 ──')
         #
-        # 四条错误各说各的话，而且都要带出处。这里的期望值不写死文案，
-        # 只断言「那句话里有出问题的那个词」——文案会改，但「必须指出
-        # 是哪个标签/哪个属性/哪一行」是判据。
+        # 判据分两半，正好是这次改动的分界线：
+        #
+        #   静态错误（未知标签/属性/没闭合/类型不对）→ pcc 打包就失败，
+        #       报错必须点出那个出问题的名字。
+        #   名字错误（ui.load("nope")）→ 只有它必须留到运行期，因为资源名
+        #       是脚本里的一个字符串。
+        #
+        # 前半段为什么值得单独测：这些错误如果在打包期**不**报，就会退回到
+        # 「界面出来了但少一块」那种最难查的状态。所以判据是「打包真的失败」，
+        # 不是「运行时报了错」。
         error_dir = os.path.join(scratch, 'xmlerr')
         os.makedirs(error_dir, exist_ok=True)
-        write_assets(error_dir, {
-            'main.xml': '<FrameLayout/>\n',
-            'badtag.xml': '<Linearlayout/>\n',
-            'badprop.xml': '<FrameLayout backgroud="#FFFFFF"/>\n',
-            'unclosed.xml': '<FrameLayout>\n  <TextView/>\n',
-        })
+        write_assets(error_dir, {'main.xml': '<FrameLayout/>\n'})
         script = os.path.join(error_dir, 'xmlerr.py')
         with open(script, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(XML_ERROR_TEST)
@@ -1050,16 +2236,86 @@ def main(argv):
         # 脚本旁边的 `assets/` 里。这里自己拼一次，路径关系才是显式的。
         built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
         if built.returncode != 0:
-            check('XML 错误用例能打包', False,
+            check('资源名不存在时打包正常（那是运行期的事）', False,
                   built.stderr.strip() or built.stdout.strip())
         else:
             code, out, err = libtest.run_exe(exe)
-            expected = ('missing:True\n' 'tag:True\n' 'prop:True\n'
-                        'close:True\n')
-            check('XML 写错时指出哪一行哪个名字（4 行输出）',
-                  code == 0 and out == expected,
+            # 「有哪些资源」必须被列出来：拼错名字时那句提示比 not found
+            # 快得多，而 `main` 是产物里真的有的那个。
+            check('资源名不存在时报出「有哪些」（1 行输出）',
+                  code == 0 and out == 'missing:True\n',
                   'rc=%d\n    实际 %r\n    错误 %r' % (code, out, err.strip()))
 
+        for label, source, needle in XML_COMPILE_ERRORS:
+            case_dir = os.path.join(scratch, 'xmlerr_' + label)
+            os.makedirs(case_dir, exist_ok=True)
+            write_assets(case_dir, {'main.xml': source})
+            case_script = os.path.join(case_dir, 'app.py')
+            with open(case_script, 'w', encoding='utf-8', newline='\n') as handle:
+                handle.write('import ui\n\nroot = ui.load("main")\n')
+            case_exe = os.path.join(case_dir, 'app.exe')
+            built = libtest.build_exe(pcc, case_script, case_exe, build_dir,
+                                     lib_dir)
+            text = (built.stderr or '') + (built.stdout or '')
+            # 两个判据：打包必须失败，且报错必须点出出问题的那个名字。
+            # 只验「失败」的话，一个因别的原因失败（链接器路径错）的构建
+            # 也能通过。
+            check('布局写错时打包失败并点出 %r' % needle,
+                  built.returncode != 0 and needle in text, text.strip())
+
+        # ── 损坏的产物必须整棵失败，不能给出半棵树 ──
+        #
+        # 读端按「节点头 → 属性 → 孩子」顺序读。任何一步越界时若「能读多少
+        # 算多少」，症状是「界面出来了一部分」——作者会去怀疑布局或绘制，
+        # 而真正的原因是产物被截断（打包器 bug、编辑器的二进制损坏、磁盘）。
+        #
+        # 这里把一份**正确的**编译产物按几种典型方式弄坏，断言 `ui.load`
+        # 全都要抛异常。为什么要在测试里手工改字节：编译器的错误路径守不住
+        # 这一侧——那些输入根本到不了编译器（产物是它自己写的）。
+        #
+        # `compiled_blob` 只在上面的打包成功时才有值。这里必须判空而不是直接
+        # 用：打包失败时那份产物根本不存在，`resource_bytes` 会抛——于是整个
+        # 测试进程崩在 UnboundLocalError 上，前面那一堆已经跑红的结果全被这
+        # 一个 traceback 盖掉，看起来像「测试脚本坏了」而不是「布局打包坏了」。
+        if compiled_blob is None:
+            check('损坏产物用例有可用的编译结果', False,
+                  '上一段「XML 布局示例能打包」失败，跳过（否则会用空 blob）')
+        else:
+            corrupt_cases = [
+                ('truncated', compiled_blob[:len(compiled_blob) // 2]),
+                ('header_only', compiled_blob[:8]),
+                ('bad_magic', b'XMLNOTX1' + compiled_blob[8:]),
+                ('empty', b''),
+            ]
+            for label, blob in corrupt_cases:
+                case_dir = os.path.join(scratch, 'corrupt_' + label)
+                os.makedirs(os.path.join(case_dir, 'assets'), exist_ok=True)
+                # 资源名取文件名去掉扩展名；用 `.layout` 而不是 `.xml`，
+                # 打包器才会原样搬运（`.xml` 会被再编译一次）。
+                with open(os.path.join(case_dir, 'assets', 'main.layout'),
+                          'wb') as handle:
+                    handle.write(blob)
+                case_script = os.path.join(case_dir, 'app.py')
+                with open(case_script, 'w', encoding='utf-8',
+                          newline='\n') as handle:
+                    handle.write('import ui\n'
+                                 'try:\n'
+                                 '    root = ui.load("main")\n'
+                                 '    print("loaded")\n'
+                                 'except RuntimeError:\n'
+                                 '    print("refused")\n')
+                case_exe = os.path.join(case_dir, 'app.exe')
+                built = libtest.build_exe(pcc, case_script, case_exe,
+                                          build_dir, lib_dir)
+                if built.returncode != 0:
+                    check('损坏的布局（%s）能打包' % label, False,
+                          built.stderr.strip() or built.stdout.strip())
+                    continue
+                code, out, err = libtest.run_exe(case_exe)
+                check('损坏的布局（%s）被拒绝，不给半棵树' % label,
+                      code == 0 and out == 'refused\n',
+                      'rc=%d\n    实际 %r\n    错误 %r'
+                      % (code, out, err.strip()))
         print()
         print('── 定时器与消息循环 ──')
         libtest.check_case(
@@ -1113,11 +2369,38 @@ print("ok")
         # 怎么写进 XML」。自绘标题栏在 titlebar 那份（`system_frame:False`），
         # 两者不能并存——贴靠浮层要求客户区顶边就是窗口顶边，留着系统 caption
         # 时客户区里的 HTMAXBUTTON 不开浮层（实测，见 AGENTS.md）。
+        #
+        # `drawn:33/33` 是这条判据：示例要**展示全部控件**，不只展示几样。
+        # 写死数字是有意的——XML 里少一个控件时它会红。分页签之后这个数还
+        # 涨了：四个页各自的容器（`page_input` 之类）也是要摆出来的东西。
+        #
+        # 为什么这一条不能改成「每个控件的尺寸都 > 0」的分项断言：分项在
+        # `check_ui.py` 里也能写，但示例的完整性属示例自身，放在示例期望值里
+        # 才跟着示例一起演进（加控件就该同时改示例与这条数）。
+        #
+        # 分页签之后还要一条：没选中的页被排成空矩形（那是 `TabView` 的
+        # 语义），所以 `dashboard.py` 必须**逐页选中**再读尺寸——那段循环本身
+        # 也是「切页真的会重排」的判据。
         libtest.check_examples(
             pcc, 'ui', os.path.join(scratch, 'examples'),
             build_dir, lib_dir,
             {'dashboard.py': ['loaded:group', 'field:在这里打字',
-                              'system_frame:True', 'body_kind:group'],
+                              'system_frame:True', 'body_kind:group',
+                              'drawn:33/33',
+                              'crumb_segments:设置/外观/控件',
+                              'busy:',
+                              # 分类展示：四个页签由 TabView 承载，页签文字
+                              # 来自每个页自己的 `text`。
+                              'tabs:输入/展示/列表/绘制',
+                              'pages_kind:tabview',
+                              # 三个可滚动控件共用一条滚动条基类：内容溢出、
+                              # 树的可见行、容器级滚动都要成立。
+                              'files_scroll:True|180|120',
+                              'tree_scroll:True|8|8',
+                              'scroller_scroll:True|176|96',
+                              # 折叠只改「哪几行可见」。
+                              'tree_collapsed:False|1',
+                              'tree_reenabled:8'],
              # 自定义标题栏那个示例同时验四件事：标题栏是 XML 里拼的
              # （`bar_kind:group`——没有专门的标题栏类型）、关闭按钮带
              # role、role 补上了系统图标、SVG 被识别成 vector。

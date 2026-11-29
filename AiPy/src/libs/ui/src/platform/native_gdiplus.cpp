@@ -14,9 +14,10 @@
 //
 // GDI+ 的 `Color` / `Point` / `Rect` / `Size` 与本库同名。加了 using 之后
 // 每一处都得靠参数个数消歧，而那种代码读起来像猜谜。所以一律写全名。
-#include "native.h"
+#include "platform/native.h"
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -141,12 +142,175 @@ const wchar_t* pickIconFamily() {
   return nullptr;
 }
 
+// 图标字形的**墨迹**尺寸（相对于字号）。
+//
+// ── 为什么需要量它 ──
+//
+// `DrawString` 把一个字形画在「字号的方格」里，而墨迹只是那格子里的一块：
+// 齿轮的墨迹可能是 0.86×0.86 格，减号只有 0.50×0.10，叉是 0.82×0.82。
+// 于是「图标框一样大」不等于「看起来一样大」——同一个 `icon_size`，减号画
+// 出来明显比齿轮小一圈。
+//
+// AiUI 的做法（`icon_windows.cpp::measureInk`）是**先量墨迹，再把字号放大到
+// 让墨迹刚好填满框**。这样 `icon_size` 就是「你看到的那块墨迹的边长」，
+// 与是哪个字形无关。这里照做：用 `GraphicsPath::AddString` 取精确包围盒
+// （比 `MeasureString` 靠谱——后者含排版留白）。
+struct InkBox {
+  float ratioW = 0.8f;   // 墨迹宽 / 字号
+  float ratioH = 0.8f;   // 墨迹高 / 字号
+  float originX = 0.0f;  // 墨迹左边 / 字号（相对绘制原点）
+  float originY = 0.0f;  // 墨迹上边 / 字号
+};
+
+InkBox measureInk(wchar_t glyph) {
+  static std::map<wchar_t, InkBox> cache;
+  const auto it = cache.find(glyph);
+  if (it != cache.end()) return it->second;
+
+  // 参考字号取 64：够大，比例算出来不受取整影响。
+  constexpr int kReference = 64;
+  InkBox box;
+  const wchar_t* family = pickIconFamily();
+  if (family != nullptr) {
+    Gdiplus::GraphicsPath path;
+    Gdiplus::FontFamily fontFamily(family);
+    if (path.AddString(&glyph, 1, &fontFamily, Gdiplus::FontStyleRegular,
+                       static_cast<Gdiplus::REAL>(kReference),
+                       Gdiplus::PointF(0.0f, 0.0f), nullptr) == Gdiplus::Ok) {
+      Gdiplus::RectF bounds;
+      if (path.GetBounds(&bounds) == Gdiplus::Ok && bounds.Width > 0.0f &&
+          bounds.Height > 0.0f) {
+        box.ratioW = bounds.Width / kReference;
+        box.ratioH = bounds.Height / kReference;
+        box.originX = bounds.X / kReference;
+        box.originY = bounds.Y / kReference;
+      }
+    }
+  }
+  cache[glyph] = box;
+  return box;
+}
+
 // 像素字号 → GDI+ 的磅值。
 //
 // 这是个经典错位：GDI+ 的 Font 用磅（1/72 英寸），而设计值给的是 96 DPI 下的
 // 像素。直接拿像素当磅会让字看着小 25%。
 Gdiplus::REAL pointsFor(int pixelSize) {
   return static_cast<Gdiplus::REAL>(pixelSize) * 72.0f / 96.0f;
+}
+
+// ── 编辑类文本的排版格式 ──
+//
+// ── 为什么单开一套，而不是复用 drawText 那份 ──
+//
+// `DrawString` 默认的 `StringFormat()` 在文字左右各留 em/6 的排版留白。
+// 对「一段居中/右对齐的文字」那点留白是无害的，对**输入框**却是致命的：
+// 字形实际从 box.left + 2 开始，而插入点按前缀测量算，于是光标永远比字
+// 靠左两三个像素——用户看到的就是「输入框里的光标位置不对」。
+//
+// `GenericTypographic()` 去掉那层留白，再把 flags 补齐：不折行、不裁字、
+// 不量成黑框、保留尾部空格。绘制（drawRun）、推进量（measureRunWidth）、
+// 每码点边界（runLayoutOffsets）三处**必须**用同一份格式，否则它们算出来
+// 的坐标互相对不上，而「差两像素」在界面上就是光标压着字。
+void applyRunFormat(Gdiplus::StringFormat& format) {
+  format.SetFormatFlags(static_cast<Gdiplus::StringFormatFlags>(
+      Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsNoClip |
+      Gdiplus::StringFormatFlagsNoFitBlackBox |
+      Gdiplus::StringFormatFlagsMeasureTrailingSpaces));
+  format.SetAlignment(Gdiplus::StringAlignmentNear);
+  format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+  format.SetTrimming(Gdiplus::StringTrimmingNone);
+  format.SetHotkeyPrefix(Gdiplus::HotkeyPrefixNone);
+}
+
+// 量字用的 1x1 画布。GDI+ 的 MeasureString 需要一个 Graphics，而它不画东西，
+// 所以进程内复用一个像素的位图——每次建一张 Bitmap 是纯浪费。
+Gdiplus::Graphics* measureGraphics() {
+  static Gdiplus::Bitmap* bitmap = nullptr;
+  static Gdiplus::Graphics* graphics = nullptr;
+  if (graphics != nullptr) return graphics;
+  if (!ensureRuntime()) return nullptr;
+  bitmap = new Gdiplus::Bitmap(1, 1, PixelFormat32bppARGB);
+  if (bitmap == nullptr || bitmap->GetLastStatus() != Gdiplus::Ok) {
+    delete bitmap;
+    bitmap = nullptr;
+    return nullptr;
+  }
+  graphics = new Gdiplus::Graphics(bitmap);
+  return graphics;
+}
+
+// ── Font 必须按（字体族, 字号, 粗体）缓存 ──
+//
+// ── 为什么不能每次绘制新建一个 ──
+//
+// 单次 `DrawString` 在 960x720 的 DIB 上只要约 20µs，但**新建 Font 之后的
+// 第一次**要 180~300µs——两者差 4~7 倍。原因是 GDI+ 把栅格化好的字形位图
+// 缓存在 Font 所引用的字体对象里：换一个 Font 实例，缓存就重新建立一遍。
+//
+// 早先 `drawText` / `drawRun` / `drawRunAt` 三个入口各写一句
+// `Gdiplus::Font font(pickFamily(), pointsFor(fontSize), ...)`，于是整窗重画
+// （dashboard 一帧有上千次文本绘制）里几乎每一次都是「新建 Font + 首次绘制」，
+// 960x720 的一帧要 14.5ms，其中 6ms 是这一个原因。
+//
+// 实测（同一个字符串、同一块 DIB、连画两次）：
+//
+//   新建 Font 后第一次 195us，紧接着第二次 47us
+//
+// 缓存之后同一帧的文本总成本从 6.2ms 降到 1.1ms。
+//
+// ── 为什么不缓存 Graphics ──
+//
+// 那个不能缓存：它绑在具体的离屏目标上，尺寸变化时要重建（见 Offscreen）。
+// Font 没有这个约束，它只依赖字体族与字号，与目标无关。
+//
+// 缓存上限：字号是脚本可以随便设的数，无上限地缓存会泄漏。16 档足够覆盖
+// 一个界面里所有字号（实测 dashboard 只用到 12/13/14/16 四档），超出就退回
+// 每次新建——那时只是慢一点，不会错。
+constexpr std::size_t kFontCacheLimit = 16;
+
+Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
+  struct Entry {
+    int pixelSize = 0;
+    bool bold = false;
+    Gdiplus::Font* font = nullptr;
+  };
+  static Entry entries[kFontCacheLimit];
+  static std::size_t count = 0;
+  static std::size_t nextVictim = 0;
+
+  for (std::size_t i = 0; i < count; ++i) {
+    if (entries[i].pixelSize == pixelSize && entries[i].bold == bold) {
+      return entries[i].font;
+    }
+  }
+
+  auto* font = new Gdiplus::Font(
+      pickFamily(), pointsFor(pixelSize),
+      bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+      Gdiplus::UnitPoint);
+  if (font == nullptr) return nullptr;
+  if (!font->IsAvailable()) {
+    delete font;
+    return nullptr;
+  }
+
+  if (count < kFontCacheLimit) {
+    entries[count].pixelSize = pixelSize;
+    entries[count].bold = bold;
+    entries[count].font = font;
+    ++count;
+  } else {
+    // 满了就顶掉一个：轮转比「不缓存」好，也比无界增长安全。
+    delete entries[nextVictim].font;
+    entries[nextVictim].pixelSize = pixelSize;
+    entries[nextVictim].bold = bold;
+    entries[nextVictim].font = font;
+    nextVictim = (nextVictim + 1) % kFontCacheLimit;
+  }
+  // 故意不释放：进程退出时由系统回收，与 GDI+ 本身的做法一致
+  // （见 `ensureRuntime`：GdiplusShutdown 一律不调，那会与静态析构抢顺序）。
+  return font;
 }
 
 // 我们的 Path → GDI+ 的 GraphicsPath。
@@ -271,19 +435,24 @@ class GdiplusCanvas : public Canvas {
                        Color color) override {
     if (area.isEmpty() || alphaOf(color) == 0 || thickness <= 0) return;
     Gdiplus::Pen pen(toGdi(color), static_cast<Gdiplus::REAL>(thickness));
-    // 描边往内收半个线宽，否则线会压到相邻视图上。
-    const int half = thickness / 2;
-    Rect box = area.inset(half, half, half, half);
-    if (box.isEmpty()) return;
+    // ── 描边必须整条落在矩形内部 ──
+    //
+    // 描边是以路径为中线向两侧各铺 half 的。若路径就取 area 的边，外侧那一半
+    // 会画到控件外面——父容器把子视图裁在自己的矩形里，那一半就没了。
+    // 表现是「边框有地方像被切掉」，且只在 1px 线、非整数 DPI 下明显。
+    //
+    // 所以先把路径内收半个线宽，线宽整条都落在 area 内。半径同步减去 half
+    // （内收之后拐角的曲率中心也往里走了），否则圆角处的半径会比直边大一号，
+    // 四个角看起来「鼓出去」。
+    const Gdiplus::REAL half = static_cast<Gdiplus::REAL>(thickness) * 0.5f;
+    const Gdiplus::RectF inner(static_cast<Gdiplus::REAL>(area.left) + half,
+                               static_cast<Gdiplus::REAL>(area.top) + half,
+                               static_cast<Gdiplus::REAL>(area.width()) - half * 2.0f,
+                               static_cast<Gdiplus::REAL>(area.height()) - half * 2.0f);
+    if (inner.Width <= 0.0f || inner.Height <= 0.0f) return;
 
-    const int arc = std::min({std::max(0, radius) * 2, box.width(), box.height()});
-    if (arc <= 0) {
-      graphics_->DrawRectangle(&pen, box.left, box.top, box.width(),
-                               box.height());
-      return;
-    }
     Gdiplus::GraphicsPath path;
-    addRoundRect(path, box, arc);
+    addRoundRectF(path, inner, static_cast<Gdiplus::REAL>(radius) - half);
     graphics_->DrawPath(&pen, &path);
   }
 
@@ -300,10 +469,8 @@ class GdiplusCanvas : public Canvas {
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font font(pickFamily(), pointsFor(fontSize),
-                       bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                       Gdiplus::UnitPoint);
-    if (!font.IsAvailable()) return;
+    Gdiplus::Font* font = cachedFont(fontSize, bold);
+    if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
 
     Gdiplus::StringFormat format;
@@ -320,7 +487,7 @@ class GdiplusCanvas : public Canvas {
         static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
         static_cast<Gdiplus::REAL>(box.width()),
         static_cast<Gdiplus::REAL>(box.height()));
-    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), &font,
+    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
                           layout, &format, &brush);
   }
 
@@ -331,8 +498,72 @@ class GdiplusCanvas : public Canvas {
                            area.height());
   }
 
-  // ── 任意路径 ──
+  // ── 编辑类文本：一次排版，多处共用 ──
+  // 格式与 native::advanceText / native::runOffsets 同源，见 applyRunFormat 的注释。
+  void drawRun(const std::string& utf8, const Rect& box, Color color,
+               int fontSize, bool bold) override {
+    if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
+    const std::wstring wide = toWide(utf8);
+    if (wide.empty()) return;
+
+    Gdiplus::Font* font = cachedFont(fontSize, bold);
+    if (font == nullptr) return;
+    Gdiplus::SolidBrush brush(toGdi(color));
+    Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+    applyRunFormat(format);
+
+    // 不裁字：溢出由调用方的 pushClip 管。让 GDI+ 自己截断会把
+    // 「最后一行只差一个像素」变成「整个字没了」。
+    const Gdiplus::RectF layout(
+        static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
+        static_cast<Gdiplus::REAL>(box.width()),
+        static_cast<Gdiplus::REAL>(box.height()));
+    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
+                          layout, &format, &brush);
+  }
+
+  // 逐字形绘制。每个码点画在自己的整数原点上，所以串长变化不会让前面的字
+  // 重新分摊亚像素推进量（见 Canvas::drawRunAt 的注释）。
   //
+  // 为什么每个字形仍用同一份 `StringFormat`：`GenericTypographic` 的排版
+  // 原点就是 box.left，与 `runOffsets` 的前缀推进量是同一套度量。换成普通
+  // `DrawString` 的话每个字会自带 em/6 留白，插入点立刻错位。
+  void drawRunAt(const std::string& utf8, const std::vector<int>& offsets,
+                 int originX, const Rect& box, Color color, int fontSize,
+                 bool bold) override {
+    if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
+    const std::wstring wide = toWide(utf8);
+    if (wide.empty()) return;
+
+    Gdiplus::Font* font = cachedFont(fontSize, bold);
+    if (font == nullptr) return;
+    Gdiplus::SolidBrush brush(toGdi(color));
+    Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+    applyRunFormat(format);
+
+    // 逐码点走；代理对合成一个字符（一次画两个码元）。
+    std::size_t index = 0;
+    for (std::size_t at = 0; at < wide.size();) {
+      std::size_t next = at + 1;
+      const unsigned int unit = static_cast<unsigned int>(wide[at]);
+      if (unit >= 0xD800 && unit <= 0xDBFF && next < wide.size()) {
+        const unsigned int low = static_cast<unsigned int>(wide[next]);
+        if (low >= 0xDC00 && low <= 0xDFFF) ++next;
+      }
+      const int x = originX + (index < offsets.size() ? offsets[index] : 0);
+      // 矩形给足宽度：DrawString 按传入矩形排版，窄了尾部字形直接不画。
+      // 可视范围由调用方的 pushClip 控制。
+      const Gdiplus::RectF layout(static_cast<Gdiplus::REAL>(x),
+                                  static_cast<Gdiplus::REAL>(box.top),
+                                  static_cast<Gdiplus::REAL>(box.width()),
+                                  static_cast<Gdiplus::REAL>(box.height()));
+      graphics_->DrawString(wide.c_str() + at, static_cast<INT>(next - at), font,
+                            layout, &format, &brush);
+      at = next;
+      ++index;
+    }
+  }
+
   // 用 GDI+ 的默认填充模式（FillModeAlternate，即奇偶规则）：齿轮的中心孔
   // 与外壳同向，奇偶规则才能挖空。非零环绕会让同向子路径互相填满，孔就没了。
   void fillPath(const Path& path, Color color) override {
@@ -365,32 +596,59 @@ class GdiplusCanvas : public Canvas {
                          area.height());
   }
 
-  // ── 系统图标字形 ──
+  // ── 系统图标字形：按**墨迹**填满框 ──
   //
   // 返回 false 的两种情况：这台机器没装图标字体、或者 GDI+ 建不出这个字。
   // 两者都该让调用方退回手搓矢量。
+  //
+  // ── 为什么不直接把 `DrawString` 居中进框 ──
+  //
+  // 那样画出来的大小取决于「这个字形在它自己的字号格里占多少」：齿轮约
+  // 0.86 格、减号只有 0.10 格高。同一个 `icon_size` 下减号会缩成一条几乎
+  // 看不见的短线，而用户设的是「图标框的边长」——他要的是看得见的那块墨迹。
+  //
+  // 所以先量墨迹（`measureInk`），把字号放大到「墨迹的最长边 = 框的边长」，
+  // 再按墨迹包围盒把绘制原点挪到框中心。这与 AiUI 的 `drawIconGlyph` 完全
+  // 同构，也是「框 14 → 墨迹 10」这个比例能成立的原因（叉的墨迹约 0.72 格）。
   bool drawGlyph(int codepoint, const Rect& box, Color color,
                  int pixelSize) override {
     if (box.isEmpty() || alphaOf(color) == 0) return false;
     const wchar_t* family = pickIconFamily();
     if (family == nullptr) return false;
 
-    Gdiplus::Font font(family, pointsFor(pixelSize),
-                       Gdiplus::FontStyleRegular, Gdiplus::UnitPoint);
+    const wchar_t unit[2] = {static_cast<wchar_t>(codepoint), L'\0'};
+    const InkBox ink = measureInk(unit[0]);
+    const int side = std::min(box.width(), box.height());
+    if (side <= 0) return false;
+    // 墨迹的最长边要等于 side，所以字号 = side / 那个比例。
+    const float ratio = std::max(1.0f, std::max(ink.ratioW, ink.ratioH));
+    const int fontSize =
+        std::max(1, static_cast<int>(static_cast<float>(side) / ratio + 0.5f));
+
+    Gdiplus::Font font(family, pointsFor(fontSize), Gdiplus::FontStyleRegular,
+                       Gdiplus::UnitPoint);
     if (!font.IsAvailable()) return false;
 
-    const wchar_t unit[2] = {static_cast<wchar_t>(codepoint), L'\0'};
     Gdiplus::SolidBrush brush(toGdi(color));
-    Gdiplus::StringFormat format;
-    format.SetAlignment(Gdiplus::StringAlignmentCenter);
-    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    // ── 按墨迹包围盒定位，不用 StringFormat 居中 ──
+    //
+    // `StringAlignmentCenter` 居中的是「字号的方格」，而方格四周的留白因字形
+    // 而异（减号上下各空一大截），所以它居中的不是用户看到的那块墨迹。
+    //
+    // 这里直接算：墨迹中心要落在框中心，而绘制原点 = 墨迹原点 - 墨迹尺寸/2。
+    const float inkWidth = ink.ratioW * static_cast<float>(fontSize);
+    const float inkHeight = ink.ratioH * static_cast<float>(fontSize);
+    const float centerX = static_cast<float>(box.left) +
+                          static_cast<float>(box.width()) / 2.0f;
+    const float centerY = static_cast<float>(box.top) +
+                          static_cast<float>(box.height()) / 2.0f;
+    const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(std::lround(
+        centerX - inkWidth / 2.0f - ink.originX * static_cast<float>(fontSize)));
+    const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(std::lround(
+        centerY - inkHeight / 2.0f - ink.originY * static_cast<float>(fontSize)));
 
-    const Gdiplus::RectF layout(
-        static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
-        static_cast<Gdiplus::REAL>(box.width()),
-        static_cast<Gdiplus::REAL>(box.height()));
-    graphics_->DrawString(unit, 1, &font, layout, &format, &brush);
+    graphics_->SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+    graphics_->DrawString(unit, 1, &font, Gdiplus::PointF(x, y), &brush);
     return true;
   }
 
@@ -403,8 +661,36 @@ class GdiplusCanvas : public Canvas {
       return;
     }
     graphics_->SetClip(
-        Gdiplus::Rect(area.left, area.top, area.width(), area.height()),
+        Gdiplus::RectF(static_cast<Gdiplus::REAL>(area.left),
+                       static_cast<Gdiplus::REAL>(area.top),
+                       static_cast<Gdiplus::REAL>(area.width()),
+                       static_cast<Gdiplus::REAL>(area.height())),
         Gdiplus::CombineModeIntersect);
+  }
+
+  void pushClipRound(const Rect& area, int radius) override {
+    states_.push_back(graphics_->Save());
+    if (area.isEmpty() || radius <= 0) {
+      if (area.isEmpty()) {
+        graphics_->SetClip(Gdiplus::Rect(0, 0, 0, 0), Gdiplus::CombineModeIntersect);
+      } else {
+        graphics_->SetClip(
+            Gdiplus::RectF(static_cast<Gdiplus::REAL>(area.left),
+                           static_cast<Gdiplus::REAL>(area.top),
+                           static_cast<Gdiplus::REAL>(area.width()),
+                           static_cast<Gdiplus::REAL>(area.height())),
+            Gdiplus::CombineModeIntersect);
+      }
+      return;
+    }
+    Gdiplus::GraphicsPath path;
+    addRoundRectF(path,
+                  Gdiplus::RectF(static_cast<Gdiplus::REAL>(area.left),
+                                 static_cast<Gdiplus::REAL>(area.top),
+                                 static_cast<Gdiplus::REAL>(area.width()),
+                                 static_cast<Gdiplus::REAL>(area.height())),
+                  static_cast<Gdiplus::REAL>(radius));
+    graphics_->SetClip(&path, Gdiplus::CombineModeIntersect);
   }
 
   void popClip() override {
@@ -419,20 +705,34 @@ class GdiplusCanvas : public Canvas {
   }
 
  private:
-  // 四段弧 + 四条直线。用整型半径避免弧与直线接缝处露白（GDI+ 的浮点弧在
-  // 小数坐标上会留半个像素的缝）。
+  // 圆角矩形路径。用浮点坐标：整数半径在 150% DPI 下会落到半像素上，
+  // 弧与直线的接缝处于是露一条 1px 的浅缝——那正是「圆角做得不行」的
+  // 常见来源。半径夹到短边的一半，否则两个圆角会互相吃掉。
+  static void addRoundRectF(Gdiplus::GraphicsPath& path,
+                            const Gdiplus::RectF& box, Gdiplus::REAL radius) {
+    const Gdiplus::REAL limit =
+        (std::min)(box.Width, box.Height) * 0.5f;
+    if (radius > limit) radius = limit;
+    if (radius <= 0.0f) {
+      path.AddRectangle(box);
+      return;
+    }
+    const Gdiplus::REAL d = radius * 2.0f;
+    path.AddArc(box.X, box.Y, d, d, 180.0f, 90.0f);
+    path.AddArc(box.X + box.Width - d, box.Y, d, d, 270.0f, 90.0f);
+    path.AddArc(box.X + box.Width - d, box.Y + box.Height - d, d, d, 0.0f, 90.0f);
+    path.AddArc(box.X, box.Y + box.Height - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+  }
+
   static void addRoundRect(Gdiplus::GraphicsPath& path, const Rect& area,
                            int arc) {
-    const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(area.left);
-    const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(area.top);
-    const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(area.width());
-    const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(area.height());
-    const Gdiplus::REAL d = static_cast<Gdiplus::REAL>(arc);
-    path.AddArc(x, y, d, d, 180.0f, 90.0f);
-    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
-    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
+    addRoundRectF(path,
+                  Gdiplus::RectF(static_cast<Gdiplus::REAL>(area.left),
+                                 static_cast<Gdiplus::REAL>(area.top),
+                                 static_cast<Gdiplus::REAL>(area.width()),
+                                 static_cast<Gdiplus::REAL>(area.height())),
+                  static_cast<Gdiplus::REAL>(arc) * 0.5f);
   }
 
   Gdiplus::Graphics* graphics_;
@@ -444,6 +744,14 @@ class GdiplusCanvas : public Canvas {
 struct Offscreen {
   HDC memoryDc = nullptr;
   HBITMAP bitmap = nullptr;
+  // DIB 段的内存。用 `CreateDIBSection` 而不是 `CreateCompatibleBitmap`：后者
+  // 建的是**设备相关位图**（DDB），GDI+ 拿它当绘制目标时每画一条路径都要
+  // 先在 DIB 与 DDB 之间转换一次，整窗重画的代价因此高一个数量级（实测
+  // 960x720 上一帧 22.8ms，其中文本一次 `DrawString` 就要 0.33ms）。
+  // DIB 段是 GDI+ 的原生目标，绘制直接落在内存上。
+  //
+  // 下面 `bits` 只用于断言「段真的建出来了」与调试，绘制路径不碰它。
+  void* bits = nullptr;
   int width = 0;
   int height = 0;
 };
@@ -481,8 +789,20 @@ void resizeOffscreen(Offscreen* offscreen, void* windowHandle, int width,
     if (offscreen->memoryDc != nullptr) SelectObject(offscreen->memoryDc, nullptr);
     DeleteObject(offscreen->bitmap);
     offscreen->bitmap = nullptr;
+    offscreen->bits = nullptr;
   }
-  offscreen->bitmap = CreateCompatibleBitmap(screen, width, height);
+
+  // 32bpp、自上而下（`biHeight` 为负）。为什么必须是 DIB 而不是
+  // `CreateCompatibleBitmap`：见 `Offscreen::bits` 的注释。
+  BITMAPINFO info = {};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = width;
+  info.bmiHeader.biHeight = -height;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  offscreen->bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS,
+                                       &offscreen->bits, nullptr, 0);
   if (screen != nullptr) ReleaseDC(window, screen);
   if (offscreen->bitmap != nullptr && offscreen->memoryDc != nullptr) {
     SelectObject(offscreen->memoryDc, offscreen->bitmap);
@@ -500,6 +820,24 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
   {
     Gdiplus::Graphics graphics(offscreen->memoryDc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    // ── 像素偏移必须设成 Half，否则 1px 线一律糊成两行 ──
+    //
+    // GDI+ 默认（PixelOffsetModeDefault）把坐标当成像素的**左上角**：一条
+    // 1px 描边圆角矩形，路径又是按「内收半个线宽」算的（见 strokeRoundRect），
+    // 于是路径落在 X.5 上，跨在两行像素之间各占一半覆盖率——画面上是一条
+    // 两行宽的浅灰，而不是一行实色。
+    //
+    // 实测（同一个圆角矩形，1px、#D0D5DD、底色 #F7F7F7）：
+    //   Default + 内收半个线宽 → 两行都是 E7EAEE（各 ~46% 覆盖）
+    //   Half    + 内收半个线宽 → 一行 208,213,221（100% 覆盖，就是原色）
+    //
+    // Half 把坐标当像素**中心**，正好抵消那半个线宽的内收。填充也一起变实：
+    // `fillRoundRect` 在整数坐标上不再有半格抗锯齿边。
+    //
+    // AiUI 的绘制后端一直是这么设的（painter_windows.cpp），这里漏了，症状
+    // 就是用户报的「灰色边框线条看起来很模糊」——线本身没错，是它被劈成了
+    // 两行。
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
     GdiplusCanvas canvas(&graphics);
     window->paintInto(canvas);
@@ -529,16 +867,14 @@ Size measureText(const std::string& utf8, int pixelSize, bool bold) {
   // 控件调用，不在逐字符循环里用。
   Gdiplus::Bitmap bitmap(1, 1, PixelFormat32bppARGB);
   Gdiplus::Graphics graphics(&bitmap);
-  Gdiplus::Font font(pickFamily(), pointsFor(pixelSize),
-                     bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                     Gdiplus::UnitPoint);
-  if (!font.IsAvailable()) return Size{0, fallback};
+  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  if (font == nullptr) return Size{0, fallback};
 
   Gdiplus::StringFormat format;
   format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
   Gdiplus::RectF box;
   Gdiplus::RectF measured;
-  graphics.MeasureString(wide.c_str(), static_cast<INT>(wide.size()), &font,
+  graphics.MeasureString(wide.c_str(), static_cast<INT>(wide.size()), font,
                          box, &format, &measured);
   // 向上取整：宽了只是留白，窄了会把最后一个字裁掉。
   return Size{static_cast<int>(measured.Width + 0.999f),
@@ -550,6 +886,131 @@ int lineHeight(int pixelSize, bool bold) {
   // （每次都要建 Bitmap + Graphics）。1.45 倍是微软雅黑在 96 DPI 下的自然行距。
   (void)bold;
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
+}
+
+// ── 编辑类文本的排版辅助 ──
+//
+// 与 Canvas::drawRun / Canvas::runOffsets 用同一套 StringFormat（见
+// applyRunFormat）。这条同源是「光标落在字与字之间」的唯一保证。
+
+int advanceText(const std::string& utf8, int pixelSize, bool bold) {
+  if (utf8.empty()) return 0;
+  Gdiplus::Graphics* graphics = measureGraphics();
+  if (graphics == nullptr) return 0;
+  const std::wstring wide = toWide(utf8);
+  if (wide.empty()) return 0;
+
+  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  if (font == nullptr) return 0;
+
+  Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+  applyRunFormat(format);
+  const INT count = static_cast<INT>(wide.size());
+  const Gdiplus::RectF box(0, 0, static_cast<Gdiplus::REAL>(count + 1) * 4096.0f,
+                           4096.0f);
+  Gdiplus::RectF bounds;
+  if (graphics->MeasureString(wide.c_str(), count, font, box, &format, &bounds) !=
+      Gdiplus::Ok) {
+    return 0;
+  }
+  // 与 `runOffsets` 同一个取整规则：四舍五入。两条路径各用一个规则的话，
+  // 内容宽与末位插入点会差 1px，滚动量就会多滚一格。
+  const int width = static_cast<int>(bounds.Width + 0.5f);
+  return width < 0 ? 0 : width;
+}
+
+// 插入点的唯一来源：逐字的**推进量**（advance）累加，不是字形盒的右缘，也
+// 不是「前缀宽度取整」。
+//
+// ── 为什么必须是推进量，而不是 MeasureCharacterRanges 的字形框 ──
+//
+// 字形框的右缘是「墨迹到哪为止」，它比推进量小一点（每个字少 0~1px）。
+// 用字形框当插入点有两个后果，而且都只在**字符串变长时**才显现：
+//
+//   1. 插入点系统性地落后于真实排版位置，越靠后错得越多（实测 40 个 'w'
+//      落后 3px）。滚动量从插入点算，于是每加一个字，整串就跟着挪一点。
+//   2. `ClearTypeGridFit` 会按**整串**重新分摊亚像素推进量（把整数化舍入
+//      摊到每个字形上）。字符串一变长，分摊结果就变，前面每个字都可能
+//      移动 1px —— 这正是用户报的「还没满时，输入新的字，前面的字会轻微
+//      往后挪」。
+//
+// 所以这里按「每个字的推进量取整后累加」建表：一个字符的位置只取决于它
+// 前面那些**整数字宽**，与它后面还有多少字无关，也不会像前缀取整那样让
+// 舍入误差逐个累积（见下面的注释）。
+//
+// 代价是每个码点一次 MeasureString（与早先的逐前缀回退路径同代价）。缓存在
+// `Input::caretOffsets()` 里，只在文本/字号变化时重算一次。
+std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold) {
+  std::vector<int> out;
+  if (utf8.empty()) {
+    out.push_back(0);
+    return out;
+  }
+  Gdiplus::Graphics* graphics = measureGraphics();
+  if (graphics == nullptr) return out;
+  const std::wstring wide = toWide(utf8);
+  if (wide.empty()) return out;
+
+  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  if (font == nullptr) return out;
+
+  Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
+  applyRunFormat(format);
+
+  const int units = static_cast<int>(wide.size());
+  out.reserve(static_cast<size_t>(units) + 1);
+  out.push_back(0);
+  // 每个字的**推进量**各自取整后累加，而不是「前缀宽度取整」。
+  //
+  // ── 为什么不是前缀取整（虽然它看起来更直接） ──
+  //
+  // 前缀宽度是浮点（20px 的 'a' 是 11.0547、'aw' 是 26.8457）。对前缀取整
+  // 会让误差**逐个累积**：25 个字母的串里，第 7 个插入点前缀取整给 61 而
+  // 系统给 62，第 19 个给 157 而系统给 159——每几个字就差 1px，越往后越偏。
+  //
+  // GDI 的做法是「每个字的推进量取整，然后整数累加」，实测 `EM_POSFROMCHAR`
+  // 与这条规则在 14px/20px、拉丁/CJK、3~26 字上全部逐位吻合（只有末位差 1px，
+  // 那是系统单行编辑控件末尾的已知行为）。所以这里跟着它走。
+  //
+  // 向上取整（+0.999）是更早的做法，它把 11.0547 抬成 12，每个字整体右移
+  // 约 1px，逐字绘制时相邻字的墨迹还会粘连——用户报的「光标偏右」就是它。
+  float previous = 0.0f;
+  for (int i = 1; i <= units; ++i) {
+    // 前缀测量：矩形给足宽高，否则 GDI+ 会折行或裁掉后面的字符。
+    const Gdiplus::RectF box(0, 0, static_cast<Gdiplus::REAL>(i + 1) * 4096.0f,
+                             4096.0f);
+    Gdiplus::RectF bounds;
+    if (graphics->MeasureString(wide.c_str(), i, font, box, &format, &bounds) !=
+        Gdiplus::Ok) {
+      return std::vector<int>();
+    }
+    const float advance = bounds.Width - previous;
+    previous = bounds.Width;
+    int step = static_cast<int>(advance + 0.5f);
+    if (step < 0) step = 0;
+    out.push_back(out.back() + step);
+  }
+
+  // 合成码点风格（代理对两个码元合一）：只保留每个码点的最后一个插入点，
+  // 免得代理对中间那个「半个字符」的位置出现在表里。
+  std::vector<int> merged;
+  merged.reserve(out.size());
+  merged.push_back(out[0]);
+  for (int i = 0; i < units; ++i) {
+    const unsigned int unit = static_cast<unsigned int>(wide[static_cast<size_t>(i)]);
+    if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < units) {
+      merged.push_back(out[static_cast<size_t>(i) + 2]);
+      ++i;
+      continue;
+    }
+    merged.push_back(out[static_cast<size_t>(i) + 1]);
+  }
+
+  // 单调不减：负 bearing 或舍入会让后一个插入点比前一个还小，光标于是往回跳。
+  for (std::size_t i = 1; i < merged.size(); ++i) {
+    if (merged[i] < merged[i - 1]) merged[i] = merged[i - 1];
+  }
+  return merged;
 }
 
 // ── 图片 ──
@@ -721,6 +1182,10 @@ Size measureText(const std::string&, int pixelSize, bool bold) {
 }
 int lineHeight(int pixelSize, bool) {
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
+}
+int advanceText(const std::string&, int, bool) { return 0; }
+std::vector<int> runOffsets(const std::string&, int, bool) {
+  return std::vector<int>();
 }
 std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }
 Size imageSize(const Image*) { return Size{}; }

@@ -69,4 +69,12 @@ bool extractBytecode(const std::string& path, const std::string& output,
 bool readResources(const std::string& path,
                    std::vector<std::pair<std::string, std::uint32_t>>* out);
 
+// 取出一份资源的**内容**（拷进 out）。
+//
+// 为什么 `readResources` 不够：判断「产物里是编译后的布局还是 XML 原文」
+// 只能看字节本身，而名字与大小对两种形态都成立。`pcc --resources --head`
+// 与测试都走这里。
+bool readResourceContent(const std::string& path, const std::string& name,
+                         std::vector<std::uint8_t>* out);
+
 }  // namespace pcc

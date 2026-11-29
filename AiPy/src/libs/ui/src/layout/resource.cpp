@@ -1,27 +1,36 @@
-// `ui.load("main")` 的实现：从**自己的 exe** 里取布局并解析。
+// `ui.load("main")` 的实现：从**自己的 exe** 里取已编译的布局并建树。
 //
 // ── 为什么要单独一个编译单元 ──
 //
 // 它依赖 `aipy/bytecode.h`（资源区的格式）与平台层（读自己的映像）。把这两件
-// 事混进 `layout.cpp` 会让「解析 XML」与「资源在哪」纠缠在一起，而它们是两个
-// 独立的失败模式：一个是 XML 写错、一个是打包时没把 `assets/` 收进去。
-// 分开之后，错误消息也能分开说。
+// 事混进解析器会让「读布局」与「资源在哪」纠缠在一起，而它们是两个独立的
+// 失败模式：一个是布局编坏了、一个是打包时没把 `assets/` 收进去。分开之后，
+// 错误消息也能分开说。
 //
 // ── 为什么找的是「自己的 exe」而不是磁盘上的 assets/ ──
 //
 // 交付形态是一个 exe。如果这里回退到「读脚本旁边的 assets/」，那么打包产物
 // 在开发机上能跑、拷到别处就跑不了——而那种差异只在真正交付时才暴露。
-// 所以只有一条路径：**资源必须在打包时进去**。开发期想看 XML 的效果就多打
-// 一次包（一秒），换来「所见即所交付」。
+// 所以只有一条路径：**资源必须在打包时进去**。
 //
-// 对裸 launcher（`aipy_app.exe app.bc`）这条路径会失败并说清楚原因：那种
-// 运行方式本来就没有资源区，不是配置问题。
+// ── 为什么没有 XML 回退 ──
+//
+// 早先这里读到的是一段 XML 原文，运行期解析。现在产物里存的是 `layoutc`
+// 编译过的二进制布局，读端只认那一种格式。刻意不做「认不出来就当 XML 再试
+// 一次」的回退：
+//
+//   * 那条路会把整个 XML 解析器留在运行期，而它正是这次要移走的东西；
+//   * 两条路径并存时，「哪条在生效」取决于资源内容，而症状是「同一份 XML
+//     在旧包里看着对、新包里错了」——那比一句明确的报错难查得多。
+//
+// 所以读到旧格式时明确说「这是未编译的布局」，并指出该怎么做。
 #include "aipy/ui/layout.h"
 
 #include "aipy/bytecode.h"
 
-#include "native.h"
-#include "resource_internal.h"
+#include "layout/format.h"
+#include "platform/native.h"
+#include "layout/resource_internal.h"
 
 namespace aipy {
 namespace ui {
@@ -76,11 +85,10 @@ bool loadResourceLayout(const std::string& name, ViewPtr* root,
     return false;
   }
 
-  const std::string xml(reinterpret_cast<const char*>(resource.data),
-                        resource.size);
   // 来源写成「资源名」而不是文件路径：报错时作者要找的是 assets/ 里那个
-  // 同名文件，而路径在打包机上才有意义。
-  return parseLayout(xml, "assets/" + name, root, error);
+  // 同名源文件，而路径在打包机上才有意义。
+  return parseCompiledLayout(resource.data, resource.size, "assets/" + name,
+                             root, error);
 }
 
 std::vector<std::string> layoutResourceNames() {

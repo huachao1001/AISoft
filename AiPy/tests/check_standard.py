@@ -93,8 +93,15 @@ def main(argv):
     # 名，而是从宏里把模块名读出来——判据是「用了标准宏」，不是「目录名对
     # 得上」。目录名只是 C++ 目标的命名习惯。
     def check_library(label, src_dir):
-        module_cpp = os.path.join(src_dir, 'module.cpp')
-        if not os.path.isfile(module_cpp):
+        # 递归找，不只看 src/ 顶层：`ui` 的注册项分在 `core/` 与 `script/fn/`
+        # 下面（一个函数一个文件仍然是硬要求，只是它们不都躺在一个目录里）。
+        # 判据是「每个 fn_*.cpp 里恰好一行 FUNCTION 宏」，与它放在哪一层无关。
+        module_cpp = None
+        for base, _, files in os.walk(src_dir):
+            if 'module.cpp' in files:
+                module_cpp = os.path.join(base, 'module.cpp')
+                break
+        if module_cpp is None:
             check('%s 有 module.cpp' % label, False, '缺失')
             return
         declared = macro_lines(module_cpp)
@@ -113,27 +120,29 @@ def main(argv):
         # 每个 fn_*.cpp 必须用 FUNCTION 宏，且模块名对得上。
         bad = []
         produced = 0
-        for file_name in sorted(os.listdir(src_dir)):
-            if not file_name.startswith('fn_') or not file_name.endswith('.cpp'):
-                continue
-            lines = macro_lines(os.path.join(src_dir, file_name))
-            functions = [l for l in lines
-                         if l.startswith('AIPY_PYLIB_FUNCTION(') or
-                         l.startswith('AIPY_PYLIB_FUNCTION_NAMED(')]
-            if not functions:
-                bad.append('%s 没有 AIPY_PYLIB_FUNCTION' % file_name)
-                continue
-            produced += len(functions)
-            for line in functions:
-                if not (line.startswith('AIPY_PYLIB_FUNCTION(%s,' % module) or
-                        line.startswith('AIPY_PYLIB_FUNCTION_NAMED(%s,' % module)):
-                    bad.append('%s 的模块名不是 %s' % (file_name, module))
+        fn_files = 0
+        for base, _, files in os.walk(src_dir):
+            for file_name in sorted(files):
+                if not file_name.startswith('fn_') or not file_name.endswith('.cpp'):
+                    continue
+                fn_files += 1
+                rel = os.path.relpath(os.path.join(base, file_name), src_dir)
+                lines = macro_lines(os.path.join(base, file_name))
+                functions = [l for l in lines
+                             if l.startswith('AIPY_PYLIB_FUNCTION(') or
+                             l.startswith('AIPY_PYLIB_FUNCTION_NAMED(')]
+                if not functions:
+                    bad.append('%s 没有 AIPY_PYLIB_FUNCTION' % rel)
+                    continue
+                produced += len(functions)
+                for line in functions:
+                    if not (line.startswith('AIPY_PYLIB_FUNCTION(%s,' % module) or
+                            line.startswith('AIPY_PYLIB_FUNCTION_NAMED(%s,' % module)):
+                        bad.append('%s 的模块名不是 %s' % (rel, module))
         check('%s 的导出函数都用 FUNCTION 宏（%d 个）' % (label, produced),
               not bad and produced > 0, str(bad))
         # 一个函数一个编译单元：这是函数级按需的前提，也是这套标准对库
         # 作者唯一的额外要求。写成「一个 .cpp 里两行宏」功能照样对。
-        fn_files = sum(1 for name in os.listdir(src_dir)
-                       if name.startswith('fn_') and name.endswith('.cpp'))
         check('%s 的函数各占一个 .cpp（%d 个注册 / %d 个文件）'
               % (label, produced, fn_files),
               produced == fn_files, 'produced=%d files=%d'

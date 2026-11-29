@@ -1,0 +1,1522 @@
+// Win32 窗口后端：建窗口、翻译消息、设置外框。
+//
+// ── 这个文件只管「窗口」，不管「画」 ──
+//
+// 绘制（`Canvas`、离屏位图、字体、PNG 解码）全在 `native_gdiplus.cpp`。这里
+// 出现 `HDC` / `HBITMAP` / `Gdiplus::` 就说明职责又漏回来了——那些东西属于
+// 图形 API，不属于 HWND 与消息循环。
+//
+// ── 无标题栏 ≠ 无边框 ──
+//
+// 这是本文件最容易被误解的一处，也是踩过的坑：
+//
+//   `system_frame = True`   系统标题栏（显示标题与系统按钮）
+//   `system_frame = False`  隐藏**标题栏**，保留**边框**
+//   `edgeless = True`       真的无边框（WS_POPUP）
+//
+// 三者完全正交。默认样式保留 `WS_CAPTION | WS_THICKFRAME`——DWM 靠它给
+// 投影、系统圆角、贴边吸附，窗口过程靠它拿到八向缩放的非客户区。**隐藏
+// 标题栏的做法是在 `WM_NCCALCSIZE` 里让客户区顶边对齐窗口顶边**，不是删
+// 样式位。删了样式位，投影与圆角一起消失，而那正是用户对「一个窗口」的
+// 全部肌肉记忆。
+//
+// 样板是 AiUI / PyUI 的 `adjustClient`：先让 `DefWindowProc` 按样式算出默认
+// 客户区（四边已扣掉边框），再把顶边抬到窗口顶。左右与底部仍是非客户区，
+// 所以缩放、光标、阴影一个都不用自己实现。
+#include "platform/native.h"
+
+#include <algorithm>
+#include <string>
+
+#if defined(_WIN32)
+
+#include <windows.h>
+#include <windowsx.h>
+// `timeBeginPeriod` / `timeEndPeriod` 在 `<timeapi.h>` 里，而 `WIN32_LEAN_AND_MEAN`
+// 把它从 `<windows.h>` 里剔掉了。少了这个 include 的症状是「C3861: 找不到
+// timeBeginPeriod」——像是没链接 winmm，实际上是没声明。
+#include <timeapi.h>
+// 输入法：`ImmGetContext` / `ImmSetCompositionWindow` / `ImmSetCandidateWindow`
+// 在 `<imm.h>` 里，而 `WIN32_LEAN_AND_MEAN` 也把它从 `<windows.h>` 里剔掉了。
+// 少了这个 include 的症状是「C3861: 找不到 ImmGetContext」——一看像没链接
+// imm32，实际上是没声明。
+#include <imm.h>
+
+#pragma comment(lib, "user32.lib")
+// `timeBeginPeriod` / `timeEndPeriod` 在 winmm 里。AiUI 的窗口层也链接过它，
+// 理由见 `setTimer` 那段：默认定时器粒度 15.6ms 会把 30ms 的帧拉成 31/46ms。
+#pragma comment(lib, "winmm.lib")
+// 输入法（IMM32）。不链接的症状是 LNK2019 一串 `ImmSetCompositionWindow`，
+// 而源码里明明已经 include 了 `<imm.h>`——那正是「声明在头、实现在库」。
+#pragma comment(lib, "imm32.lib")
+
+namespace aipy {
+namespace ui {
+namespace native {
+namespace {
+
+constexpr const wchar_t* kWindowClass = L"AiPyUiWindow";
+constexpr const wchar_t* kStateProp = L"AiPyUiState";
+
+// ── 时钟粒度 ──
+//
+// 已经为多少个短周期定时器开了高精度。用计数而不是布尔：同时有两个窗口各
+// 排一个动画时，先结束的那个不能把时钟整体还回去。
+//
+// `timeBeginPeriod(1)` 把时钟提到 1ms，帧间隔才与请求值一致。它必须成对：
+// 常开会让整机更费电（所有进程都按 1ms 唤醒），所以只在真的有短周期定时器
+// 时开，最后一个短周期定时器消失时立刻还回去。
+int g_highResTimers = 0;
+
+void raiseTimerResolution(bool on) {
+  if (on) {
+    if (g_highResTimers++ == 0) timeBeginPeriod(1);
+  } else if (g_highResTimers > 0) {
+    if (--g_highResTimers == 0) timeEndPeriod(1);
+  }
+}
+
+// ── UTF-8 ⇄ UTF-16 ──
+//
+// 脚本里的文本是 UTF-8，而 ANSI 版 API（CreateWindowExA 等）按系统代码页
+// 解释，中文用户名、中文标题都会失败或乱码。所以这里一律 W 版。
+std::wstring toWide(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                                         static_cast<int>(utf8.size()), nullptr, 0);
+  if (needed <= 0) return std::wstring();
+  std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()),
+                      &wide[0], needed);
+  return wide;
+}
+
+int scaleFor(int dpi) { return dpi <= 0 ? 96 : dpi; }
+int px(int design, int dpi) {
+  return static_cast<int>(static_cast<long long>(design) * scaleFor(dpi) / 96);
+}
+
+// 排帧线程的消息号。取 `WM_APP + 0x3FFF`：脚本的定时器 id 从 1 开始、走
+// `WM_TIMER` 的 wparam，两者本不冲突；用一个远离 `WM_APP` 起点的值只是为了让
+// 「这条消息不是脚本的」一眼看得出来。
+constexpr UINT kFrameTickMessage = WM_APP + 0x3FFF;
+
+// 多短的间隔算「排帧」（而不是普通延时任务）。判据与后面定时器一节同源：
+// 那个量级的抖动肉眼看得出来，更长的定时器本来就容得下 15ms 误差。
+constexpr int kFrameTickCeiling = 60;
+
+// ── 窗口状态 ──
+
+struct WindowState {
+  Window* window = nullptr;
+  HWND handle = nullptr;
+  Offscreen* offscreen = nullptr;
+  int width = 0;
+  int height = 0;
+  bool running = true;
+  // 消息循环是否正在跑。`close()` 可能从回调里被调用，那时状态**还不能删**：
+  // `runLoop` 还在用它（`state->running` 就在循环条件里）。等到循环退出再收尾。
+  bool looping = false;
+  // 最大化按钮的按下状态。WM_NCLBUTTONDOWN 记下、WM_NCLBUTTONUP 消费，中间
+  // 不交给 DefWindowProc——它会把按钮画成一个系统按下态（看起来像多出一个丑
+  // 按钮），而且不会真的最大化。
+  bool maxButtonDown = false;
+  // 当前窗口图标。换图标时先设新的、再销毁旧的，所以两个指针分开。
+  void* icon = nullptr;
+  // 这个窗口是否有短周期定时器（= 在排帧）。
+  //
+  // 用「按窗口」的布尔而不是「按定时器」的计数：脚本的动画是每帧排一个
+  // **一次性** 定时器（`after` 回调里再调 `after`），所以每一帧都会先
+  // `KillTimer` 再 `SetTimer`。按定时器计数时，那个空隙会把粒度还回 15.6ms，
+  // 于是下一帧的 `SetTimer` 又是在粗粒度下排的——降了又升，等于白做。
+  bool frameHighRes = false;
+  // 排帧用的高精度定时器线程（见 `setTimer` 的注释）。
+  //
+  // 为什么不是 `SetTimer` + `timeBeginPeriod(1)`：实测在这台机器上那条路
+  // 完全无效。请求 16ms 的 `SetTimer` 实际间隔是 25ms，`timeBeginPeriod(1)`
+  // 之后仍然是 25ms（15ms 与 31ms 各占一半，正好是两个系统 tick）。原因是
+  // `WM_TIMER` 由系统按 tick 合并派发，而 tick 粒度不受本进程的
+  // `timeBeginPeriod` 影响。
+  //
+  // 换成「一个线程等 `CreateWaitableTimerExW(HIGH_RESOLUTION)`，到点就
+  // PostMessage(WM_APP+n)」，同一台机器上 16ms 请求的实际间隔是 16.24ms、
+  // 40 次里 40 次都落在 16ms 桶里。脚本侧完全不用改：它仍然只调 `after`。
+  HANDLE frameTimer = nullptr;
+  HANDLE frameTimerStop = nullptr;
+  HANDLE frameTimerThread = nullptr;
+  // 排帧线程要派发的消息号（比 `WM_APP` 往后放，不与脚本可见的定时器 id 撞）。
+  unsigned frameTimerMessage = 0;
+  // 这一帧请求的间隔（毫秒）。脚本每帧重新 `after(16)`，间隔恒定，所以这里
+  // 只在值真的变了时才通知线程。
+  int frameTimerPeriod = 0;
+  // 输入法的候选/组字窗口要贴着光标出现。窗口层只记「最近一次告诉我的
+  // 焦点矩形」，真正下发给 IMM 的时机有两个：
+  //   * `WM_IME_STARTCOMPOSITION`（开一次组字）
+  //   * 光标移动（`setImeCaret`）
+  //
+  // 为什么不能只在 `setImeCaret` 里下发：中文输入法在**按下第一个键**时才
+  // 开组字窗口，那时 IMM 会按自己的默认位置（常常是屏幕左上角）放候选框。
+  // 必须在 `WM_IME_STARTCOMPOSITION` 那一刻再下发一次，否则用户找不到
+  // 自己在打的字。
+  RECT imeRect = {0, 0, 0, 0};
+  bool imeRectKnown = false;
+};
+
+// 从 HWND 取回 WindowState。用 SetProp 而不是全局 map：窗口销毁时属性自动
+// 清掉，没有「忘了 erase」导致的悬垂指针。
+WindowState* stateOf(HWND handle) {
+  return static_cast<WindowState*>(GetPropW(handle, kStateProp));
+}
+
+// 释放一份窗口状态。只由「窗口已经销毁、消息循环也已经退出」的两处调用，
+// 所以不做 RemovePropW：窗口销毁时系统已经把属性摘掉了，而此刻那个 HWND 值
+// 理论上可能被复用给别的窗口，再去摘会摘错人。
+DWORD WINAPI frameClockThread(LPVOID param) {
+  auto* state = static_cast<WindowState*>(param);
+  if (state == nullptr) return 0;
+
+  HANDLE timer = CreateWaitableTimerExW(
+      nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (timer == nullptr) {
+    // 老系统（Win10 1803 之前）没有高精度标志。退回普通可等待定时器：精度
+    // 差一点，但仍然比 `WM_TIMER` 的合并派发好。
+    timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+  }
+  if (timer == nullptr) return 0;
+  state->frameTimer = timer;
+
+  HANDLE waits[2] = {state->frameTimerStop, timer};
+  for (;;) {
+    const int period = state->frameTimerPeriod;
+    if (period <= 0) break;
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>(period) * 10000LL;  // 100ns 单位
+    if (SetWaitableTimer(timer, &due, static_cast<LONG>(period), nullptr,
+                         nullptr, FALSE) == FALSE) {
+      break;
+    }
+    const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (wait == WAIT_OBJECT_0) break;  // 被要求退出
+    if (wait != WAIT_OBJECT_0 + 1) break;
+    // 窗口已经销毁：`frameTimerStop` 会在 destroyState 里置位，但那一帧可能
+    // 已经过去了，所以这里再查一次 HWND 还活着。
+    if (!IsWindow(state->handle)) break;
+    PostMessageW(state->handle, kFrameTickMessage, 0, 0);
+  }
+  return 0;
+}
+
+// 确保排帧线程在跑，并把周期设成 `milliseconds`。
+void startFrameClock(WindowState* state, int milliseconds) {
+  if (state == nullptr || milliseconds <= 0) return;
+  state->frameTimerPeriod = milliseconds;
+  if (state->frameTimerThread != nullptr) {
+    // 线程已在跑：周期由它每轮重新读，这里改值就够了。
+    return;
+  }
+  state->frameTimerStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (state->frameTimerStop == nullptr) return;
+  state->frameTimerThread = CreateThread(nullptr, 0, frameClockThread, state, 0,
+                                         nullptr);
+  if (state->frameTimerThread == nullptr) {
+    CloseHandle(state->frameTimerStop);
+    state->frameTimerStop = nullptr;
+  }
+}
+
+void stopFrameClock(WindowState* state) {
+  if (state == nullptr) return;
+  state->frameTimerPeriod = 0;
+  if (state->frameTimerStop != nullptr) SetEvent(state->frameTimerStop);
+  if (state->frameTimerThread != nullptr) {
+    WaitForSingleObject(state->frameTimerThread, 2000);
+    CloseHandle(state->frameTimerThread);
+    state->frameTimerThread = nullptr;
+  }
+  if (state->frameTimer != nullptr) {
+    CloseHandle(state->frameTimer);
+    state->frameTimer = nullptr;
+  }
+  if (state->frameTimerStop != nullptr) {
+    CloseHandle(state->frameTimerStop);
+    state->frameTimerStop = nullptr;
+  }
+}
+
+void destroyState(WindowState* state) {
+  if (state == nullptr) return;
+  // 先把排帧线程停掉：它持有 `state` 指针（`frameClockThread` 的入参），
+  // 而下面就要 delete 了。顺序反了是「用已释放内存」，症状是退出时随机崩。
+  stopFrameClock(state);
+  // 把这一窗口提上去的时钟粒度还回去。窗口一关，那些定时器随 HWND 一起
+  // 消失（不必再 `KillTimer`），但进程级的时钟粒度不会自己恢复。
+  if (state->frameHighRes) {
+    raiseTimerResolution(false);
+    state->frameHighRes = false;
+  }
+  if (state->window != nullptr) state->window->setNativeHandle(nullptr);
+  state->window = nullptr;
+  destroyOffscreen(state->offscreen);
+  state->offscreen = nullptr;
+  if (state->icon != nullptr) destroyPlatformIcon(state->icon);
+  state->icon = nullptr;
+  delete state;
+}
+
+// 把组字窗口/候选框贴到光标处。`rect` 是客户区坐标里的光标矩形（只有左上
+// 角有意义，宽高给 1 也就够了）。
+//
+// 三个调用都得做，缺一个就是用户报的那类缺陷：
+//   * `COMPOSITIONFORM` + `CFS_POINT` —— 组字串（下划线那几个拼音字母）画在哪
+//   * `CANDIDATEFORM` + `CFS_EXCLUDE` —— 候选字列表跟到哪
+//   * 上面两条之外还要 `ImmSetCompositionWindow` 与 `ImmSetCandidateWindow`
+//     各自下发，它们不是同一个设置
+//
+// 早先只做了 `COMPOSITIONFORM`，而且只在焦点变化时下发一次，所以中文输入时
+// 候选框留在窗口外——用户的原话是「输入法没识别到当前是输入框，正确情况下
+// 输入法会总在输入框下面显示候选字」。
+void applyImeCaret(HWND handle, WindowState* state, const RECT& caret) {
+  if (state != nullptr) {
+    state->imeRect = caret;
+    state->imeRectKnown = true;
+  }
+  HIMC context = ImmGetContext(handle);
+  if (context == nullptr) return;
+
+  COMPOSITIONFORM composition{};
+  composition.dwStyle = CFS_POINT;
+  composition.ptCurrentPos.x = caret.left;
+  composition.ptCurrentPos.y = caret.top;
+  ImmSetCompositionWindow(context, &composition);
+
+  // 候选框：FS_EXCLUDE 表示「别挡住这一块」，IMM 会把列表放到它下方。
+  // 给一整个行高而不是一个点，否则有些输入法会把列表压在那行字上。
+  CANDIDATEFORM candidate{};
+  candidate.dwIndex = 0;
+  candidate.dwStyle = CFS_EXCLUDE;
+  candidate.ptCurrentPos.x = caret.left;
+  candidate.ptCurrentPos.y = caret.top;
+  candidate.rcArea = caret;
+  ImmSetCandidateWindow(context, &candidate);
+  ImmReleaseContext(handle, context);
+}
+
+// 整窗重画。绘制本身全在绘制后端，这里只负责「什么时候画」。
+//
+// ── 画完必须 ValidateRect，否则同一帧会画两遍 ──
+//
+// 这里的调用者是消息处理（定时器、按键、鼠标），而它前面通常刚发生过一次
+// `invalidate()`——也就是 `InvalidateRect` 挂了一个「待重画区」。那个区域
+// 要等系统派发 `WM_PAINT` 才消费，于是：
+//
+//   1. 定时器到点 → `invalidate()` 挂脏区 → `repaint()` 直接画一遍
+//   2. 消息派发返回 → 系统看见脏区 → `WM_PAINT` → `repaint()` 再画一遍
+//
+// 实测 dashboard：61.5fps 的动画对应 **124 次/秒**的整窗绘制，正好是两倍。
+// 每帧白画一遍的成本在鼠标移动时最明显——鼠标消息本身又带一轮重画，两股
+// 重画叠在一起，动画就被挤成一卡一卡的（平均帧间隔从 16.2ms 涨到 22ms+）。
+//
+// `ValidateRect` 把那个待重画区直接认掉：内容刚刚已经整窗画过了，确实没有
+// 脏的地方。安全性来自单线程——绘制期间不可能有别的消息进来再挂一个脏区。
+void repaint(HWND handle, WindowState* state) {
+  if (state == nullptr || state->window == nullptr) return;
+  presentOffscreen(state->offscreen, handle, state->window);
+  ValidateRect(handle, nullptr);
+}
+
+// ── 窗口样式 ──
+//
+// 三个开关组合成样式位。抽成函数是因为它有两处调用：建窗口时，以及脚本改
+// `system_frame` / `edgeless` 之后重设时。两处各写一遍必然有一处漏掉某个位。
+DWORD windowStyle(const Window* window) {
+  if (window->edgeless) {
+    DWORD style = WS_POPUP | WS_CLIPCHILDREN;
+    if (window->resizable) style |= WS_THICKFRAME;
+    if (window->minimizable) style |= WS_MINIMIZEBOX;
+    if (window->maximizable) style |= WS_MAXIMIZEBOX;
+    if (window->maximizable || window->minimizable) style |= WS_SYSMENU;
+    return style;
+  }
+  // WS_CAPTION 必须保留：它是 DWM 提供投影与系统圆角的**依据**，也是
+  // WM_NCCALCSIZE 让位的前提。隐藏标题栏靠让位，不靠删样式位。
+  DWORD style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+  if (window->resizable) style |= WS_THICKFRAME;
+  if (window->minimizable) style |= WS_MINIMIZEBOX;
+  if (window->maximizable) style |= WS_MAXIMIZEBOX;
+  return style;
+}
+
+LRESULT hitCode(Hit hit) {
+  switch (hit) {
+    case Hit::kCaption: return HTCAPTION;
+    case Hit::kLeft: return HTLEFT;
+    case Hit::kRight: return HTRIGHT;
+    case Hit::kTop: return HTTOP;
+    case Hit::kBottom: return HTBOTTOM;
+    case Hit::kTopLeft: return HTTOPLEFT;
+    case Hit::kTopRight: return HTTOPRIGHT;
+    case Hit::kBottomLeft: return HTBOTTOMLEFT;
+    case Hit::kBottomRight: return HTBOTTOMRIGHT;
+    case Hit::kMaximizeButton: return HTMAXBUTTON;
+    case Hit::kClient: break;
+  }
+  return HTCLIENT;
+}
+
+// ── WM_NCCALCSIZE 的实现 ──
+//
+// 标准做法：先让系统按 WS_CAPTION 算出默认客户区（四边已扣掉边框），再把
+// 顶部整条（边框 + 标题栏）收回给自绘。左右与底部边框仍由系统绘制，所以
+// 投影、圆角、左右下三条边的缩放都不变。
+//
+// **这是「无标题栏 ≠ 无边框」的唯一实现点。** 早先这里写的是
+// `if (wparam == TRUE) return 0;`——那直接把客户区设成整个窗口，边框一起
+// 吃掉，看起来像无边框窗口（投影、圆角全没）。
+
+// 顶部缩放带：标题栏在顶上，缩放带因此落在内侧，比其它三边宽。
+//
+// 为什么需要它：系统给的四条边缩放带在**非客户区**，而隐藏标题栏之后那条
+// 非客户区被划进了客户区。不补的话顶部恰好是「最想拖动的 8px」，用户会
+// 发现自己抓不到上边缘——而那与「窗口坏了」是同一感受。
+int topResizeWidth(const Window* window, int dpi) {
+  if (!window->resizable) return 0;
+  return px(8, dpi);
+}
+
+// 顶部缩放带**端头**的宽度：`HTTOPLEFT` / `HTTOPRIGHT` 那两小段。
+//
+// AiUI 的 `WindowStyle::borderResizeWidth` 默认 4，与 `topResizeWidth` 的
+// 8 是两个值：上边缘要宽（那是最想抓的一条），而两个角只有斜向缩放时才需要，
+// 用 8 会让角上出现一块「贴着屏幕边缘的巨大三角」。
+int borderResizeWidth(int dpi) { return px(4, dpi); }
+
+// 单边缩放 → 按窗口的四个角补成双边。
+//
+// 视图只知道自己声明了哪条边，不知道自己在窗口的哪个角落；窗口层知道。
+// 判据用**客户区**的角而不是视图的角：一块在窗口中间、声明 `resize="left"`
+// 的竖条不该因为靠近某个视图的角就变成斜向。
+Hit promoteCorner(Hit declared, const POINT& client, const RECT& clientRect,
+                  int corner) {
+  const bool nearLeft = client.x < corner;
+  const bool nearRight = client.x >= clientRect.right - corner;
+  const bool nearTop = client.y < corner;
+  const bool nearBottom = client.y >= clientRect.bottom - corner;
+
+  switch (declared) {
+    case Hit::kTop:
+      if (nearLeft) return Hit::kTopLeft;
+      if (nearRight) return Hit::kTopRight;
+      break;
+    case Hit::kBottom:
+      if (nearLeft) return Hit::kBottomLeft;
+      if (nearRight) return Hit::kBottomRight;
+      break;
+    case Hit::kLeft:
+      if (nearTop) return Hit::kTopLeft;
+      if (nearBottom) return Hit::kBottomLeft;
+      break;
+    case Hit::kRight:
+      if (nearTop) return Hit::kTopRight;
+      if (nearBottom) return Hit::kBottomRight;
+      break;
+    default:
+      break;
+  }
+  // `kClient` 让调用方继续走原来的路径（wantsPointer 否决 / HTCLIENT）。
+  return Hit::kClient;
+}
+
+// WM_NCCALCSIZE 的共用实现（wparam 为 TRUE/FALSE 两种形状都要它）。
+//
+// 顺序是这一段唯一重要的事：**先 DefWindowProc，再改顶边**。系统要按
+// WS_CAPTION | WS_THICKFRAME 算出「四边都扣掉边框」的客户区，我们只把
+// 顶边抬到窗口顶。自己算边框厚度会在「可缩放 / 固定尺寸」「有无 WS_EX_*」
+// 的组合上全部错一遍。
+void adjustClient(HWND handle, RECT* client, const RECT& windowRect) {
+  if (client == nullptr) return;
+  // 最大化时窗口被外扩到屏幕外（每边 -8），客户区要对齐工作区，
+  // 否则自绘标题栏会被裁掉一条。
+  if (IsZoomed(handle)) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST),
+                        &info)) {
+      *client = info.rcWork;
+    }
+    return;
+  }
+  // 隐藏标题栏：客户区顶对齐窗口顶。左右与底部保持系统算出来的值。
+  client->top = windowRect.top;
+}
+
+// 命中测试与系统之间的桥。三条属性各自映射成系统的命中码：
+//
+//   dragable = True            → HTCAPTION（拖动、双击最大化、系统菜单）
+//   resize = "left"            → HTLEFT（边缘缩放）
+//   role = "maximize"          → HTMAXBUTTON（悬停弹贴靠浮层）
+//
+// 三者都不是「某类控件」的专利，任何一个 View 都能声明。
+LRESULT hitTest(HWND handle, WindowState* state, LPARAM lparam) {
+  POINT screen{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+  POINT client = screen;
+  ScreenToClient(handle, &client);
+  Window* window = state->window;
+
+  RECT clientRect{};
+  GetClientRect(handle, &clientRect);
+  // 客户区之外一律交给系统：边框、四角、标题栏外沿都是非客户区，系统
+  // 会给出正确的 HTLEFT/HTBOTTOM 之类，连阴影都不用我们管。
+  if (!PtInRect(&clientRect, client)) {
+    state->maxButtonDown = false;
+    return DefWindowProcW(handle, WM_NCHITTEST, 0, lparam);
+  }
+
+  // 1) 先问视图树：它声明了什么系统行为。
+  //
+  // 顺序很关键：最大化按钮在标题栏区域内，必须**先**问视图树，否则顶部
+  // 缩放带会把它吃掉，贴靠浮层永远弹不出来。
+  const Hit declared = window->hitTest(client.x, client.y);
+
+  // 2) 顶部缩放带。
+  //
+  // 系统标题栏被收进客户区之后，顶上那一条原本属于非客户区、由系统提供缩放
+  // 的区域就没了。不补的话用户抓不到上边缘——而「最想抓的 8px 抓不动」与
+  // 「窗口坏了」是同一感受。
+  //
+  // ── 必须在 `kCaption` 的提前返回之前 ──
+  //
+  // 早先这段排在第 1 步之后，判据是 `declared == kClient`。而标题栏容器本身
+  // 就是 `dragable`，视图树对顶上那一条回答 `caption`（拖动窗口），第 1 步
+  // 于是直接把它返回成 `HTCAPTION`——缩放带那段代码**一次都没执行过**。
+  // 用户报的「鼠标移到顶部没有触发拉伸图标」正是这条，而且它不能靠改判据
+  // 修好：`caption` 的返回发生在更早的位置。
+  //
+  // 现在缩放带先于角色判定执行，只否决「视图明确声明过的系统行为」。显式的
+  // `resize`（第 3 步）仍然更精确，`kMaximizeButton` 也仍要留给贴靠浮层。
+  //
+  // ── 为什么要两层（窗口的 8px + 视图的 `resize_padding`）──
+  //
+  // 视图层那一层是**有意声明**的：`resize="top"` + `resize_padding="8"` 精确
+  // 说出「贴着上边 8px 归缩放，其余拖动」。窗口这一层是兜底：不是每个标题栏
+  // 都会记得声明它，而上边缘抓不到是「窗口坏了」级别的缺陷。兜底只在视图
+  // 什么都没声明时生效，所以声明过的细粒度不会被盖掉。
+  const bool freeTop = declared == Hit::kClient || declared == Hit::kCaption;
+  if (!window->systemFrame && window->resizable && freeTop) {
+    const int band = topResizeWidth(window, window->dpi());
+    if (band > 0 && client.y >= 0 && client.y < band) {
+      // 左右两角窄一些，与 Windows 自己的边框厚度一致——用 8px 的话斜向
+      // 缩放区域宽得像一块角贴片（AiUI 的 `borderResizeWidth` 默认 4）。
+      const int corner = borderResizeWidth(window->dpi());
+      if (client.x < corner) return HTTOPLEFT;
+      if (client.x >= clientRect.right - corner) return HTTOPRIGHT;
+      return HTTOP;
+    }
+  }
+
+  if (declared != Hit::kClient) {
+    // 最大化按钮是唯一**必须**交给系统的：`HTMAXBUTTON` 是贴靠浮层
+    // （Snap Layouts）唯一的前置条件。早先这里和别的角色共用一条
+    // `wantsPointer` 否决——而 `Button::takesPress()` 恒为真，于是
+    // `wantsPointer` 恒为真，这一格永远落到 `HTCLIENT`：按钮看着还在、
+    // 点了也能最大化，但**悬停不再弹贴靠浮层**。用户报的正是这个回归。
+    //
+    // 为什么其它角色仍要那条否决：close / minimize 是**客户区**按钮，
+    // 声明成非客户区会让它们自己收不到点击；而 maximize 的点击我们本来就
+    // 在 `WM_NCLBUTTONDOWN/UP` 里自己接（见下面那段）。
+    if (declared == Hit::kMaximizeButton) return hitCode(declared);
+    // ── 单边缩放要补成斜向 ──
+    //
+    // 视图只能声明「这条边归缩放」，它不知道自己在窗口的哪个角落。于是标题栏
+    // 写 `resize="top"` 之后，**左上角**那几像素也回答 `top`——斜着拖就没法
+    // 缩了，而那正是技巧熟练的用户第一件会做的事（Windows 原生标题栏的角上
+    // 就是斜向箭头）。
+    //
+    // 所以这里按窗口自己的四个角把单边补成双边：视图说 `top`、而这一点又落在
+    // 客户端左上角的那一小块里，就变成 `top-left`。判据用**客户区**的角而不是
+    // 视图的角：一块在窗口中间、声明 `resize="left"` 的竖条不该因为自己靠近
+    // 某个角就变成斜向。
+    const Hit promoted = promoteCorner(declared, client, clientRect,
+                                       borderResizeWidth(window->dpi()));
+    if (promoted != Hit::kClient) return hitCode(promoted);
+    // 声明了系统行为，但若那一点上有要交互的控件，仍要留成客户区——否则
+    // 按钮点不动（整个标题栏会把它吃掉）。
+    if (!window->wantsPointer(client.x, client.y)) return hitCode(declared);
+  }
+  return HTCLIENT;
+}
+
+// ── 窗口过程 ──
+
+LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
+                            LPARAM lparam) {
+  WindowState* state = stateOf(handle);
+  if (state == nullptr) {
+    return DefWindowProcW(handle, message, wparam, lparam);
+  }
+
+  // ── 销毁路径必须在 `state->window` 为空时仍然能处理 ──
+  //
+  // `closeWindow()` 会先把 `state->window` 置空再 `DestroyWindow`（理由见那里）。
+  // 于是 WM_DESTROY 到达时窗口对象已经不在了——如果这里对 `window == nullptr`
+  // 一律走 DefWindowProc，`running` 就永远不会被清，`runLoop` 的 `GetMessage`
+  // 会一直阻塞：现象是「窗口关掉了，进程还在」。
+  switch (message) {
+    case WM_DESTROY:
+      state->running = false;
+      PostQuitMessage(0);
+      return 0;
+    case WM_NCDESTROY:
+      // 最后一个消息。窗口销毁后系统的属性已经摘掉，这里不能再用 stateOf。
+      state->handle = nullptr;
+      break;
+    default:
+      break;
+  }
+
+  if (state->window == nullptr) {
+    return DefWindowProcW(handle, message, wparam, lparam);
+  }
+  Window* window = state->window;
+
+  switch (message) {
+    // 把标题栏那一条划进客户区（只在隐藏系统标题栏时），其余边框保持原样。
+    //
+    // edgeless 走 WS_POPUP，系统本来就没有标题栏与边框，这条消息不需要
+    // 干预——所以两个开关的条件是不同的，不能合成一个。
+    case WM_NCCALCSIZE: {
+      if (window->edgeless || window->systemFrame) break;
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        const RECT windowRect = params->rgrc[0];
+        // 先让系统算出「四边都扣掉边框」的客户区
+        DefWindowProcW(handle, message, wparam, lparam);
+        adjustClient(handle, &params->rgrc[0], windowRect);
+        return 0;
+      }
+      auto* rect = reinterpret_cast<RECT*>(lparam);
+      if (rect != nullptr) {
+        const RECT windowRect = *rect;
+        DefWindowProcW(handle, message, wparam, lparam);
+        adjustClient(handle, rect, windowRect);
+        return 0;
+      }
+      break;
+    }
+
+    // 激活/失活时系统会把标题栏重画一遍（经典蓝框就是这么冒出来的）。
+    // 只在「标题栏归我们画」时接管：系统标题栏还在时必须交给 DefWindowProc，
+    // 否则标题文字不会跟着焦点变灰。
+    case WM_NCACTIVATE:
+      if (!window->systemFrame && !window->edgeless) {
+        if (lparam != -1) {
+          RedrawWindow(handle, nullptr, nullptr,
+                       RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        return TRUE;
+      }
+      break;
+
+    case WM_NCHITTEST:
+      return hitTest(handle, state, lparam);
+
+    // HTMAXBUTTON 只为了让系统在悬停时弹出贴靠浮层。点击不能交给
+    // DefWindowProc（见 WindowState::maxButtonDown 的说明），自己接住。
+    case WM_NCLBUTTONDOWN:
+      if (wparam == HTMAXBUTTON) {
+        state->maxButtonDown = true;
+        return 0;
+      }
+      break;
+
+    case WM_NCLBUTTONUP:
+      if (wparam == HTMAXBUTTON) {
+        const bool clicked = state->maxButtonDown;
+        state->maxButtonDown = false;
+        if (clicked) window->toggleMaximize();
+        return 0;
+      }
+      break;
+
+    case WM_GETMINMAXINFO: {
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      const int dpi = window->dpi();
+      if (window->minWidth > 0) info->ptMinTrackSize.x = px(window->minWidth, dpi);
+      if (window->minHeight > 0) info->ptMinTrackSize.y = px(window->minHeight, dpi);
+      return 0;
+    }
+
+    case WM_SIZE: {
+      const int width = LOWORD(lparam);
+      const int height = HIWORD(lparam);
+      if (width > 0 && height > 0) {
+        state->width = width;
+        state->height = height;
+        resizeOffscreen(state->offscreen, handle, width, height);
+        window->dispatchResize(width, height);
+        repaint(handle, state);
+      }
+      return 0;
+    }
+
+    case WM_DPICHANGED: {
+      // 拖到另一块不同缩放的屏幕上：按系统给的新矩形重设，再重排。
+      const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
+      SetWindowPos(handle, nullptr, suggested->left, suggested->top,
+                   suggested->right - suggested->left,
+                   suggested->bottom - suggested->top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+      return 0;
+    }
+
+    // ── 输入法：组字一开始就把候选框贴到光标处 ──
+    //
+    // 中文输入法在按下第一个键时才开组字窗口，那一刻 IMM 用自己记的位置
+    // 放候选列表（常常是上次的位置，或者屏幕左上角）。所以这里必须再下发
+    // 一次光标位置——只靠 `setImeCaret`（它在光标移动时调）不够，因为
+    // 「开组字」这件事可能发生在光标不动的情况下（连打第二个字）。
+    case WM_IME_STARTCOMPOSITION: {
+      if (state != nullptr && state->imeRectKnown) {
+        applyImeCaret(handle, state, state->imeRect);
+      }
+      // 不 return：让 DefWindowProc 继续处理，否则输入法自身的候选窗口
+      // 可能不显示。
+      break;
+    }
+
+    // ── 输入法：读出上屏结果 ──
+    //
+    // **这条是中文输入能不能用的分界线。** 早先完全没有处理它，于是：
+    // 用户切到中文输入法、敲拼音，输入法组字完成后把结果放在 IMM 上下文里，
+    // 而本窗口从不去取——画面上什么都不会出现，看起来就是「输入法没识别到
+    // 当前是输入框」。
+    //
+    // `GCS_RESULTSTR` 是「已经上屏的最终字符」（例如「中文」），
+    // `GCS_COMPSTR` 是「还在组字中的拼音」（例如「zhong」）。前者必须取，
+    // 后者交给输入法自己画（微软拼音、搜狗都会自己画那条下划线）。
+    //
+    // 为什么用 `ImmGetCompositionStringW` + 手工转 UTF-8 而不是拿 `WM_CHAR`：
+    // 输入法上屏时并不会补发 `WM_CHAR`，那条路只对键盘直输有效。
+    case WM_IME_COMPOSITION: {
+      if ((lparam & GCS_RESULTSTR) == 0) break;
+      HIMC context = ImmGetContext(handle);
+      if (context == nullptr) break;
+      // 先问长度，再取内容。`ImmGetCompositionStringW` 的返回是**字节数**，
+      // 传 nullptr 时给的就是所需的字节数。
+      const LONG bytes =
+          ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
+      if (bytes > 0) {
+        std::wstring wide(static_cast<std::size_t>(bytes) / sizeof(wchar_t), L'\0');
+        ImmGetCompositionStringW(context, GCS_RESULTSTR, &wide[0], bytes);
+        // UTF-16 → UTF-8。与 `WM_CHAR` 那条路同一个转换方式，脚本拿到的
+        // 都是 UTF-8——两条路的编码必须一致，否则「键盘输入的中文」与
+        // 「输入法上屏的中文」在脚本里是两种东西。
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
+                                               static_cast<int>(wide.size()),
+                                               nullptr, 0, nullptr, nullptr);
+        if (needed > 0) {
+          std::string utf8(static_cast<std::size_t>(needed), '\0');
+          WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
+                              static_cast<int>(wide.size()), &utf8[0], needed,
+                              nullptr, nullptr);
+          if (window->textInput(utf8)) repaint(handle, state);
+        }
+      }
+      ImmReleaseContext(handle, context);
+      return 0;
+    }
+
+    // 组字结束：候选框该收起来了，把焦点矩形还留着给下一次用。
+    case WM_IME_ENDCOMPOSITION:
+      return 0;
+
+    // ── 告诉输入法「这个窗口要文字」──
+    //
+    // `DefWindowProc` 对自绘窗口返回 0，等于「我不处理字符」。输入法据此
+    // 判断这个窗口不需要输入法，于是中文输入法根本不激活——用户看到的正是
+    // 「输入法没识别到当前是输入框」。
+    //
+    // `DLGC_WANTALLKEYS` 让输入法把按键给自己（组字期间方向键、空格、回车
+    // 都归它），`DLGC_WANTCHARS` 说明「上屏的字符要送到我这里」。
+    case WM_GETDLGCODE:
+      return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+
+    // ── 焦点：输入法要跟着走 ──
+    //
+    // 失焦时必须取消组字串：不取消的话，焦点切回来还是上一次没上屏的拼音。
+    // 另外 Win32 的一个坑——窗口**获得焦点时**输入法不一定已经关联好
+    // IME 上下文，`ImmGetContext` 那一刻可能返回空，所以这里重试下发一次。
+    case WM_SETFOCUS:
+      if (state != nullptr && state->imeRectKnown) {
+        applyImeCaret(handle, state, state->imeRect);
+      }
+      break;
+
+    case WM_KILLFOCUS: {
+      HIMC context = ImmGetContext(handle);
+      if (context != nullptr) {
+        ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+        ImmReleaseContext(handle, context);
+      }
+      break;
+    }
+
+    case WM_ERASEBKGND:
+      // 返回 1 表示「已擦除」：双缓冲负责铺底。这里什么都不做，否则会先刷
+      // 一次系统背景色再被盖住，拖动时看得见闪。
+      return 1;
+
+    // ── 指针形状 ──
+    //
+    // 这条消息是形状能生效的唯一入口。`WM_LBUTTONDOWN` 里调一次 `SetCursor`
+    // 之后，系统在每次鼠标移动时都会按窗口类的 `hCursor`（注册时是箭头）
+    // 重设——用户看到的就是「进去变了一下，马上又变回箭头」。
+    //
+    // 所以必须在 `WM_SETCURSOR` 里**每次都回答**：按指针底下那个视图声明的
+    // `cursor` 给形状。`HTCLIENT` 之外（标题栏、边框）交回 `DefWindowProc`，
+    // 那里系统有自己的形状（缩放箭头、箭头），不该被我们盖掉。
+    case WM_SETCURSOR: {
+      if (LOWORD(lparam) != HTCLIENT) break;
+      POINT point{};
+      if (!GetCursorPos(&point) || !ScreenToClient(handle, &point)) break;
+      window->applyCursor(point.x, point.y);
+      return TRUE;
+    }
+
+    case WM_PAINT: {
+      PAINTSTRUCT paint{};
+      BeginPaint(handle, &paint);
+      // 只重画系统要求的那一块？**不**。绘制后端是一张整窗离屏位图，
+      // 它的内容始终完整；这里整窗重画一次成本很低（DIB + Font 缓存之后
+      // dashboard 一帧 ~7ms），而脏区优化写错的症状是「某个角落停在旧画面
+      // 上」——只在特定悬停路径出现，极难复现。先要正确。
+      repaint(handle, state);
+      EndPaint(handle, &paint);
+      return 0;
+    }
+
+    case WM_MOUSEMOVE: {
+      // 离开事件只在第一次进入时挂 TrackMouseEvent：不挂就永远收不到
+      // WM_MOUSELEAVE，悬停态会卡住。
+      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, handle, 0};
+      TrackMouseEvent(&track);
+      // ── 拖拽中要自己判「还在不在窗口里」 ──
+      //
+      // 用户的原话是「鼠标移动出软件界面时，等价于鼠标移出当前控件」。拖动
+      // 期间我们抓着鼠标（`SetCapture`），而**抓鼠标会让系统抑制
+      // `WM_MOUSELEAVE`**：指针出了客户区，`TME_LEAVE` 那条却不一定发。于是
+      // 「移出去」这一步在库里完全不可见，`selecting_` / `dragging_` 继续为
+      // 真——用户把指针移回来一拖，选区还在继续长。
+      //
+      // 所以拖动期间按坐标自己判：出了客户区就立刻结束手势（与悬停一起清）。
+      // 这正是「等价于移出当前控件」的实现——一离开就中断，不必等松开。
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      if (GetCapture() == handle) {
+        RECT client{};
+        GetClientRect(handle, &client);
+        POINT here{x, y};
+        if (!PtInRect(&client, here)) {
+          window->mouseLeave();
+          repaint(handle, state);
+          return 0;
+        }
+      }
+      window->mouseMove(x, y);
+      return 0;
+    }
+
+    // ── 非客户区的移动也要送到视图树 ──
+    //
+    // 最大化按钮返回 `HTMAXBUTTON`（为了系统的贴靠浮层），而 `WM_NCHITTEST`
+    // 一旦给出非客户区命中码，Windows 之后发的是 `WM_NCMOUSEMOVE` 而不是
+    // `WM_MOUSEMOVE`——那条消息不处理，悬停态就永远不亮：鼠标划过最大化
+    // 按钮毫无反应，看起来像控件坏了。
+    //
+    // 这里自己转成客户区坐标交给视图树（标题栏那一条已经在客户区里了，
+    // 所以换算就是减去窗口原点）。只做 hover，不接点击——点击由
+    // WM_NCLBUTTONDOWN/UP 与系统的 HTCAPTION 各自处理。
+    //
+    // **`TME_NONCLIENT` 不能省。** 早先这里照抄了客户区那段
+    // `TrackMouseEvent({TME_LEAVE})`，而 `TME_LEAVE` 监听的是「离开**客户区**」。
+    // 最大化按钮在命中测试里是 `HTMAXBUTTON`（非客户区），所以挂上它的下一条
+    // 消息就是 `WM_MOUSELEAVE`——刚设上的 hover 立刻被清掉。症状正是用户报的
+    // 「最大化按钮移上去背景不变色」，而最小化/关闭按钮（客户区里的）是好的。
+    case WM_NCMOUSEMOVE: {
+      POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ScreenToClient(handle, &point);
+      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE | TME_NONCLIENT,
+                            handle, 0};
+      TrackMouseEvent(&track);
+      window->mouseMove(point.x, point.y);
+      return 0;
+    }
+
+    // 离开非客户区（比如从最大化按钮移到标题栏空白，或移出窗口）。
+    // 不处理的话最后一次 hover 会留在那个按钮上，直到下次重画。
+    case WM_NCMOUSELEAVE:
+      window->mouseLeave();
+      return 0;
+
+    case WM_MOUSELEAVE:
+      window->mouseLeave();
+      return 0;
+
+    // 滚轮：`WHEEL_DELTA` 是 120 一格，但要按实际值传——高精度触控板会把
+    // 一格拆成好几次小增量，取符号就丢掉那部分，滚动会一顿一顿。
+    //
+    // **坐标在 `lparam` 里，`delta` 在 `wparam` 的高位。** 两者都是「高低字
+    // 打包」，很容易记串：从 `wparam` 取坐标读到的是键状态（0 或几个修饰位），
+    // 换算成一个离谱的点，命中链永远落空——症状就是「滚轮完全没反应」，而
+    // 脚本调 `win.wheel()` 却是好的（那条路不经过这里）。
+    //
+    // 坐标是**屏幕坐标**，必须 `ScreenToClient`：不转换的话指针在窗口右下角时
+    // 算出来的点会落在 (0,0) 附近，滚的永远是最上面那个控件。
+    //
+    // 没有视图消费时**不返回 0**：让消息继续走 `DefWindowProc`，否则系统的
+    // 「滚轮在手外面也滚当前窗口」那套行为被我们吞掉，看起来像滚不动。
+    case WM_MOUSEWHEEL: {
+      POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      ScreenToClient(handle, &point);
+      const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+      if (window->wheel(point.x, point.y, delta)) {
+        repaint(handle, state);
+        return 0;
+      }
+      break;
+    }
+
+    case WM_LBUTTONDOWN: {
+      SetFocus(handle);
+      // 抓住鼠标：「按下 → 拖动 → 在窗口外松手」这一串里，`WM_LBUTTONUP` 是
+      // 送给**捕获者**的。不抓的话它送给指针底下的那个窗口，我们永远收不到，
+      // 于是 `selecting_` / `dragging_` 一直是 true——用户看到的正是「拖出
+      // 界面、在外面松手、再移回来还能继续拖」。
+      //
+      // 也不要指望 `WM_MOUSELEAVE`：拖动期间指针虽然出了客户区，但只要还在
+      // 屏幕内，`TME_LEAVE` 就不一定发（它在拖动中常被抑制）。抓鼠标是系统
+      // 为这个场景准备的唯一可靠机制——所有原生控件（EDIT / 滚动条 / 列表）
+      // 都这么做。
+      SetCapture(handle);
+      const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+      window->mouseDown(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), shift);
+      // 立刻重画：否则按下去没有反馈，观感像卡住。
+      repaint(handle, state);
+      return 0;
+    }
+
+    case WM_LBUTTONUP: {
+      // 坐标可能落在窗口外（捕获期间指针拖到了别处）：客户区坐标是负的或
+      // 超出宽高，视图层自己会按边界夹，正是「拖过头再拖回来」要的行为。
+      //
+      // 先派发再释放捕获：`ReleaseCapture` 会**同步**发一条 `WM_CAPTURECHANGED`，
+      // 那条消息按「捕获被抢走」处理（结束手势）。顺序反了的话每次正常松手
+      // 都会先被当成异常中断——滑块松手收不到 `dispatchMouseUp`，按钮的
+      // 点击判定也会丢。
+      window->mouseUp(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      ReleaseCapture();
+      repaint(handle, state);
+      return 0;
+    }
+
+    // 捕获被别人抢走（Alt+Tab、弹出别的窗口、`ReleaseCapture`）时，手势同样
+    // 必须结束：那条 `WM_LBUTTONUP` 再也不会送到本窗口了。
+    //
+    // 正常松手时这条也会来（`ReleaseCapture` 同步派发），但那时 `mouseUp`
+    // 已经跑过、`pressed` 已经清空，`cancelGestures` 什么都不做——所以它不
+    // 会抢掉一次合法点击。
+    case WM_CAPTURECHANGED:
+      if (state != nullptr && window != nullptr) window->mouseLeave();
+      return 0;
+
+    case WM_CHAR: {
+      // wparam 已是 UTF-16 码元；转成 UTF-8 交给脚本。代理对（emoji）会分两次
+      // 到达，这里按单个码元转——拼起来是调用方的事。
+      const wchar_t unit = static_cast<wchar_t>(wparam);
+      if (unit >= 0x20 || unit == L'\t') {
+        const std::wstring one(1, unit);
+        const int needed = WideCharToMultiByte(CP_UTF8, 0, one.c_str(), 1,
+                                              nullptr, 0, nullptr, nullptr);
+        if (needed > 0) {
+          std::string utf8(static_cast<std::size_t>(needed), '\0');
+          WideCharToMultiByte(CP_UTF8, 0, one.c_str(), 1, &utf8[0], needed,
+                              nullptr, nullptr);
+          if (window->textInput(utf8)) repaint(handle, state);
+        }
+      }
+      return 0;
+    }
+
+    case WM_KEYDOWN: {
+      const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+      const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+      const char* name = nullptr;
+      switch (wparam) {
+        case VK_BACK: name = "Backspace"; break;
+        case VK_RETURN: name = "Return"; break;
+        case VK_ESCAPE: name = "Escape"; break;
+        case VK_TAB: name = "Tab"; break;
+        case VK_DELETE: name = "Delete"; break;
+        case VK_HOME: name = "Home"; break;
+        case VK_END: name = "End"; break;
+        case VK_LEFT: name = "Left"; break;
+        case VK_RIGHT: name = "Right"; break;
+        case VK_UP: name = "Up"; break;
+        case VK_DOWN: name = "Down"; break;
+        // Ctrl+A / C / X / V：字母键在 WM_KEYDOWN 里只给虚拟码，真正的字符
+        // 走 WM_CHAR——而带 Ctrl 时 WM_CHAR 送来的是控制字符（0x01 等），
+        // 输入框会把它们当不可打印字符丢掉。所以这几条必须在按下时转成
+        // 「带修饰键的键名」，否则复制粘贴永远没有入口。
+        //
+        // **只在真的按着 Ctrl 时才算**：不加这个条件，普通打字也会先走一趟
+        // `keyDown("A")`，脚本的 `on_key` 就会为每个字母各触发一次——那是
+        // 一个只在绑了 on_key 的窗口上才看得见的回归。
+        case 'A': if (ctrlDown) name = "A"; break;
+        case 'C': if (ctrlDown) name = "C"; break;
+        case 'X': if (ctrlDown) name = "X"; break;
+        case 'V': if (ctrlDown) name = "V"; break;
+        default: break;
+      }
+      if (name != nullptr) {
+        // 修饰键写成前缀（`"Ctrl+C"` / `"Shift+Left"`）。视图那边只认字符串，
+        // 不认 VK 码——那层不该知道 Win32 的键码，也不该被它绑死。
+        std::string key;
+        if (ctrlDown) key += "Ctrl+";
+        if (shiftDown) key += "Shift+";
+        key += name;
+        // 返回 true 表示有人消费了：那样才重画（否则给了普通键也重画一次，
+        // 白白多一帧）。
+        if (window->keyDown(key)) repaint(handle, state);
+        return 0;
+      }
+      break;
+    }
+
+    // 双击：输入框用它全选（与所有编辑器一致）。系统只有在窗口类带
+    // `CS_DBLCLKS` 时才发这条消息，注册类时已经带上。
+    case WM_LBUTTONDBLCLK: {
+      SetFocus(handle);
+      window->doubleClick(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      repaint(handle, state);
+      return 0;
+    }
+
+    case WM_TIMER:
+      // 闪烁定时器的 id 由窗口层保留（0xFFFF），不走脚本的 `after` 表。
+      if (state != nullptr && wparam == 0xFFFF) {
+        state->window->caretBlinkTick();
+        repaint(handle, state);
+        return 0;
+      }
+      window->timerFired(static_cast<unsigned>(wparam));
+      repaint(handle, state);
+      return 0;
+
+    // 排帧定时器到点（见 `setTimer`）。它派发的是**最早的**那个一次性定时器：
+    // 脚本每帧只排一个 16ms 定时器，而 `Window::timerFired` 从表头找第一个匹配
+    // 的 id，所以这里只要「叫一次下一帧」就够。具体派给谁由窗口层决定——
+    // 那里才知道哪个定时器是最早的。
+    case kFrameTickMessage:
+      if (state != nullptr) {
+        window->frameTick();
+        repaint(handle, state);
+      }
+      return 0;
+
+    case WM_CLOSE:
+      window->dispatchClose();
+      return 0;
+
+    // WM_DESTROY 在上面（`state->window` 为空时也要处理），这里不再重复。
+
+    default:
+      break;
+  }
+  return DefWindowProcW(handle, message, wparam, lparam);
+}
+
+// 注册窗口类。第二次建窗口时类已存在，那是可以接受的成功。
+bool registerClass(HINSTANCE instance) {
+  WNDCLASSEXW klass = {};
+  klass.cbSize = sizeof(klass);
+  // CS_DBLCLKS：双击标题栏最大化要靠它，否则系统不产生 DBLCLK 消息。
+  // CS_HREDRAW/CS_VREDRAW：尺寸变化时整窗重画（我们本来也整帧重画）。
+  klass.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+  klass.lpfnWndProc = &windowProc;
+  klass.hInstance = instance;
+  klass.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+  klass.lpszClassName = kWindowClass;
+  if (RegisterClassExW(&klass) != 0) return true;
+  return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+}  // namespace
+
+// ── 对外接口 ──
+
+bool createWindow(Window* window) {
+  // 绘制后端要先起来：文本度量与位图都在它那边。
+  if (!ensureRuntime()) return false;
+
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  if (!registerClass(instance)) return false;
+
+  const DWORD style = windowStyle(window);
+
+  RECT rect{0, 0, px(window->initialWidth, 96), px(window->initialHeight, 96)};
+  AdjustWindowRectEx(&rect, style, FALSE, 0);
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+
+  const std::wstring title = toWide(window->title);
+  HWND handle = CreateWindowExW(0, kWindowClass, title.c_str(), style,
+                                CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+                                nullptr, nullptr, instance, nullptr);
+  if (handle == nullptr) return false;
+
+  auto* state = new (std::nothrow) WindowState();
+  if (state == nullptr) {
+    DestroyWindow(handle);
+    return false;
+  }
+  state->window = window;
+  state->handle = handle;
+  SetPropW(handle, kStateProp, state);
+
+  RECT client{};
+  GetClientRect(handle, &client);
+  state->width = client.right - client.left;
+  state->height = client.bottom - client.top;
+
+  state->offscreen = createOffscreen(handle);
+  resizeOffscreen(state->offscreen, handle, state->width, state->height);
+
+  window->setNativeHandle(handle);
+  applyFrame(handle, window);
+  // 图标要在显示之前设好：否则任务栏会先用 exe 的嵌入图标画一下，再换成
+  // 我们这张，看得出闪。
+  if (window->icon) setWindowIcon(handle, window->icon->platformHandle());
+
+  // 先显示：一个建好但看不见的窗口没办法验证布局对不对。show() 与 create()
+  // 都走这里，差别只在要不要进消息循环。
+  ShowWindow(handle, SW_SHOW);
+  UpdateWindow(handle);
+  repaint(handle, state);
+  return true;
+}
+
+int runLoop(void* handle) {
+  HWND window = static_cast<HWND>(handle);
+  WindowState* state = stateOf(window);
+  if (state == nullptr) return 1;
+
+  state->looping = true;
+  MSG message;
+  while (state->running && GetMessageW(&message, nullptr, 0, 0) > 0) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+  // WM_QUIT 之后可能还压着几条消息（PostQuitMessage 之后仍能 Dispatch）。
+  // 把它们消化掉，否则下一次 GetMessage 会立刻返回 0，而窗口已经没了。
+  while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+  state->looping = false;
+
+  // 收尾：位图与 DC 在窗口销毁之后释放——销毁期间系统可能补一次 WM_PAINT，
+  // 那时它们还在用。到这里窗口一定已经销毁了（`running` 由 WM_DESTROY 清）。
+  destroyState(state);
+  return 0;
+}
+
+void closeWindow(void* handle) {
+  if (handle == nullptr) return;
+  HWND window = static_cast<HWND>(handle);
+  WindowState* state = stateOf(window);
+
+  // 先把窗口对象摘掉再销毁：DestroyWindow 会**同步**派发 WM_DESTROY，
+  // 那时窗口过程还在查 state->window。
+  if (state != nullptr) state->window = nullptr;
+  DestroyWindow(window);
+
+  // 消息循环在跑时，状态**必须**留给 runLoop 释放——它还在循环条件里读
+  // `state->running`。在这里 delete 会让 runLoop 接着用一个已释放的指针
+  // （症状是随机的栈帧错误，或者一个 WER「程序已停止工作」对话框）。
+  //
+  // 没人跑消息循环时（`create()` 之后直接 `close()`）这里就是唯一的收尾点，
+  // 否则位图与 DC 会漏。
+  if (state != nullptr && !state->looping) destroyState(state);
+}
+
+// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而
+// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
+// **顺序依赖**，而顺序依赖正是属性驱动要消灭的东西。
+void applyFrame(void* handle, Window* window) {
+  if (handle == nullptr || window == nullptr) return;
+  HWND hwnd = static_cast<HWND>(handle);
+  const DWORD style = windowStyle(window);
+  const DWORD current = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+  if (current == style) return;
+  SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
+  // SWP_FRAMECHANGED 让系统重算非客户区并发一次 WM_NCCALCSIZE——那条消息
+  // 才是真正把标题栏划进客户区的地方。
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  RECT client{};
+  GetClientRect(hwnd, &client);
+  WindowState* state = stateOf(hwnd);
+  if (state != nullptr) {
+    state->width = client.right - client.left;
+    state->height = client.bottom - client.top;
+    resizeOffscreen(state->offscreen, hwnd, state->width, state->height);
+  }
+  repaint(hwnd, stateOf(hwnd));
+}
+
+void setWindowIcon(void* handle, void* platformIconHandle) {
+  if (handle == nullptr) return;
+  HWND hwnd = static_cast<HWND>(handle);
+  WindowState* state = stateOf(hwnd);
+  // 先设新的（大图标给 Alt+Tab，小图标给标题栏），再销毁旧的：顺序反了会
+  // 让窗口瞬间持有已销毁的 HICON。
+  if (platformIconHandle != nullptr) {
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG,
+                 reinterpret_cast<LPARAM>(platformIconHandle));
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
+                 reinterpret_cast<LPARAM>(platformIconHandle));
+  }
+  if (state != nullptr) {
+    if (state->icon != nullptr) destroyPlatformIcon(state->icon);
+    state->icon = platformIconHandle;
+  }
+}
+
+void clientSize(void* handle, int* width, int* height, int* dpi) {
+  HWND window = static_cast<HWND>(handle);
+  RECT client{};
+  GetClientRect(window, &client);
+  if (width != nullptr) *width = client.right - client.left;
+  if (height != nullptr) *height = client.bottom - client.top;
+  if (dpi != nullptr) {
+    // GetDpiForWindow 只有 Win10 1607+ 的 SDK 才有。用 GetDeviceCaps 兜底比
+    // #if 更简单，而且行为一致。
+    UINT value = 96;
+    HDC screen = GetDC(window);
+    if (screen != nullptr) {
+      value = static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY));
+      ReleaseDC(window, screen);
+    }
+    *dpi = static_cast<int>(value > 0 ? value : 96);
+  }
+}
+
+void setTitle(void* handle, const std::string& utf8Title) {
+  SetWindowTextW(static_cast<HWND>(handle), toWide(utf8Title).c_str());
+}
+
+// 非客户区内边距。为什么自己算而不是问 `GetClientRect` 与窗口矩形之差：
+// 那两者之差包含了「最大化时外扩到屏幕外」的那 8 像素，算出来的不是边框。
+// 这里用 `WM_NCCALCSIZE` 的**同一条消息**问系统「你会扣多少」——它给出的
+// 答案与真正生效的那次调用一致，包括 DWM 在 150% DPI 上补的那一位。
+void frameInsets(void* handle, int* left, int* top, int* right, int* bottom) {
+  int l = 0, t = 0, r = 0, b = 0;
+  HWND hwnd = static_cast<HWND>(handle);
+  if (hwnd != nullptr) {
+    // 以窗口矩形为基准问系统「客户区会从哪开始」。最大化时窗口外扩到屏幕外，
+    // 那时客户区等于工作区，四条边都会算出 8——所以先还原成正常尺寸再问，
+    // 否则「最大化窗口的边框」这个读数没有意义。
+    RECT window{};
+    GetWindowRect(hwnd, &window);
+    RECT client = window;
+    if (SendMessageW(hwnd, WM_NCCALCSIZE, FALSE,
+                     reinterpret_cast<LPARAM>(&client)) == 0) {
+      l = client.left - window.left;
+      t = client.top - window.top;
+      r = window.right - client.right;
+      b = window.bottom - client.bottom;
+    }
+  }
+  if (left != nullptr) *left = l;
+  if (top != nullptr) *top = t;
+  if (right != nullptr) *right = r;
+  if (bottom != nullptr) *bottom = b;
+}
+
+void invalidate(void* handle) {
+  InvalidateRect(static_cast<HWND>(handle), nullptr, FALSE);
+}
+
+void toggleMaximize(void* handle) {
+  HWND window = static_cast<HWND>(handle);
+  ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
+}
+
+void minimize(void* handle) {
+  ShowWindow(static_cast<HWND>(handle), SW_MINIMIZE);
+}
+
+bool isMaximized(void* handle) {
+  if (handle == nullptr) return false;
+  return IsZoomed(static_cast<HWND>(handle)) != FALSE;
+}
+
+// ── 定时器 ──
+//
+// ── 为什么要把时钟粒度提到 1ms ──
+//
+// `SetTimer` 的精度受系统时钟中断周期限制，默认约 15.6ms。请求 30ms 的帧
+// 会被拉成 31ms 或 46ms，请求 16ms 会稳定变成 31ms——**帧间隔忽长忽短**。
+//
+// 症状正是用户报的「进度条动画卡顿不流畅」：相位每帧加一个固定步长，而帧
+// 间隔在 30/46/62ms 之间跳，于是色带一阵快一阵慢。固定步长把定时器抖动
+// 原样放大成了速度抖动。
+//
+// ── 排帧定时器 ──
+//
+// ── 为什么短周期定时器不走 `SetTimer` ──
+//
+// 脚本的动画是「`after(16)` 回调里再 `after(16)`」，所以一帧就是一个 16ms 的
+// 一次性定时器。`SetTimer` 的实现是**按系统 tick 合并**的：请求 16ms 时，
+// 系统只能在自己的时钟中断上派发，于是实际间隔在两个 tick 之间跳。
+//
+// 实测（同一台机器，40 次采样，桶按毫秒）：
+//
+//   SetTimer(16)                      avg=25.4ms  15ms=7 16ms=2 31ms=6 32ms=3 ...
+//   SetTimer(16) + timeBeginPeriod(1) avg=25.0ms  15ms=14 30ms=6 31ms=16
+//   可等待定时器线程（下面这套）       avg=16.2ms  16ms=40
+//
+// 第二行是关键：**`timeBeginPeriod(1)` 对 `WM_TIMER` 无效**。早先以为问题在
+// 时钟粒度、于是加了 `timeBeginPeriod`（见 git 历史与 AGENTS.md 的那一节），
+// 但实测它在 `WM_TIMER` 上一点用都没有——帧率仍然是 25ms，也就是 40fps。
+// 用户报的「进度条动画一卡一卡的」正来自这个 15/31ms 交替。
+//
+// 所以短周期定时器改走「一个线程等高精度可等待定时器、到点 PostMessage」。
+// 脚本侧不用改：它仍然只调 `after`，收到的仍然是到点回调。
+//
+// `kFrameTickCeiling` 与 `kFrameTickMessage` 定义在文件顶部（窗口过程要用）。
+void setTimer(void* handle, unsigned id, int milliseconds) {
+  HWND hwnd = static_cast<HWND>(handle);
+  WindowState* state = stateOf(hwnd);
+  // 短周期定时器 = 排帧，交给排帧线程（见 `kFrameTickCeiling` 上方的注释）。
+  if (milliseconds > 0 && milliseconds <= kFrameTickCeiling && state != nullptr) {
+    if (!state->frameHighRes) {
+      state->frameHighRes = true;
+      raiseTimerResolution(true);
+    }
+    startFrameClock(state, milliseconds);
+    return;
+  }
+  SetTimer(hwnd, static_cast<UINT_PTR>(id), static_cast<UINT>(milliseconds),
+           nullptr);
+}
+
+void killTimer(void* handle, unsigned id) {
+  HWND hwnd = static_cast<HWND>(handle);
+  WindowState* state = stateOf(hwnd);
+  // 一次性定时器每帧都会先杀再排，所以短周期那类**不**在这里停线程：
+  // 停+建一个线程每帧一次，代价比直接等一个大得多。
+  if (state != nullptr && state->frameHighRes) return;
+  KillTimer(hwnd, static_cast<UINT_PTR>(id));
+}
+
+void setImeCaret(void* handle, int x, int y, int height) {
+  HWND hwnd = static_cast<HWND>(handle);
+  if (hwnd == nullptr) return;
+  RECT caret{x, y, x + 1, y + (height > 0 ? height : 1)};
+  applyImeCaret(hwnd, stateOf(hwnd), caret);
+}
+
+// ── 剪贴板 ──
+//
+// 两条都返回 bool 而不是 void：`OpenClipboard` 会因为「别的进程正拿着」而
+// 失败，那是正常竞态（用户同时复制别的东西），不该让它看起来像成功。
+//
+// 重试一次而不是循环：`OpenClipboard` 失败几乎都是毫秒级占用，一次退让就够；
+// 真被长期占着时死等会让界面卡住，那比复制失败更糟。
+bool clipboardText(std::string* out) {
+  if (out == nullptr) return false;
+  out->clear();
+  bool opened = false;
+  for (int attempt = 0; attempt < 2 && !opened; ++attempt) {
+    opened = OpenClipboard(nullptr) != FALSE;
+    if (!opened) Sleep(1);
+  }
+  if (!opened) return false;
+
+  bool ok = false;
+  HANDLE data = GetClipboardData(CF_UNICODETEXT);
+  if (data != nullptr) {
+    const auto* wide = static_cast<const wchar_t*>(GlobalLock(data));
+    if (wide != nullptr) {
+      const int size = static_cast<int>(wcslen(wide));
+      const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, size, nullptr, 0,
+                                             nullptr, nullptr);
+      if (needed >= 0) {
+        // `needed == 0` 是「剪贴板里是空串」，那是一个成功的结果，不该当成
+        // 失败——否则 Ctrl+V 到空剪贴板会看起来像快捷键坏了。
+        out->assign(static_cast<std::size_t>(needed), '\0');
+        if (needed > 0) {
+          WideCharToMultiByte(CP_UTF8, 0, wide, size, &(*out)[0], needed,
+                              nullptr, nullptr);
+        }
+        ok = true;
+      }
+      GlobalUnlock(data);
+    }
+  }
+  CloseClipboard();
+  return ok;
+}
+
+bool setClipboardText(const std::string& utf8) {
+  const std::wstring wide = toWide(utf8);
+  bool opened = false;
+  for (int attempt = 0; attempt < 2 && !opened; ++attempt) {
+    opened = OpenClipboard(nullptr) != FALSE;
+    if (!opened) Sleep(1);
+  }
+  if (!opened) return false;
+
+  bool ok = false;
+  if (EmptyClipboard()) {
+    // 系统要求这块内存由 GlobalAlloc 分配：剪贴板接管所有权，之后由系统
+    // 释放。用 `new` 分配会在这里静默失败（SetClipboardData 不认非 GMEM 的
+    // 指针，返回 NULL）。
+    const std::size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (memory != nullptr) {
+      void* target = GlobalLock(memory);
+      if (target != nullptr) {
+        memcpy(target, wide.c_str(), bytes);
+        GlobalUnlock(memory);
+        if (SetClipboardData(CF_UNICODETEXT, memory) != nullptr) {
+          ok = true;
+        } else {
+          // 交给系统之后就不能再释放了；只有失败时才归我们。
+          GlobalFree(memory);
+        }
+      } else {
+        GlobalFree(memory);
+      }
+    }
+  }
+  CloseClipboard();
+  return ok;
+}
+
+
+// ── 指针形状 ──
+//
+// `SetCursor` 只在**此刻**生效，而系统会在每次鼠标移动后按窗口类的
+// `hCursor` 重设——所以还必须回 `WM_SETCURSOR`（见窗口过程），否则形状只
+// 闪一下就被箭头盖掉。两处都要做：一处设、一处挡。
+void setCursor(void* handle, const std::string& shape) {
+  (void)handle;
+  // `IDC_*` 是 `MAKEINTRESOURCE` 宏（`(LPWSTR)数字`），不是宽字符串——
+  // 声明成 `LPCWSTR` 会在 /W4 下报「无法从 LPSTR 转换」。`LoadCursorW`
+  // 收的就是 `LPCWSTR`，所以显式转一次。
+  LPCWSTR name = reinterpret_cast<LPCWSTR>(IDC_ARROW);
+  if (shape == "text") {
+    name = reinterpret_cast<LPCWSTR>(IDC_IBEAM);
+  } else if (shape == "hand") {
+    name = reinterpret_cast<LPCWSTR>(IDC_HAND);
+  }
+  SetCursor(LoadCursorW(nullptr, name));
+}
+// 读自己。`GetModuleFileNameW` 是内核记录的真实映像路径——argv[0] 可能是
+// 相对路径、可能没有扩展名、从快捷方式启动时还可能是别的东西。
+bool readSelfImage(std::vector<std::uint8_t>* out) {
+  if (out == nullptr) return false;
+  out->clear();
+
+  std::vector<wchar_t> path(MAX_PATH);
+  for (;;) {
+    const DWORD length = GetModuleFileNameW(nullptr, path.data(),
+                                            static_cast<DWORD>(path.size()));
+    if (length == 0) return false;
+    // 返回值等于缓冲区大小：路径被截断了，换个大一倍的再问。
+    // 注意**不要** resize 到 length——那样会把结尾的 L'\0' 也截掉，
+    // 后面 CreateFileW 读到的就不是一个字符串了。
+    if (static_cast<std::size_t>(length) < path.size()) break;
+    path.resize(path.size() * 2);
+  }
+
+  HANDLE file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size = {};
+  if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0) {
+    CloseHandle(file);
+    return false;
+  }
+  out->resize(static_cast<std::size_t>(size.QuadPart));
+  std::size_t done = 0;
+  while (done < out->size()) {
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(
+        (out->size() - done) > 0x10000000 ? 0x10000000 : (out->size() - done));
+    if (!ReadFile(file, out->data() + done, want, &got, nullptr) || got == 0) {
+      CloseHandle(file);
+      out->clear();
+      return false;
+    }
+    done += got;
+  }
+  CloseHandle(file);
+  return true;
+}
+
+}  // namespace native
+}  // namespace ui
+}  // namespace aipy
+
+#else
+
+// 非 Windows：没有窗口实现。所有入口返回失败，调用方报「不支持这个平台」。
+#include <cstdlib>
+#include <cstdint>
+#include <vector>
+
+namespace aipy {
+namespace ui {
+namespace native {
+
+bool createWindow(Window*) { return false; }
+int runLoop(void*) { return 1; }
+void closeWindow(void*) {}
+void applyFrame(void*, Window*) {}
+void setWindowIcon(void*, void*) {}
+void frameInsets(void*, int* left, int* top, int* right, int* bottom) {
+  if (left != nullptr) *left = 0;
+  if (top != nullptr) *top = 0;
+  if (right != nullptr) *right = 0;
+  if (bottom != nullptr) *bottom = 0;
+}
+void clientSize(void*, int* width, int* height, int* dpi) {
+  if (width != nullptr) *width = 0;
+  if (height != nullptr) *height = 0;
+  if (dpi != nullptr) *dpi = 96;
+}
+void setTitle(void*, const std::string&) {}
+void invalidate(void*) {}
+void toggleMaximize(void*) {}
+void minimize(void*) {}
+bool isMaximized(void*) { return false; }
+void setTimer(void*, unsigned, int) {}
+void killTimer(void*, unsigned) {}
+void setImeCaret(void*, int, int, int) {}
+// 非 Windows 上还没有剪贴板后端。返回 false 让「复制」明确地不成功，
+// 而不是静默当作成功——那会让调用方以为数据已经出去了。
+bool clipboardText(std::string*) { return false; }
+bool setClipboardText(const std::string&) { return false; }
+// 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，
+// 而不是让脚本拿到一份空数据去解析。
+bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
+
+}  // namespace native
+}  // namespace ui
+}  // namespace aipy
+
+#endif

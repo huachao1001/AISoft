@@ -91,7 +91,18 @@ build\pcc.exe --resources build\examples\ui\dashboard.exe
 
 为什么不把脚本编成 C++ 数组再编译：那要求每次改脚本都重新编译并链接，而
 用户机器上只有 `link.exe`。那条路会把「改一行脚本」变成「装一套 MSVC」。
-XML 布局同理——它不做代码生成，只在运行时解析。
+
+XML 布局同理不做代码生成，但它也**不在运行时解析**：`pcc --exe` 会在打包时
+把每份 `assets/*.xml` 编成二进制布局再嵌进资源区（用的是 `tools/layoutc`，
+与 `pcc` 同一份代码）。所以产物里没有 XML，运行期只读结构化字节。写错标签
+或属性会在**打包**那一刻失败并指出 `资源名:行号`，不是等界面缺一块才被发现。
+
+```bat
+:: 单独编译一份布局（改布局时不必打整个包）
+build\layoutc.exe examples\ui\assets\dashboard.xml dashboard.bin
+:: 摊开看产物里到底写了什么
+build\layoutc.exe --dump dashboard.bin
+```
 
 ### 两个附带命令
 

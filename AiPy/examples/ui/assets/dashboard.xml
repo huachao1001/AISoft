@@ -4,57 +4,227 @@
 
   ── 这个文件演示什么 ──
 
-  一个普通窗口的内容区：会分摊空间的容器、输入框、按钮、自绘区域。
+  **本库 23 个控件类各出现一次**，按用途分进四个页签（`TabView`）：输入 /
+  展示 / 列表 / 绘制。页签本身也是一个控件——它出现在这一份里，正是「分类
+  展示」这条要求的一部分。
 
-  1. **标题栏用系统的**：这里没有 `id="bar"` 那一条，窗口顶部就是 Windows
-     自己的 caption。所以最大化按钮悬停弹贴靠浮层、双击标题栏最大化、右键
-     弹系统菜单，全部由系统提供，一个字都不用写。
+  ── 为什么要有这一份「总览」 ──
 
-     想看「自绘标题栏」怎么写：同目录的 `assets/titlebar.xml`。那份配
-     `win.system_frame = False`，把系统 caption 让出来自己画。
+  早先这份只演示了容器 / 文本 / 输入框 / 按钮四样。剩下十六样控件在库里存在、
+  在测试里能构造，但**没有任何一处能看见它们**——于是「这个控件长什么样」只能
+  去翻 C++ 源码。而示例的读者正是那个想确认「有没有现成的进度条」的人。
 
-     为什么两者不能并存：贴靠浮层要求**客户区顶边就是窗口顶边**。留着系统
-     caption 时，自绘按钮所在的客户区在它下面，Windows 不会为客户区里的
-     `HTMAXBUTTON` 开浮层——实测过 `DwmExtendFrameIntoClientArea`、伪造
-     `WM_GETTITLEBARINFOEX`、调整按钮位置，全部无效（见 AGENTS.md）。
+  判据因此是「每个控件都出现一次且尺寸非零」，由 dashboard.py 里那段
+  `drawn: N/N` 守着：任何一个排出来是 0×0 就说明它在 XML 里，但没被摆上去。
 
-  2. **weight="1" 是唯一的「占满剩余空间」写法**：内容区吃掉标题栏之外的全部
-     高度，所以窗口拉伸时它跟着变。
+  分页签之后那条判据要绕一圈：没选中的页被排成空矩形（这是刻意的，见
+  `TabView` 的注释），所以脚本必须**逐页选中再看**。那正好同时验证了切换。
 
-  3. **XML 只描述结构与外观**：回调在 dashboard.py 里按 id 找回控件再赋值。
+  ── 标题栏用系统的 ──
 
-  4. **标签与属性都有两套名字**：Android 写法（`LinearLayout` / `TextView`、
-     `textSize`）与本库的小写写法（`group` / `label`、`font_size`）映射到
-     同一批字段，认哪个都行。
+  这里没有 `id="bar"` 那一条，窗口顶部就是 Windows 自己的 caption。所以最大化
+  按钮悬停弹贴靠浮层、双击标题栏最大化、右键弹系统菜单，全部由系统提供。
 
-  5. **长文案可以用文本节点**，不必挤在引号里（见 id="heading"）。
+  想看「自绘标题栏」怎么写：同目录的 `assets/titlebar.xml`。那份配
+  `win.system_frame = False`，把那条 caption 让出来自己画。两者不能并存，原因
+  见 AGENTS.md（贴靠浮层要求客户区顶边就是窗口顶边）。
+
+  ── 标签与属性都有两套名字 ──
+
+  Android 写法（`LinearLayout` / `TextView`、`textSize`）与本库的小写写法
+  （`group` / `label`、`font_size`）映射到同一批字段，认哪个都行。这份两种都
+  在用，为的是让两种习惯的作者都能对着改。
+
+  ── 页签的文字来自页自己 ──
+
+  每个页的 `text` 就是它的页签名。不另设一个 `tabs="输入,展示"` 列表：那会把
+  「第几个文字配第几个页」变成一份要维护的对应关系，两份信息一旦错位，症状是
+  「点了第二个页签显示第一个页的内容」。
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7">
 
   <!-- 内容区：weight=1 吃掉标题栏之外的全部高度 -->
-  <LinearLayout id="body" orientation="vertical" padding="20" weight="1"
+  <LinearLayout id="body" orientation="vertical" padding="16" weight="1"
                 background="#F7F7F7">
 
-    <!-- 文本节点写法：长文案不用挤在引号里 -->
-    <TextView id="heading" textSize="16">
-      在下面输入，点按钮把内容搬到这一行
+    <!-- 面包屑：一条路径，点某一段会回调（见 dashboard.py） -->
+    <Breadcrumb id="crumb" segments="设置,外观,控件"/>
+
+    <TextView id="heading" textSize="16" marginTop="6">
+      控件总览：四个页签分类展示
     </TextView>
 
-    <TextView id="status" text="" foreground="#1E88E5" marginTop="8"/>
+    <TextView id="status" text="" width="match" foreground="#2563EB" marginTop="4"/>
 
-    <!-- 真的能打字：点进去、退格、方向键、Home/End 都能用 -->
-    <InputBox id="field" width="match" height="36" marginTop="16"
-              text="在这里打字"/>
+    <Separator marginTop="8"/>
 
-    <Button id="action" text="把输入框的内容搬到标题" width="match"
-            height="40" marginTop="16" background="#1E88E5"
-            foreground="#FFFFFF" borderRadius="6"/>
+    <!-- ══ 页签 ══ -->
+    <TabView id="pages" width="match" weight="1" marginTop="10">
+
+      <!-- ══ 第 1 页：要输入的东西 ══ -->
+      <LinearLayout id="page_input" text="输入" orientation="vertical" gap="10">
+        <!--
+          GroupBox 是「带标题的框」，语义是 Frame（子控件按自己的 x/y 叠放），
+          与 AiUI 的 GroupBox 一致。所以想让它像表单那样竖排内容，得在里面
+          再放一个竖排 group——多一层，但两种语义没有被混成一个。
+        -->
+        <GroupBox id="text_box" title="文本输入" width="match">
+          <LinearLayout orientation="vertical" width="match">
+            <InputBox id="field" width="match" height="34" text="在这里打字"
+                      placeholder="输入点什么"/>
+            <!-- password=true：内容画成圆点，但 text 仍是明文（脚本读得到） -->
+            <InputBox id="secret" width="match" height="34" marginTop="8"
+                      password="true" text="12345678"/>
+          </LinearLayout>
+        </GroupBox>
+
+        <GroupBox id="pick_box" title="选择" width="match">
+          <LinearLayout orientation="vertical" width="match" gap="8">
+            <CheckBox id="remember" text="记住我" checked="true"/>
+            <!-- RadioGroup 负责互斥：组里同时只有一个圈是亮的 -->
+            <RadioGroup id="radios" orientation="vertical" rowGap="6">
+              <RadioButton id="r1" text="标准安装" checked="true"/>
+              <RadioButton id="r2" text="自定义安装"/>
+            </RadioGroup>
+          </LinearLayout>
+        </GroupBox>
+
+        <!-- 滑块：值在 0..1，脚本赋值与拖动走同一条 on_change -->
+        <Slider id="level" value="0.35"/>
+
+        <!-- 下拉框：items 是逗号分隔的字符串列表，选中项由 selected 给 -->
+        <ComboBox id="mode" items="桌面,笔记本,平板" selected="0"/>
+      </LinearLayout>
+
+      <!-- ══ 第 2 页：只看的东西 ══ -->
+      <LinearLayout id="page_show" text="展示" orientation="vertical" gap="10">
+
+        <!-- 标签（Tag）：一小块状态标记，常并排出现 -->
+        <LinearLayout orientation="horizontal" gap="8" align="center">
+          <Tag id="tag_ok" text="就绪"/>
+          <Tag id="tag_sync" text="已同步"/>
+          <Tag id="tag_new" text="新"/>
+        </LinearLayout>
+
+        <GroupBox id="card_box" title="选择卡" width="match">
+          <LinearLayout orientation="vertical" width="match" gap="10">
+            <ChoiceCard id="card_fix" text="修复" detail="重新安装运行库"
+                        checked="true"/>
+            <ChoiceCard id="card_drop" text="卸载"
+                        detail="移除程序与残留文件" radio="false"/>
+          </LinearLayout>
+        </GroupBox>
+
+        <!-- 图片：logo.svg 从资源里取，fit="contain" 是默认（等比放得下） -->
+        <ImageView id="logo" width="match" height="64" icon="logo.svg"
+                   fit="contain" placeholderColor="#FFFFFF"/>
+
+        <!--
+          侧栏：`collapsed="true"` 时宽度收到 0，内容被裁掉而不是消失。
+          它在一行里，所以右边能放说明文字。
+
+          底色与边框要显式写：`SidePanel` 本身不画背景（它只是一个会收窄的
+          竖排容器），不写就是「两块文字浮在页面上」，看不出这里有一个面板。
+        -->
+        <LinearLayout orientation="horizontal" gap="10" align="center">
+          <SidePanel id="panel" expanded_width="150" collapsed="false"
+                     background="#FFFFFF" borderWidth="1"
+                     borderColor="#DCDCDC" borderRadius="6" padding="8">
+            <Label text="侧栏第一项"/>
+            <Label text="侧栏第二项"/>
+          </SidePanel>
+          <Label id="panel_hint" text="← 侧栏（可收起）" foreground="#666666"/>
+        </LinearLayout>
+
+        <!--
+          状态条：一条细线 + 一行小字。必须写 `width="match"`，否则它按内容
+          宽度长出一个小方块——那看起来像标签，不像一条栏。
+        -->
+        <StatusBar id="statusbar" width="match">
+          <Label text="已连接"/>
+          <Label text="·"/>
+          <Label text="12 项"/>
+        </StatusBar>
+      </LinearLayout>
+
+      <!-- ══ 第 3 页：可滚动的列表与树 ══ -->
+      <LinearLayout id="page_list" text="列表" orientation="vertical" gap="10">
+
+        <!--
+          列表：可选中、可滚动。高度小于行内容时自动出现滚动条——那是
+          `ScrollView` 的浮层，鼠标进去才浮出来，离开 3 秒后消失。
+
+          `height="120"` 但内容有 6 行共 180px：这一份就是「滚动真的会发生」的
+          现场，脚本里断言 `scrollable` / `content_height`。
+        -->
+        <ListView id="files" height="120"
+                  items="报告.pdf,截图.png,归档.zip,说明.txt,日志.log,配置.ini"/>
+
+        <!--
+          树：`items` 里前导两个空格表示下一级。`expanded="true"` 打开时全部
+          展开；点了有孩子的行会折叠。滚动条与列表共用同一套实现。
+        -->
+        <TreeView id="tree" height="130" expanded="true"
+                  items="项目,  源码,    main.py,    ui.py,  资源,    logo.svg,  构建,  缓存" />
+
+        <!--
+          通用可滚动容器：子视图按自己的 x/y 摆，内容比视口高就出现滚动条。
+          这里塞一个比视口高的竖排 group，用来演示「容器级别的滚动」——
+          与列表「自己画行」是两条路，滚动条是同一条。
+        -->
+        <ScrollView id="scroller" height="96" background="#FFFFFF"
+                    borderWidth="1" borderColor="#DCDCDC" borderRadius="6">
+          <LinearLayout orientation="vertical" width="match" gap="8" padding="8">
+            <Label text="容器滚动的第一行"/>
+            <Label text="第二行"/>
+            <Label text="第三行"/>
+            <Label text="第四行"/>
+            <Label text="第五行（已经在视口之外了）"/>
+            <Label text="第六行"/>
+          </LinearLayout>
+        </ScrollView>
+      </LinearLayout>
+
+      <!-- ══ 第 4 页：绘制与进度 ══ -->
+      <LinearLayout id="page_paint" text="绘制" orientation="vertical" gap="10">
+
+        <!--
+          进度条两种形态：
+            value         确定态，一条实色（这里 60%）
+            indeterminate 不定态，一条来回跑的色带（脚本推进 phase）
+          两种都摆出来，因为静态截图里它们长得一样，差别只在「动没动」。
+        -->
+        <ProgressBar id="progress" value="0.6"/>
+        <ProgressBar id="busy" indeterminate="true"/>
+
+        <!-- 横分隔线 + 一行小字说明。`Separator` 默认就是横的。 -->
+        <Separator marginTop="4"/>
+        <Label id="legend" text="下面那块由脚本的 on_paint 绘制"
+               foreground="#888888" fontSize="12"/>
+
+        <!--
+          FrameLayout：没有专用控件时，脚本用 on_paint 自己画（见 dashboard.py
+          的 paint_chip）。XML 只给位置与尺寸——这就是「重量级外观交给脚本」。
+        -->
+        <FrameLayout id="chip" width="match" height="40"/>
+      </LinearLayout>
+    </TabView>
 
     <!--
-      自绘区域：XML 只给尺寸，画什么由 dashboard.py 的 on_paint 决定。
-      这是「XML 描述不了的东西就交给脚本」的边界示例——XML 能给出一块
-      布局里正确的位置，但画笔在脚本手里。
+      按钮条：按内容宽度成组排布，两端各留 `edge_pad`。它只有两种形态——
+      `centered="false"`（从左边排）与 `centered="true"`（整组居中），
+      没有「靠右」这一种，这与 AiUI 的 `ButtonBar` 一致。这里用居中，
+      因为这个窗口的内容是居中的两栏。
+
+      主按钮写 `style="primary"` 而不是 `background="#..."`：强调色属于主题
+      （AiZip 的 accent = #2563EB），写死一份十六进制就等于在示例里另造一种
+      蓝——旁边进度条、单选圈、选中卡都是主题那个值，同屏会出现两种蓝。
+      `style` 还自带悬停/按下两档，而显式底色只会得到同一种颜色。
     -->
-    <FrameLayout id="chip" width="match" height="40" marginTop="16"/>
+    <ButtonBar id="actions" marginTop="10" width="match" centered="true">
+      <Button id="cancel" text="取消" width="96" height="34"/>
+      <Button id="action" text="把输入框的内容搬到标题" width="220" height="34"
+              style="primary"/>
+    </ButtonBar>
   </LinearLayout>
 </LinearLayout>

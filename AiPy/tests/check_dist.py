@@ -117,14 +117,53 @@ def check_layout(dist, failures):
         print('  ✓ 没有测试夹具')
 
     # 4. 根目录只有编译器。
-    expected_root = {'pcc.exe', 'lib'}
+    #
+    # `layoutc.exe` 与 `pcc.exe` 是同一类东西：构建期的工具，拿到就被直接
+    # 执行。区别只是分工——`pcc` 打整个包（内部已含布局编译），`layoutc`
+    # 单独编一份布局。它不在 `lib/` 里，因为 `lib/` 是「被程序打开的资源」，
+    # 而这两个都是「被人执行的程序」。
+    expected_root = {'pcc.exe', 'layoutc.exe', 'lib'}
     actual_root = set(os.listdir(dist))
     extra = actual_root - expected_root
     if extra:
         failures.append('根目录有多余文件：%s' % ', '.join(sorted(extra)))
         print('  ✗ 根目录多余：%s' % ', '.join(sorted(extra)))
     else:
-        print('  ✓ 根目录只有编译器与 lib/')
+        print('  ✓ 根目录只有编译器（pcc / layoutc）与 lib/')
+
+    # 5. `layoutc.exe` 在发布目录里必须**真的能编译**。
+    #
+    # 只断言「文件在」是不够的：它是独立 exe，可能因为漏拷 DLL/crt 而只能
+    # 在构建机上跑。判据用「喂一份最小布局进去，出来是不是 AIPYLAY1」——
+    # 这条同时验了「能启动」「能读文件」「能写文件」「格式是编译后的布局」。
+    layoutc = os.path.join(dist, 'layoutc.exe')
+    if not os.path.isfile(layoutc):
+        failures.append('缺少 layoutc.exe')
+        print('  ✗ 缺少 layoutc.exe')
+        return
+    work = tempfile.mkdtemp(prefix='aipy_layoutc_')
+    try:
+        source = os.path.join(work, 'main.xml')
+        with io.open(source, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write('<LinearLayout width="match" height="match">'
+                         '<TextView text="hi"/></LinearLayout>\n')
+        target = os.path.join(work, 'main.bin')
+        built = run([layoutc, source, target])
+        if built.returncode != 0:
+            failures.append('dist 里的 layoutc 编译失败：%s'
+                            % (built.stderr.strip() or built.stdout.strip()))
+            print('  ✗ layoutc 编译失败')
+        else:
+            with open(target, 'rb') as handle:
+                head = handle.read(8)
+            if head != b'AIPYLAY1':
+                failures.append('layoutc 产物不是编译后的布局：%r' % head)
+                print('  ✗ layoutc 产物格式不对')
+            else:
+                print('  ✓ layoutc 能独立编译布局（%d bytes）'
+                      % os.path.getsize(target))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def check_core_archive(dist, failures):
