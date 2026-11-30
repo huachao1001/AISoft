@@ -769,6 +769,27 @@ add_custom_command(
   COMMENT "打包 system.pylib（九个系统模块）"
   VERBATIM)
 
+# 合并之前的**分库归档**必须从构建目录删掉。
+#
+# 读取端先找 `<module>.pylib`、找不到再问 `system.pylib`，所以一份 11 月留下
+# 的 `os.path.pylib` 会盖住新版合并包里的 `os.path`——症状是「函数级按需坏了」
+# （旧包里 isfile/isdir 同处一个 obj），而源码与 CMake 全是分开的，排查会指向
+# 链接器。这不是多虑：增量构建不会删已经不存在的产物，旧文件会一直留着。
+#
+# dist 那边已有同样的清理，这里补的是构建目录——`--lib-dir build` 与
+# `--lib-dir dist` 走同一条查找路径，两边都必须干净。
+set(AIPY_STALE_SPLIT_ARCHIVES)
+foreach(spec ${AIPY_SYSTEM_MODULE_SPECS})
+  string(REGEX REPLACE ":.*$" "" stale_module "${spec}")
+  list(APPEND AIPY_STALE_SPLIT_ARCHIVES
+       ${CMAKE_CURRENT_BINARY_DIR}/${stale_module}.pylib)
+endforeach()
+add_custom_target(aipy_clean_split_pylibs ALL
+  COMMAND ${CMAKE_COMMAND} -E rm -f ${AIPY_STALE_SPLIT_ARCHIVES}
+  COMMENT "清理合并前的分库归档残留"
+  VERBATIM)
+add_dependencies(aipy_clean_split_pylibs aipy_pylib_system)
+
 # ── 单模块包：第三方库与测试夹具 ──
 #
 # 三行平行列表：目标名、对外模块名、是否进 dist。
@@ -1196,7 +1217,8 @@ if(AIPY_BUILD_TESTS)
   if(AIPY_PYTHON)
     add_test(NAME aipy_merged_pylib
              COMMAND ${AIPY_PYTHON}
-                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_merged_pylib.py)
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_merged_pylib.py
+                     ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(aipy_merged_pylib PROPERTIES
                          ENVIRONMENT "PYTHONUTF8=1")
   endif()

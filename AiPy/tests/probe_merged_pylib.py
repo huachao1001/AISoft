@@ -21,7 +21,10 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIPY = os.path.dirname(HERE)
-BUILD = os.path.join(AIPY, 'build')
+# 构建目录由 CTest 传进来：它可能叫 `build`、`build/final2` 或任何名字，
+# 写死一个就只在本机成立（实测 `build/final2` 下直接 FileNotFoundError）。
+BUILD = (sys.argv[1] if len(sys.argv) > 1
+         else os.path.join(AIPY, 'build'))
 PCC = os.path.join(BUILD, 'pcc.exe')
 
 ONLY_OPEN = 'f = open("probe.txt", "w")\nf.close()\n'
