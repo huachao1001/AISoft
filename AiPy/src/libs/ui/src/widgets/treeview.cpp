@@ -30,17 +30,12 @@ constexpr int kSpacesPerLevel = 2;
 // 折叠箭头与文字的间距（设计值）
 constexpr int kChevronGap = 4;
 
-// 一行里文字前面那段固定开销：缩进由 depth 决定，箭头是常数。
-int prefixWidth(int depth, int indentPixels, int chevronPixels) {
-  return depth * indentPixels + chevronPixels;
-}
-
 }  // namespace
 
 TreeView::TreeView() {
   rowHeight = 30;
-  indent = 18;
-  treePadX = 12;
+  indent = 14;
+  treePadX = 10;
   fontSize = 14;
   minHeight = 0;
 }
@@ -73,14 +68,36 @@ std::string TreeView::labelOf(int index) const {
   return line.substr(at);
 }
 
-// 「下一行比我深」= 我有孩子。只看相邻那一行就够：扁平数组里子节点紧跟在
-// 父节点之后，这是展开 / 折叠能用一个缩进量表达的全部前提。
+// 「这一行有子节点」。
+//
+// 两条判据缺一不可：
+//   * 下一行比我深 —— 子节点已经加载，扁平数组里紧跟在父节点之后；
+//   * 标签以 `/` 结尾 —— **还没加载**的目录。真实文件树是点开才读盘的，此时
+//     数据里根本还没有子行，只看深度会得出「这是文件」：连箭头都不画，于是
+//     永远点不开。
 bool TreeView::hasChildren(int index) const {
+  if (index < 0 || index >= static_cast<int>(items.size())) return false;
+  const std::string label = labelOf(index);
+  if (!label.empty() && label.back() == '/') return true;
+  if (index + 1 >= static_cast<int>(items.size())) return false;
+  return depthOf(index + 1) > depthOf(index);
+}
+
+// 子项**已经在数据里**（不是「可能有、但还没读」）。
+//
+// 与 `hasChildren` 的差别就是「目录标记是否算数」：`hasChildren` 回答「能
+// 不能展开」，这个回答「展开之后下面真的有东西」。
+bool TreeView::hasLoadedChildren(int index) const {
   if (index < 0 || index + 1 >= static_cast<int>(items.size())) return false;
   return depthOf(index + 1) > depthOf(index);
 }
 
 std::vector<int> TreeView::visibleRows() const { return visible_; }
+
+int TreeView::itemIndexOfRow(int row) const {
+  if (row < 0 || row >= static_cast<int>(visible_.size())) return -1;
+  return visible_[static_cast<std::size_t>(row)];
+}
 
 void TreeView::rebuildRows() {
   visible_.clear();
@@ -129,6 +146,13 @@ void TreeView::setExpanded(int index, bool expanded) {
   if (index < 0 || index >= static_cast<int>(expanded_.size())) return;
   if (expanded_[static_cast<std::size_t>(index)] == expanded) return;
   expanded_[static_cast<std::size_t>(index)] = expanded;
+  // 通知放在这里，而不是 `toggleRow` 里：展开有三条入口（点箭头、点已选中
+  // 的行、点未选中的行时「选中并展开」），把通知挂在其中一条上，另外两条
+  // 就不会懒加载——症状是「有的目录点得开、有的点不开」，而两者看起来是
+  // 同一个动作。`setExpanded` 是唯一真正改状态的地方。
+  if (expanded && onExpand) {
+    onExpand(Value(static_cast<long long>(index)));
+  }
   rebuildRows();
   // 行数变少之后原来的偏移可能越界（`clampScroll` 在 setScrollOffset 里）。
   setScrollOffset(scrollOffset());
@@ -142,8 +166,13 @@ bool TreeView::isExpanded(int index) const {
 
 void TreeView::expandAll() {
   expanded_.assign(items.size(), false);
+  // 只展开**子项已经在数据里**的那些行。
+  //
+  // 为什么不是「所有目录」：真实文件树是点开才读盘的，一个还没读过的目录
+  // 如果被标成已展开，箭头会朝下而下面空着——看起来像「展开失败了」。
+  // 「全部展开」的含义是「把已知层级全摊开」，读盘仍由展开动作触发。
   for (std::size_t i = 0; i < items.size(); ++i) {
-    expanded_[i] = hasChildren(static_cast<int>(i));
+    expanded_[i] = hasLoadedChildren(static_cast<int>(i));
   }
   rebuildRows();
   invalidate();
@@ -204,30 +233,43 @@ void TreeView::bindRowView(const ViewPtr& view, int index, const Value& item) {
 }
 
 // ── 几何 ──
+//
+// 一行的布局是：
+//
+//   [padX][depth×indent][箭头][gap][图标][gap][文字]
+//
+// **每级只右移 `indent`**，箭头与图标都跟着这一级整体右移。早先试过让缩进
+// 单位等于「箭头 + 间隙 + 额外量」，结果每级实际右移 36 设计值——比标准文件
+// 树（约 16~20）大一倍，子目录看上去离左边缘很远。症状正是用户报的
+// 「子级目录的左侧间距太大」。
+//
+// `chevronSlot()` 是箭头那一格的常数宽度。目录行画箭头、文件行空着，两列都
+// 必须占同样的宽——否则同一层的目录会比文件向左突出一格，那是最容易看出
+// 「不齐」的地方。
 
-// 一行里文字起点的横向偏移（设计值）：留白 + 每层缩进 + 箭头 + 图标。
+// 箭头那一格占多宽（设计值）：箭头本身 + 它与图标的间隙。
+int TreeView::chevronSlot() const { return fontSize + kChevronGap; }
+
+// 一行里内容（箭头 / 图标）起点的横向偏移（设计值）。
 int TreeView::rowLead(int visibleIndex) const {
   if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible_.size())) return 0;
   const int index = visible_[static_cast<std::size_t>(visibleIndex)];
-  int lead = treePadX + depthOf(index) * indent + fontSize + kChevronGap;
-  if (icon != nullptr) {
-    lead += (iconSize > 0 ? iconSize : fontSize) + iconGap;
-  }
-  return lead;
+  return treePadX + depthOf(index) * indent + chevronSlot();
 }
 
 int TreeView::contentWidth() const {
   if (contentWidthCache_ >= 0) return contentWidthCache_;
   const int pixel = scale(fontSize);
   const int indentPixels = scale(indent);
-  const int chevronPixels = scale(fontSize);
+  const int slotPixels = scale(chevronSlot());
   const int pad = scale(treePadX) * 2;
   int widest = 0;
   for (int index : visible_) {
     const int depth = depthOf(index);
     const int textWidth = native::measureText(labelOf(index), pixel, bold).width;
-    widest = std::max(widest, prefixWidth(depth, indentPixels, chevronPixels) +
-                                  textWidth + pad);
+    // 与 `rowLead` 同一套算法：缩进 + 箭头格 + 文字。少算箭头格的表现是
+    // 「最深层那几行的文字被截断，而横向滚动条已经到头」。
+    widest = std::max(widest, depth * indentPixels + slotPixels + textWidth + pad);
   }
   contentWidthCache_ = widest;
   return contentWidthCache_;
@@ -242,6 +284,9 @@ Rect TreeView::chevronRect(int visibleIndex) const {
   const Rect row = rowRect(visibleIndex);
   const int depth = depthOf(index);
   const int side = scale(fontSize);
+  // 箭头贴在这一级缩进区的左端，紧随其后的才是图标——与 `rowLead` 里
+  // 「缩进 + 箭头格」的顺序一致。文件行空着同一个格子，所以同层的目录与
+  // 文件图标对齐。
   const int left = row.left + scale(treePadX) + depth * scale(indent);
   const int centerY = row.top + row.height() / 2;
   return Rect{left, centerY - side / 2, left + side, centerY + side / 2};
@@ -334,8 +379,10 @@ void TreeView::drawSelf(Canvas& canvas) {
     }
 
     // 行图标从箭头右边起，文字再从图标右边起（`rowLead` 是同一套算法）。
+    // 用 `chevronSlot()` 而不是只加箭头宽：那一格含箭头与它的间隙，与
+    // 行视图的起点必须是同一个数，否则图标与文字各偏一点。
     if (icon != nullptr) {
-      const int iconLeft = base + chevronSide + scale(kChevronGap);
+      const int iconLeft = base + scale(chevronSlot());
       icon->drawInto(canvas, Rect{iconLeft, centerY - iconSide / 2,
                                  iconLeft + iconSide, centerY + iconSide / 2},
                      iconInk);
@@ -455,17 +502,50 @@ bool TreeView::dispatchKey(const std::string& key) {
 
 bool TreeView::setProperty(const std::string& name, const Value& value) {
   if (name == "items") {
+    // ── 先记下旧行的展开状态，按**文本**匹配到新列表 ──
+    //
+    // 为什么不能按下标保留：懒加载就是在中间插行，插入点之后每一行的下标
+    // 都变了。按文本匹配才成立，而「同一棵树里两行的文本完全一样」在同一
+    // 个父目录下不会发生（文件名唯一）。
+    //
+    // 为什么必须保留：脚本「展开一个目录」的做法是往 `items` 里插子行再
+    // 重新赋值。不保留的话，这个赋值会把整棵树收起来——点开一个目录，
+    // 目录自己又合上了。
+    std::vector<std::string> wasExpanded;
+    for (std::size_t i = 0; i < items.size() && i < expanded_.size(); ++i) {
+      if (expanded_[i]) wasExpanded.push_back(items[i]);
+    }
+    const std::string wasSelected =
+        selected >= 0 && selected < static_cast<int>(items.size())
+            ? items[static_cast<std::size_t>(selected)]
+            : std::string();
+
     items.clear();
     if (value.type() == Value::Type::kList) {
       for (const Value& item : value.asList()) items.push_back(item.toString());
     } else if (!value.isNone()) {
       items.push_back(value.toString());
     }
-    // 展开状态跟着 items 一起重置：下标留着、含义已经不是那一行，那种
-    // 「折叠状态错位」在脚本层完全看不出来。但 `expanded` 表达过的那份意愿
-    // 要重新执行一次（见那个分支的注释）。
     expanded_.assign(items.size(), expandDefault_);
+    // 首屏（`items` 第一次到达）没有「旧状态」可言，用 `expanded` 那份意愿
+    // 即可；之后每次重新赋值都是「数据变了」，要按文本恢复。
+    if (!wasExpanded.empty() || !wasSelected.empty()) {
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        if (std::find(wasExpanded.begin(), wasExpanded.end(), items[i]) !=
+            wasExpanded.end()) {
+          expanded_[i] = true;
+        }
+      }
+    }
+    // 选中项同理：按下标记住、按文本找回来。找不到就退回「没选中」，而不是
+    // 留一个指向别的行的旧下标。
     selected = -1;
+    if (!wasSelected.empty()) {
+      const auto found = std::find(items.begin(), items.end(), wasSelected);
+      if (found != items.end()) {
+        selected = static_cast<int>(found - items.begin());
+      }
+    }
     rebuildRows();
     setScrollOffset(0);
     requestLayoutInternal();

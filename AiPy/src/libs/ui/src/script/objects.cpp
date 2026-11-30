@@ -203,6 +203,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* list = dynamic_cast<RecyclerView*>(view.get());
     if (list == nullptr) return false;
     list->onActivate = handler;
+  } else if (name == "on_expand") {
+    // 树的一行**第一次**被展开：`(items 下标)`。真实文件树靠它懒加载子项
+    // ——树的 `items` 只是「缩进 + 名字」，库不知道下一层有什么。
+    auto* tree = dynamic_cast<TreeView*>(view.get());
+    if (tree == nullptr) return false;
+    tree->onExpand = handler;
   } else if (name == "on_bind") {
     // 行视图被绑到一条数据上：`def bind(view, index, item)`。
     //
@@ -550,6 +556,8 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_change"),
     AIPY_UI_HANDLER_PROP("on_select"),
     AIPY_UI_HANDLER_PROP("on_activate"),
+    // 树专属：一行第一次被展开时通知一次（懒加载子项）。
+    AIPY_UI_HANDLER_PROP("on_expand"),
     // 列表的数据源与回收（RecyclerView 的 onBindViewHolder / onViewRecycled）。
     AIPY_UI_HANDLER_PROP("on_bind"),
     AIPY_UI_HANDLER_PROP("on_recycle"),
@@ -655,6 +663,18 @@ Value listRowBound(const Value& self, const Value* args, int count) {
   return Value(list->rowViewAt(static_cast<int>(args[0].toInt())) != nullptr);
 }
 
+// `tree.item_of_row(row)`：可见行号 → items 下标。
+//
+// 树的 `selected` 与 `items` 用下标，而 `row_view` / `row_bound` 用可见行号，
+// 折叠时两者不同。脚本要「看第 row 个可见行绑的是哪条数据」时必须能做这个
+// 换算——否则只能自己去重算一遍折叠，而那正是库该负责的事。
+Value treeItemOfRow(const Value& self, const Value* args, int count) {
+  auto* tree = dynamic_cast<TreeView*>(viewOf(self).get());
+  if (tree == nullptr || count < 1) return Value(-1LL);
+  return Value(static_cast<long long>(
+      tree->itemIndexOfRow(static_cast<int>(args[0].toInt()))));
+}
+
 // ── 输入框的选区操作 ──
 //
 // 这三条不只服务快捷键：脚本做右键菜单（复制 / 剪切 / 粘贴 / 全选）时需要的
@@ -696,6 +716,8 @@ const MethodEntry kViewMethods[] = {
     {"notify", &listNotify},
     {"row_view", &listRowView},
     {"row_bound", &listRowBound},
+    // 树专属：可见行号 → items 下标（`selected` 用的是后者）。
+    {"item_of_row", &treeItemOfRow},
     // 输入框专属。挂在 View 上而不是另建一张表：脚本拿到的都是同一个 View
     // 句柄，类型不对时返回 False（与属性表的做法一致——属性表也只有一份）。
     {"select_all", &inputSelectAll},

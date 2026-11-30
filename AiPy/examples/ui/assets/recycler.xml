@@ -15,10 +15,11 @@
 
   ── 三份形态的关系 ──
 
-  上半并排的两份都是纵向：左边纯文字列表（`items`，不写工厂），右边是树。
-  树与列表共用同一套回收池、滚动、选中、悬停，差别只有「行数从哪来」与
-  「每行多画一段缩进」。下半那份是横向列表——`orientation` 只是属性，它与
-  上面两份走的是同一个 `RecyclerView`。
+  上半并排的两份都是纵向：左边纯文字列表（`items`，不写工厂），右边是**真实
+  文件树**——根是用户 home，点开一个目录才去读它的子项。树与列表共用同一套
+  回收池、滚动、选中、悬停，差别只有「行数从哪来」与「每行多画一段缩进」。
+  下半那份是横向列表——`orientation` 只是属性，它与上面两份走的是同一个
+  `RecyclerView`。
 
   横向与纵向在 `RecyclerView` 里是**同一份代码**，只差 `orientation` 一个
   属性。并排放就是为了让读者一眼看见这件事：几边的滚动、选中、悬停、回收池
@@ -57,11 +58,11 @@
     </LinearLayout>
 
     <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-      <TextView text="树：同一个 RecyclerView（缩进 + 折叠）" textSize="12"
+      <TextView text="树：真实 home 目录（点开才读盘）" textSize="12"
                 foreground="#666666"/>
       <TreeView id="tree" width="match" height="match"
                 background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
-                borderRadius="6" rowHeight="28" padX="12" indent="18"/>
+                borderRadius="6" rowHeight="28" padX="10" indent="14"/>
     </LinearLayout>
 
   </LinearLayout>

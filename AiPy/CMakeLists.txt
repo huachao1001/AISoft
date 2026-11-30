@@ -512,6 +512,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_path/src/fn_isdir.cpp
   src/libs/os_path/src/fn_isfile.cpp
   src/libs/os_path/src/fn_getsize.cpp
+  src/libs/os_path/src/fn_expanduser.cpp
   # time
   src/libs/time/src/module.cpp
   src/libs/time/src/fn_time.cpp

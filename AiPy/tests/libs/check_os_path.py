@@ -57,6 +57,14 @@ print("missing_exists " + str(os.path.exists("p/nope")))
 print("missing_isfile " + str(os.path.isfile("p/nope")))
 print("missing_isdir " + str(os.path.isdir("p/nope")))
 print("missing_size " + str(os.path.getsize("p/nope")))
+
+# expanduser 只展开开头的 `~`。`~foo` 是别人的主目录，Windows 上没有这个
+# 概念，必须原样返回而不是拼到当前用户下面。
+home = os.path.expanduser("~")
+print("home_absolute " + str(os.path.isdir(home)))
+print("home_child " + str(os.path.expanduser("~/x") == home + "/x"))
+print("tilde_other " + str(os.path.expanduser("~someuser/x") == "~someuser/x"))
+print("no_tilde " + str(os.path.expanduser("plain/path") == "plain/path"))
 '''
 
 FUNCTIONS_EXPECTED = '''exists_file True
@@ -70,6 +78,10 @@ missing_exists False
 missing_isfile False
 missing_isdir False
 missing_size -1
+home_absolute True
+home_child True
+tilde_other True
+no_tilde True
 '''
 
 # 空文件大小是 0，与「读不到」的 -1 必须能分开。这是 getsize 的核心约定。
@@ -104,9 +116,9 @@ def main(argv):
             # 判据是「os.path 的四个函数齐全」，不是「产物里只有它们」。
             os_path_names = {name for module, name in linked
                              if module == 'os.path'}
-            libtest.check('os.path 四个函数都在产物里（isfile/isdir 共用 .obj）',
+            libtest.check('os.path 五个函数都在产物里（isfile/isdir 共用 .obj）',
                           os_path_names == {'exists', 'isfile', 'isdir',
-                                            'getsize'},
+                                            'getsize', 'expanduser'},
                           str(linked))
 
         print()
@@ -133,6 +145,10 @@ def main(argv):
              [('os.path', 'isfile')]),
             ('isdir', 'import os.path\nprint(os.path.isdir("."))\n',
              [('os.path', 'isdir')]),
+            # expanduser 也只是查环境变量，不该带上任何文件操作。
+            ('expanduser',
+             'import os.path\nprint(len(os.path.expanduser("~")) > 0)\n',
+             [('os.path', 'expanduser')]),
         ]
         for name, source, expected in probes:
             script = libtest.write_script(scratch, 'only_' + name, source)
@@ -161,6 +177,9 @@ def main(argv):
                 'isfile 不存在: False',
                 'getsize 不存在: -1',
                 '清理后 exists: False',
+                '主目录存在: True',
+                '展开子路径: True',
+                '别人的 home 原样: ~someone/x',
                 '自检通过: 2 / 2',
             ]})
     finally:

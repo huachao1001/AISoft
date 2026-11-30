@@ -1696,6 +1696,12 @@ class RecyclerView : public ScrollView {
   int rowGap = 0;
   Handler onSelect;
   Handler onActivate;
+  // 一行**第一次**被展开时调一次：`(items 下标)`。
+  //
+  // 为什么需要它：树的 `items` 只是「缩进 + 名字」，库不知道 `C:\Users\me`
+  // 下面有什么。要支持「点开目录才读盘」，展开那一刻必须有机会把子项插进
+  // 数据——否则一个真实文件树只能启动时整棵扫完。
+  Handler onExpand;
 
   // ── 回收池（照 RecyclerView 的「可见窗口」）──
   //
@@ -1881,16 +1887,24 @@ class TreeView : public RecyclerView {
   // `items` / `selected` / `rowHeight` / `onSelect` 都从 `RecyclerView` 继承：
   // 树就是「行数由可见行决定」的列表，多一份同名成员会让两边的选中状态
   // 各走各的（读 `tree.selected` 与列表内部那个不是同一个数）。
-  int indent = 18;
-  int treePadX = 12;
+  int indent = 14;
+  int treePadX = 10;
 
   // 第 index 行的层级（0 = 根）、去掉缩进后的标签。
   int depthOf(int index) const;
   std::string labelOf(int index) const;
   // 该行是不是某个更深的「下一行」的父节点（只看相邻那行）。
   bool hasChildren(int index) const;
+  // 子项**已经在数据里**（不是「可能有、但还没读」）：`expandAll` 只摊开
+  // 这些，否则一个未读过的目录会被标成已展开、箭头朝下而下面是空的。
+  bool hasLoadedChildren(int index) const;
   // 当前可见的行号（折叠掉的子树不在里面）。
   std::vector<int> visibleRows() const;
+  // 可见行号 → items 下标；越界返回 -1。
+  //
+  // 两个下标系统必须能互查：`selected` 与 `items` 用 items 下标，而
+  // `row_view` / `row_bound` 用可见行号，折叠时两者不同。
+  int itemIndexOfRow(int row) const;
   void setExpanded(int index, bool expanded);
   bool isExpanded(int index) const;
   void expandAll();
@@ -1914,7 +1928,10 @@ class TreeView : public RecyclerView {
   void rebuildRows();
   // 折叠箭头的横向范围（局部坐标）。点击它只折叠，不选中。
   Rect chevronRect(int visibleIndex) const;
-  // 「文字从哪开始」：留白 + 每层缩进 + 箭头 + 图标（设计值）。
+  // 箭头那一格占多宽（设计值）：箭头 + 它与图标的间隙。目录画、文件空着，
+  // 两列必须占同样的宽，否则同层的目录比文件向左突出一格。
+  int chevronSlot() const;
+  // 「内容从哪开始」：留白 + 每层缩进 + 箭头格（设计值）。
   int rowLead(int visibleIndex) const;
   void toggleRow(int index);
 

@@ -2916,17 +2916,26 @@ print("ok")
                                  'plain_count:300',
                                  # ── 树与列表是同一个 RecyclerView ──
                                  #
-                                 # 默认折叠：`count` 是数据条数（15），
-                                 # `visible_count` 只剩根节点（1）。两者不同
-                                 # 正是「行数是派生出来的」。
-                                 'tree_count:15|1',
+                                 # 这棵树读的是**真实 home**，行数随机器变，
+                                 # 所以判据只能是关系：折叠时只剩根（可见数
+                                 # 小于总数），展开后两者相等。写死一个行数
+                                 # 等于要求每台机器的 home 长得一样。
+                                 #
+                                 # `...|True` 那一位是「可见数 < 总数」：只看
+                                 # 数字的期望值在这台机器上成立、换台机器就
+                                 # 变成假绿。
+                                 'tree_count_lazy:True',
                                  'tree_live_small:True',
                                  # 树造自己的项视图（不是列表那个 Label 复用
                                  # 同一份绘制），所以缩进与箭头不会画两遍。
                                  # 树用的是 XML 项模板，不是库造的 Label。
                                  'tree_row_kind:group',
-                                 'tree_expanded:15|15|True',
-                                 'tree_folded:1|True',
+                                 'tree_expanded:True',
+                                 'tree_folded:True',
+                                 # 懒加载：点一个还没读过的子目录，子项插进来
+                                 # （行数变多），再点一次折叠回原样。
+                                 'tree_lazy_loaded:True',
+                                 'tree_lazy_folded:True',
                                  # ── 系统外壳图标 ──
                                  #
                                  # `bitmap` 说明图标来自位图（shell 的

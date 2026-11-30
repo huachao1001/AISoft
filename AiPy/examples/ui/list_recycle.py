@@ -38,7 +38,219 @@
 # 不写 `after()` 自动关窗：窗口在用户关掉它之前就该一直开着，「它自己退出
 # 了」是 bug 而不是验收通过。证据全部打在 `show()` 之前——`show()` 阻塞在
 # 消息循环里，而那正是测试要读这些行的时刻。
+import os
+import os.path
 import ui
+
+
+# ── 真实文件树：根是用户 home ──
+#
+# 树的 `items` 只是「缩进 + 名字」的行，树自己不知道行以外的结构。所以「展开
+# 一个目录」必须由数据这一侧完成：库里没有可懒加载的节点对象，也不该在 C++
+# 里调 `os.listdir`（那会把文件系统塞进 `ui`）。
+#
+# 做法是**点开时才读盘**：展开某一行的瞬间读它的直接子项、插进 `items`，再
+# 重新赋一次 `items`（树会按行文本恢复展开状态，见 `TreeView::setProperty`）。
+# 于是启动只读 home 一层，不会为了画一棵树把整个 home 走一遍。
+#
+# ── 为什么每层只列前几项 ──
+#
+# home 下（尤其 AppData、node_modules）动辄上万项，全列出来会让「展开」停住
+# 好一会儿。示例要演的是「树能展开」，不是「把磁盘做成索引」，所以每层取前
+# 若干个子目录与文件——资源管理器点开一个文件夹，第一眼看到的也是子文件夹。
+class FileTree:
+    MAX_DIRS = 12
+    MAX_FILES = 6
+    # 这些目录动辄几万项，且对「这是一棵树」毫无帮助。
+    SKIP = [".git", "node_modules", "__pycache__", ".venv", "venv",
+            ".cache", ".conda", ".nuget", ".rustup"]
+
+    def __init__(self, root):
+        self.root = root
+        # 读过的目录（绝对路径）。避免同一个目录被反复扫盘。
+        self.loaded = {}
+        self.items = []
+        self.paths = []
+        self.append_line(0, self.basename(root), root, True)
+        self.absorb(0, root)
+
+    # ── 行 ──
+
+    def basename(self, path):
+        # 两种分隔符都认：Windows 上反斜杠与正斜杠都能用。
+        cut = self.last_sep(path)
+        if cut < 0:
+            return path
+        return path[cut + 1:]
+
+    def last_sep(self, path):
+        # 本语言的 `str` 只有 `find`（没有 `rfind`），所以自己从尾部找。
+        at = len(path) - 1
+        while at >= 0:
+            ch = path[at]
+            if ch == "/" or ch == "\\":
+                return at
+            at = at - 1
+        return -1
+
+    def join(self, parent, name):
+        if parent.endswith("/") or parent.endswith("\\"):
+            return parent + name
+        return parent + "\\" + name
+
+    def indent_text(self, depth):
+        text = ""
+        i = 0
+        while i < depth:
+            text = text + "  "
+            i = i + 1
+        return text
+
+    def depth_of(self, line):
+        depth = 0
+        text = self.items[line]
+        i = 0
+        while i + 1 < len(text):
+            if text[i] == " ":
+                depth = depth + 1
+                i = i + 2
+            else:
+                break
+        return depth
+
+    def append_line(self, depth, name, path, is_dir):
+        # 目录在末尾带 `/`：这是数据里唯一的分类标记。不靠「下一行更深」推断
+        # ——那对空目录不成立，而图标错一格的症状只是「这个图标选得怪」。
+        suffix = "/" if is_dir else ""
+        self.items.append(self.indent_text(depth) + name + suffix)
+        self.paths.append(path)
+        return len(self.items) - 1
+
+    def label(self, line):
+        text = self.items[line].strip()
+        if text[len(text) - 1:] == "/":
+            return text[:len(text) - 1]
+        return text
+
+    def is_dir_line(self, line):
+        if line < 0 or line >= len(self.items):
+            return False
+        text = self.items[line].strip()
+        return text[len(text) - 1:] == "/"
+
+    def path_of(self, line):
+        if line < 0 or line >= len(self.paths):
+            return ""
+        return self.paths[line]
+
+    # ── 读盘 ──
+
+    def scan(self, path):
+        # 返回 (子目录名, 文件名)，都已排序、都已截断。读不到就是两个空表。
+        entries = os.listdir(path)
+        if entries is None:
+            return ([], [])
+        dirs = []
+        files = []
+        for name in entries:
+            if name in self.SKIP:
+                continue
+            full = self.join(path, name)
+            if os.path.isdir(full):
+                if len(dirs) < self.MAX_DIRS:
+                    dirs.append(name)
+            else:
+                if len(files) < self.MAX_FILES:
+                    files.append(name)
+        dirs.sort()
+        files.sort()
+        return (dirs, files)
+
+    def build_rows(self, path, depth):
+        found = self.scan(path)
+        rows = []
+        paths = []
+        for name in found[0]:
+            rows.append(self.indent_text(depth) + name + "/")
+            paths.append(self.join(path, name))
+        for name in found[1]:
+            rows.append(self.indent_text(depth) + name)
+            paths.append(self.join(path, name))
+        return (rows, paths)
+
+    def absorb(self, line, path):
+        if self.loaded.get(path):
+            return
+        self.loaded[path] = True
+        built = self.build_rows(path, self.depth_of(line) + 1)
+        self.items[line + 1:line + 1] = built[0]
+        self.paths[line + 1:line + 1] = built[1]
+
+    # ── 与树对接 ──
+
+    def rows(self):
+        return self.items
+
+    def expand(self, line):
+        # 只有目录能展开，且只展开一次。返回「插进去几行」——0 表示没变化，
+        # 调用方据此决定要不要重新赋 `items`（那会重排、丢掉滚动位置）。
+        if not self.is_dir_line(line):
+            return 0
+        path = self.path_of(line)
+        if path == "" or self.loaded.get(path):
+            return 0
+        before = len(self.items)
+        self.absorb(line, path)
+        return len(self.items) - before
+
+    def icon_for(self, line):
+        if self.is_dir_line(line):
+            return "folder"
+        # 文件按**扩展名**要关联图标：`ui.icon("file:.png")` 问的是 shell 的
+        # 关联（与资源管理器里那张图一致）。没有扩展名时退回普通文档图标。
+        entry = self.label(line)
+        dot = self.last_dot(entry)
+        if dot <= 0 or dot == len(entry) - 1:
+            return "document"
+        return "file:" + entry[dot:]
+
+    def last_dot(self, text):
+        # 同 `last_sep`：没有 `rfind`，自己从尾部找。
+        at = len(text) - 1
+        while at >= 0:
+            if text[at] == ".":
+                return at
+            at = at - 1
+        return -1
+    def first_file_line(self):
+        # 从下往上找第一个非目录行。示例里每层都会列文件，所以通常很快命中；
+        # 找不到就返回 -1，由调用方打 `none`——不假装通过。
+        line = len(self.items) - 1
+        while line >= 0:
+            if not self.is_dir_line(line):
+                return line
+            line = line - 1
+        return -1
+
+    def first_subdir_line(self):
+        # 第一个**还没读过、且子项够多**的子目录行。
+        #
+        # 四个条件都不能省：
+        #   * 层级 == 1 —— 根在构造时已经读过，拿根验懒加载会漏判；
+        #   * 还没读过 —— 否则 `expanded` 那次全展开已经把子项插进来了；
+        #   * 有子项 —— 空目录展开后行数不变，读成「懒加载没工作」；
+        #   * 子项 > 1 —— 只多一行时「行数变多」太容易碰巧成立（多出来的
+        #     可能是一个刚被别的路径插进来的空行）。
+        line = 0
+        while line < len(self.items):
+            if self.is_dir_line(line) and line > 0 and self.depth_of(line) == 1:
+                path = self.path_of(line)
+                if not self.loaded.get(path):
+                    found = self.scan(path)
+                    if len(found[0]) + len(found[1]) > 1:
+                        return line
+            line = line + 1
+        return -1
 
 
 # ── 数据：一万条，只在脚本这一侧 ──
@@ -155,16 +367,20 @@ class RecyclePage:
         # 由库决定。
         self.plain.items = self.build_plain_rows(300)
 
-        # 右边那棵树：数据是带缩进的字符串（两个空格一级），与列表同一套
-        # 回收池。`expanded` 打开时按 selected 展开到那一行。
-        self.tree.items = self.build_tree_rows()
+        # 右边那棵树读的是**真实的文件系统**：根是用户 home，点开一个目录才
+        # 去读它的子项。所以它不是一份写死的数据，与左边那份「一万条记录」
+        # 恰好相反——这正说明树与列表共用的是回收机制，而不是数据来源。
+        self.files = FileTree(os.path.expanduser("~"))
+        self.tree.items = self.files.rows()
         # 项模板走 XML：左边一个 ImageView、右边一句标签。图标在绑定回调里
-        # 按「是不是目录」换——两个都是系统图标字体里的字形（`folder` /
-        # `document`），所以随 DPI 缩放、与系统里其它程序一致。
+        # 按「是不是目录」换——目录走系统外壳的黄色文件夹，文件走关联图标。
         self.tree.row_factory = lambda index: ui.load("tree_row")
         self.tree.on_bind = lambda view, index, item: self.bind_tree_row(
             view, index, item)
         self.tree.on_select = lambda index: self.on_tree_pick(index)
+        # 点开目录才读盘：回调里插好子行、重新赋 `items`，树按行文本把展开
+        # 状态与滚动位置恢复回来。
+        self.tree.on_expand = lambda index: self.on_tree_expand(index)
 
         # 同样要包闭包（见文件头那段）。
         self.cards.on_select = lambda index: self.on_pick(index)
@@ -179,52 +395,11 @@ class RecyclePage:
             rows.append("第 " + str(i) + " 行（最简 items 形态）")
         return rows
 
-    def build_tree_rows(self):
-        # 树的层级就是「两个空格一级」的缩进字符串：不另设 depth 表，也不
-        # 要求脚本先造节点对象（本语言里没有可实例化的树节点类型）。
-        #
-        # 目录在末尾带一个 `/`：这是**数据里唯一的分类标记**。为什么不靠
-        # 「下一行更深」推断——那对空目录不成立（`build/demo` 是最后一行、
-        # 下面没有更深的东西，推断出来就是文件）。而图标错一个位置，
-        # 画面看着只是「这个图标选得怪」，很难联想到判定规则。
-        return ["项目/",
-                "  源码/",
-                "    main.py",
-                "    ui.py",
-                "    widgets/",
-                "      list.cpp",
-                "      treeview.cpp",
-                "  资源/",
-                "    logo.svg",
-                "    row.xml",
-                "  构建/",
-                "    build/",
-                "      demo/",
-                "  文档/",
-                "    README.md"]
-
-    def row_depth(self, text):
-        # 两个空格一级；制表符也算一级（与 `TreeView::depthOf` 同一条规则）。
-        depth = 0
-        for ch in text:
-            if ch == " ":
-                depth = depth + 1
-            elif ch == "\t":
-                depth = depth + 2
-            else:
-                break
-        return depth // 2
-
     def bind_tree_row(self, view, index, text):
-        # `text` 是这一行的标签（树已经把缩进去掉了）。分类只看数据里那个
-        # 尾斜杠——不猜层级、也不查另一张表。
-        is_dir = text[len(text) - 1:] == "/"
-        label = text
-        if is_dir:
-            label = text[:len(text) - 1]
-        view.find("label").text = label
-        icon_name = "folder" if is_dir else "document"
-        view.find("icon").icon = ui.icon(icon_name)
+        # `index` 是 items 下标（不是可见行号），所以它直接就是 `FileTree`
+        # 那一行——两者的行序是同一个列表。
+        view.find("label").text = self.files.label(index)
+        view.find("icon").icon = ui.icon(self.files.icon_for(index))
 
     # ── 交互 ──
 
@@ -235,10 +410,39 @@ class RecyclePage:
         self.status.text = "打开了第 " + str(index) + " 条（再点一次同一项）"
 
     def on_tree_pick(self, index):
-        # 树的 `selected` 是 items 下标（不是可见行号），`text` 读回来是那
-        # 一行的标签（已去掉缩进）。
-        self.status.text = ("树选中第 " + str(index) + " 个节点：" +
-                            self.tree.text)
+        # 树的 `selected` 是 items 下标（不是可见行号），所以要查表才能拿到
+        # 真实路径——`tree.text` 只是名字。
+        self.status.text = "选中：" + self.files.path_of(index)
+
+    def on_tree_expand(self, index):
+        # 有孩子才需要重新赋值：返回 0 表示这一行没读出东西（没权限、或者
+        # 已经读过），那时重排只会把滚动位置抖一下。
+        added = self.files.expand(index)
+        if added == 0:
+            return
+        self.tree.items = self.files.rows()
+        self.layout()
+
+    def tree_row_of(self, item_index):
+        # items 下标 → 可见行号。`row_view` 收的是后者，展开状态下两者相同，
+        # 但仍走库的换算而不是假定相等。
+        return self.tree.item_of_row(item_index)
+
+    def click_tree_row(self, item_index):
+        # 用真实鼠标事件点第 item_index 条数据那一行：与用户点一下走的是
+        # 同一条路径（`dispatchMouseDown` → `onRowPressed` → `toggleRow` →
+        # `on_expand`）。直接调 `on_tree_expand` 只能验回调接线，验不到
+        # 「树有没有在展开时喊一声」。
+        row = self.tree_row_of(item_index)
+        if row < 0:
+            return False
+        area = self.tree.bounds
+        x = area[0] + 60
+        y = area[1] + row * self.tree.row_height + self.tree.row_height // 2
+        self.win.mouse_down(x, y)
+        self.win.mouse_up(x, y)
+        self.layout()
+        return True
 
     def on_more(self):
         self.store.grow(500)
@@ -300,24 +504,57 @@ def run():
     #   * `tree_live` 远小于可见行数：回收池在树里同样生效，不是「树就整棵
     #     建出来」；
     #   * `tree_row_kind` 是 group：树用的是 XML 项模板，不是库造的 Label。
-    print("tree_count:" + str(page.tree.count) + "|" +
-          str(page.tree.visible_count))
+    #
+    # 行数不写死：这棵树读的是真实 home，每台机器的目录数都不同。断言的是
+    # **关系**（折叠少、展开多、可见数 ≤ 总数），而不是某个数字。
+    print("tree_count_lazy:" +
+          str(page.tree.visible_count < page.tree.count))
     print("tree_live_small:" + str(page.tree.live_rows < 20))
     print("tree_row_kind:" + str(page.tree.row_view(0).kind))
 
     # 展开全部之后可见行等于 items 条数：`count` 是数据条数、`visible_count`
-    # 是「此刻真的能看见几行」，两者在折叠状态下不同，展开后重合。这条就是
-    # 「行数是派生出来的」的判据——列表的 `count` 与它是一回事，树的不是。
+    # 是「此刻真的能看见几行」，两者在折叠状态下不同，展开后重合。
     page.tree.expanded = True
     page.layout()
-    print("tree_expanded:" + str(page.tree.count) + "|" +
-          str(page.tree.visible_count) + "|" +
-          str(page.tree.count == page.tree.visible_count))
+    print("tree_expanded:" +
+          str(page.tree.visible_count == page.tree.count))
     page.tree.expanded = False
     page.layout()
-    print("tree_folded:" + str(page.tree.visible_count) + "|" +
-          str(page.tree.visible_count < page.tree.count))
+    print("tree_folded:" + str(page.tree.visible_count < page.tree.count))
     # 让窗口开起来时树是展开的，观众一眼能看见层级。
+    page.tree.expanded = True
+    page.layout()
+
+    # ── 懒加载：点开一个目录才读盘 ──
+    #
+    # 根在构造时已经看过一层，所以判据落在**还没读过的子目录**上。顺序是
+    # 「折叠 → 点根展开 → 点子目录」：直接 `expanded = True` 会把已加载的
+    # 目录全标成展开，那时点子目录是**折叠**，行数只会变少。
+    page.tree.expanded = False
+    page.layout()
+    page.click_tree_row(0)
+    page.layout()
+    folder = page.files.first_subdir_line()
+    rows_before = page.tree.visible_count
+    if folder > 0 and page.click_tree_row(folder):
+        page.layout()
+        rows_after = page.tree.visible_count
+        # 判据是「这个目录的子项真的插进来了」：`loaded` 记了读盘这件事，
+        # 行数记了「插进去的行到达了可见行」。只看前者时，一个「读了却没重新
+        # 赋 items」的实现照样通过——回调跑完画面不变。
+        loaded = page.files.loaded.get(page.files.path_of(folder))
+        print("tree_lazy_loaded:" + str(loaded and rows_after > rows_before))
+        # 再点一次是折叠：可见行必须回到展开之前。这一条要求「上面真的展开
+        # 过」——否则一个从不懒加载的实现（行数一直没变）也能通过。
+        page.click_tree_row(folder)
+        page.layout()
+        print("tree_lazy_folded:" +
+              str(loaded and rows_after > rows_before and
+                  page.tree.visible_count == rows_before))
+    else:
+        # 一个可展开的子目录都没有的 home 不该让示例失败，但也不能假装通过。
+        print("tree_lazy_loaded:none")
+        print("tree_lazy_folded:none")
     page.tree.expanded = True
     page.layout()
 
@@ -335,17 +572,23 @@ def run():
     print("tree_icon_transparent:" +
           str(tree_row0.find("icon").icon.transparent))
 
-    # 最后一行是 `README.md`（文件），它的图标必须是文件而不是文件夹。
+    # 找一个**文件**行，确认它的图标不是文件夹。
     #
-    # 下标用 `visible_count - 1` 而不是 `count - 1`：`row_view` 查的是
-    # **可见行号**，折叠时两者不是一回事。
-    page.tree.scroll = 1000000000
-    page.layout()
-    last = page.tree.row_view(page.tree.visible_count - 1)
-    if last:
-        print("tree_file_icon:" + last.find("icon").icon.source)
+    # 不取末行：真实目录里最后一个子项可能是目录、也可能被截断，而示例要
+    # 验的是「文件走文件图标」。`FileTree` 每层都会列若干文件，所以从下往上
+    # 找第一行非目录即可；一个都没有时明确打 `none`，不假装通过。
+    file_line = page.files.first_file_line()
+    if file_line >= 0:
+        page.tree.selected = file_line
+        page.layout()
+        row = page.tree.row_view(page.tree_row_of(file_line))
+        if row:
+            print("tree_file_icon:" + row.find("icon").icon.source)
+        else:
+            print("tree_file_icon:none")
     else:
         print("tree_file_icon:none")
+    page.tree.selected = -1
     page.tree.scroll = 0
     page.layout()
 

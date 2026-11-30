@@ -55,7 +55,16 @@ print("getsize 不存在: " + str(os.path.getsize(DIR + "/nope.txt")))
 os.remove(PATH)
 print("清理后 exists: " + str(os.path.exists(PATH)))
 
-# ── 5. 自检 ──
+# ── 5. expanduser：把开头的 `~` 换成用户主目录 ──
+#
+# 与 CPython 同义。`~foo` 是别人的主目录，Windows 上没有这个概念，所以原样
+# 返回——把它拼到当前用户下面会得到一个看起来合法、其实不存在的路径。
+home = os.path.expanduser("~")
+print("主目录存在: " + str(os.path.isdir(home)))
+print("展开子路径: " + str(os.path.expanduser("~/x") == home + "/x"))
+print("别人的 home 原样: " + str(os.path.expanduser("~someone/x")))
+
+# ── 6. 自检 ──
 checks = []
 checks.append(os.path.isdir(DIR))
 checks.append(os.path.getsize(PATH) == -1)
