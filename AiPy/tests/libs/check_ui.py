@@ -1198,6 +1198,69 @@ root.add(plain)
 win.layout()
 print("plain_kind:" + plain.row_view(0).kind)
 print("plain_text:" + plain.row_view(0).text)
+
+# ── 横向：同一套回收池，只换了 `orientation` ──
+#
+# 这段是「轴向真的只有属性、没有第二份实现」的判据。三条缺一不可：
+#
+#   * 轴向读回来是横向（`orientation` 在基类那一层，子类若另立一个成员，
+#     赋值会落在它上面，读回仍是「纵向」）；
+#   * 横向真的溢出（几何按横向算，内容长度在主轴上），而纵向不溢出；
+#   * 滚走之后第 0 项不再绑在池子里，最后一项绑上了——回收在横向照样发生。
+#
+# 只验第一条时，一个「读回横向、布局照旧纵向」的实现也能通过。
+htall = []
+for i in range(2000):
+    htall.append("项 " + str(i))
+hbuilt = []
+
+
+def hcount():
+    return len(htall)
+
+
+def hitem(index):
+    return htall[index]
+
+
+def hmake(index):
+    hbuilt.append(index)
+    return ui.label("")
+
+
+def hbind(view, index, item):
+    view.text = item
+
+
+wide = ui.list()
+wide.orientation = "horizontal"
+wide.width = "match"
+wide.height = 60
+wide.row_height = 80
+wide.row_gap = 8
+wide.count_source = hcount
+wide.item_source = hitem
+wide.row_factory = hmake
+wide.on_bind = hbind
+root.add(wide)
+win.layout()
+print("h_orientation:" + wide.orientation)
+print("h_vertical_off:" + str(wide.scrollable) + "|" + str(wide.scrollable_x))
+print("h_live_small:" + str(wide.live_rows < 20))
+print("h_factory_small:" + str(len(hbuilt) < 20))
+# `scroll` 是主轴：横向列表里它滚的就是横向。
+wide.scroll = 1000000000
+win.layout()
+print("h_row0_unbound:" + str(not wide.row_bound(0)))
+print("h_last_bound:" + str(wide.row_bound(len(htall) - 1)))
+print("h_live_stable:" + str(wide.live_rows < 20))
+# 选中一项要把它滚进视口（横向也一样）。
+wide.scroll = 0
+win.layout()
+wide.selected = 900
+win.layout()
+print("h_select_scrolls:" + str(wide.scroll > 0) + "|" +
+      str(wide.row_bound(900)))
 '''
 
 # ── 用例 3c：事件属性挂错控件要报错 ──
@@ -2321,7 +2384,19 @@ def main(argv):
             # 没有工厂时退回「一个 Label 当行视图」，不是自己画文字——两条
             # 绘制路径最终一定会分叉。
             'plain_kind:label\n'
-            'plain_text:甲\n',
+            'plain_text:甲\n'
+            # ── 横向：同一套池子，只换了 `orientation` ──
+            'h_orientation:horizontal\n'
+            # 横向能滚、纵向不能（项铺满了交叉轴）。
+            'h_vertical_off:False|True\n'
+            # 回收在横向照样发生：两条都远远小于 2000。
+            'h_live_small:True\n'
+            'h_factory_small:True\n'
+            'h_row0_unbound:True\n'
+            'h_last_bound:True\n'
+            'h_live_stable:True\n'
+            # `scroll` 是主轴，选中要能把自己滚进视口。
+            'h_select_scrolls:True|True\n',
             build_dir, lib_dir)
 
         print()
@@ -2829,32 +2904,37 @@ print("ok")
              'titlebar.py': ['bar_kind:group', 'bar_dragable:True',
                              'close_role:close', 'close_icon:glyph',
                              'icon_source:vector', 'system_frame:False'],
-             # 列表回收示例：判据是「一万条数据只用十几个行视图」，以及
-             # 「滚走之后原行号上没有视图」。画面对不对验不出来——一个每条
+             # 列表回收示例：判据是「一万条数据只用十几个项视图」，以及
+             # 「滚走之后原下标上没有视图」。画面对不对验不出来——一个每条
              # 都建视图的实现同样画得完全正确，只是慢。
+             #
+             # 现在横向与纵向各一份，所以还多了三条：轴向读回来对、横向真的
+             # 溢出、选中能把它滚进视口。轴向那条尤其重要——几何读的是成员、
+             # 而 `orientation` 属性在基类那一层，截住赋值却忘了写成员时，
+             # 「读回纵向、布局却按横向算」两边矛盾而画面看着没错。
              'list_recycle.py': ['cards_count:10000',
-                                 # 池子里只有视口内那几行。这个数字跟着窗口高度
-                                 # 与行高走，所以判据同时带了「远小于总数」。
-                                 'live_small:9|True',
+                                 'plain_count:300',
+                                 'cards_orientation:horizontal',
+                                 'plain_orientation:vertical',
+                                 # 横向真的溢出了；纵向不该溢出（项铺满视口）。
+                                 'cards_hscroll:True|False',
+                                 'cards_content_w:True',
+                                 # 池子里只有视口内那几项。这个数字跟着窗口与
+                                 # 项宽走，所以判据同时带了「远小于总数」。
+                                 'live_small:6|True',
                                  'factory_bounded:True',
                                  'row_kind:group',
                                  'row_has_title:True',
                                  # 没有工厂时退回 Label，不是自己画文字。
                                  'plain_row_kind:label',
-                                 'row0_gone:False',
-                                 'bound_here:True',
+                                 # 滚到末尾：第 0 项不再绑在任何项视图上。
+                                 'row0_unbound:True',
+                                 'live_stable:True',
+                                 'last_bound:True',
                                  'recycled_some:True',
                                  'back_top:True|第 0 条记录',
-                                 'scrollable:True|True',
-                                 # 横向滚动：内容比视口宽、条子浮得出来，
-                                 # 并且**叠在内容上**而不是占一行宽度。
-                                 # 三条缺一条就会漏掉一类缺陷：只验前两条的
-                                 # 话，一个「让位」的实现照样通过，而每行都
-                                 # 短掉 9px 是肉眼几乎看不出来的。
-                                 'h_scroll:True|True',
-                                 'h_pos:60',
-                                 'h_bar:True',
-                                 'row_bleed:True']},
+                                 # 选中第 200 项要把它滚进视口（横向也一样）。
+                                 'select_scrolls:True|True']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

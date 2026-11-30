@@ -190,6 +190,9 @@ const Attribute kAttributes[] = {
     {"thumb_radius", "thumb_radius", ValueType::kInt},
     {"rowHeight", "row_height", ValueType::kInt},
     {"row_height", "row_height", ValueType::kInt},
+    // 主轴方向项与项之间的间距（横向列表里就是项之间的距离）。
+    {"rowGap", "row_gap", ValueType::kInt},
+    {"row_gap", "row_gap", ValueType::kInt},
     {"padX", "pad_x", ValueType::kInt},
     {"pad_x", "pad_x", ValueType::kInt},
     {"padY", "pad_y", ValueType::kInt},

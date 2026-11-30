@@ -1,8 +1,8 @@
 // `TreeView`：缩进行数组 + 展开 / 折叠。它是「行数会变的列表」。
 //
-// ── 为什么继承 ListView 而不是 ScrollView ──
+// ── 为什么继承 RecyclerView 而不是 ScrollView ──
 //
-// 用户的要求是「树可以认为是自定义的 listview」。两者只差三件事：
+// 用户的要求是「树是一个自定义的列表」。两者只差三件事：
 //
 //   * 行数从 `visible_` 来（折叠会改变它），不是适配器条数；
 //   * 每行多画一段缩进与一个折叠箭头（树的骨架）；
@@ -167,7 +167,7 @@ void TreeView::toggleRow(int index) {
   if (onSelect) onSelect(Value(static_cast<long long>(selected)));
 }
 
-// ── 行数据（覆写 ListView）──
+// ── 行数据（覆写 RecyclerView）──
 //
 // 行号是**可见行**的序号；`itemImpl` 给出去的是那一行的标签。折叠让行号
 // 变化时，行视图被重绑，所以自定义行视图不会拿到错的那一条。
@@ -177,6 +177,15 @@ int TreeView::rowCountImpl() const { return static_cast<int>(visible_.size()); }
 Value TreeView::itemImpl(int index) const {
   if (index < 0 || index >= static_cast<int>(visible_.size())) return Value();
   return Value(labelOf(visible_[static_cast<std::size_t>(index)]));
+}
+
+ViewPtr TreeView::createRowView(int index) {
+  (void)index;
+  // 与列表的默认行视图同形：自动省略的 Label。缩进与箭头画在 `drawSelf`，
+  // 所以左右内缩在这里留 0（`bindRowView` 会再压一次，理由见那里）。
+  auto label = std::make_shared<Label>();
+  label->ellipsis = true;
+  return label;
 }
 
 void TreeView::bindRowView(const ViewPtr& view, int index, const Value& item) {
@@ -271,11 +280,11 @@ Size TreeView::measureSelf(const Size& available) {
 
 // ── 绘制 ──
 //
-// 选中与悬停底色由 `ListView::drawSelf` 画（两者必须一模一样，否则同屏的
+// 选中与悬停底色由 `RecyclerView::drawSelf` 画（两者必须一模一样，否则同屏的
 // 列表与树会出现两种选中色）。这里只补树的骨架：折叠箭头与行图标。
 
 void TreeView::drawSelf(Canvas& canvas) {
-  ListView::drawSelf(canvas);
+  RecyclerView::drawSelf(canvas);
 
   const Rect all = localRect();
   if (all.isEmpty()) return;
@@ -522,7 +531,7 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
     notifyDataSetChanged();
     return true;
   }
-  return ListView::setProperty(name, value);
+  return RecyclerView::setProperty(name, value);
 }
 
 Value TreeView::getProperty(const std::string& name) const {
@@ -539,12 +548,12 @@ Value TreeView::getProperty(const std::string& name) const {
     return Value(static_cast<long long>(visible_.size()));
   }
   if (name == "count") return Value(static_cast<long long>(items.size()));
-  // `text` 是选中行的标签（去掉缩进），与 ListView 的 `text` 同义。
+  // `text` 是选中行的标签（去掉缩进），与列表的 `text` 同义。
   if (name == "text") {
     if (selected < 0 || selected >= static_cast<int>(items.size())) return Value("");
     return Value(labelOf(selected));
   }
-  return ListView::getProperty(name);
+  return RecyclerView::getProperty(name);
 }
 
 }  // namespace ui

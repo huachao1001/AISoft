@@ -187,10 +187,10 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
   } else if (name == "on_select") {
     // 「选中了某一项」：列表、树与面包屑。
     //
-    // 树已经继承 `ListView`，所以它走第一条分支就够了——再写一个
+    // 树与列表都继承 `RecyclerView`，所以它们走第一条分支就够了——再写一个
     // `dynamic_cast<TreeView*>` 是死代码（永远轮不到），而重复分支将来会
     // 有一部分被人改掉、另一部分忘了改。
-    if (auto* list = dynamic_cast<ListView*>(view.get())) {
+    if (auto* list = dynamic_cast<RecyclerView*>(view.get())) {
       list->onSelect = handler;
     } else if (auto* crumb = dynamic_cast<Breadcrumb*>(view.get())) {
       crumb->onSelect = handler;
@@ -200,7 +200,7 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
   } else if (name == "on_activate") {
     // 「双击 / 回车打开」——与 on_select 分开：选择是移动光标，激活是执行。
     // 合成一个回调时，脚本没法让「点一下只高亮，双击才打开」。
-    auto* list = dynamic_cast<ListView*>(view.get());
+    auto* list = dynamic_cast<RecyclerView*>(view.get());
     if (list == nullptr) return false;
     list->onActivate = handler;
   } else if (name == "on_bind") {
@@ -209,12 +209,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     // 这是 RecyclerView 的 `onBindViewHolder(holder, position)`。参数是三个
     // 而不是打包成一个事件对象——它不是一个「事件」，是「请把这条数据摊进
     // 这个行视图」。
-    auto* list = dynamic_cast<ListView*>(view.get());
+    auto* list = dynamic_cast<RecyclerView*>(view.get());
     if (list == nullptr) return false;
     list->rowBinder = wrapRowBinder(fn);
   } else if (name == "on_recycle") {
     // 行视图滚出视口、即将被复用到别的行之前调一次：`def recycle(view, index)`。
-    auto* list = dynamic_cast<ListView*>(view.get());
+    auto* list = dynamic_cast<RecyclerView*>(view.get());
     if (list == nullptr) return false;
     list->rowRecycler = wrapRowRecycler(fn);
   } else if (name == "on_input") {
@@ -369,6 +369,8 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("selected"),
     AIPY_UI_PROP("cue"),
     AIPY_UI_PROP("row_height"),
+    // 主轴方向项与项之间的间距。横向列表里它就是「项之间的距离」。
+    AIPY_UI_PROP("row_gap"),
     AIPY_UI_PROP("pad_x"),
     // ── 滚动（ScrollView 及其子类）──
     //
@@ -506,21 +508,21 @@ const PropertyEntry kViewProperties[] = {
     // 的是哪个函数」几乎没有用处，还会让每条属性多存一份 Value。
     {"count_source", nullptr,
      [](const Value& self, const Value& value) {
-       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
          list->countSource = wrapCount(value);
          list->notifyDataSetChanged();
        }
      }},
     {"item_source", nullptr,
      [](const Value& self, const Value& value) {
-       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
          list->itemSource = wrapItem(value);
          list->notifyDataSetChanged();
        }
      }},
     {"row_factory", nullptr,
      [](const Value& self, const Value& value) {
-       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
          list->rowFactory = wrapRowFactory(value);
          list->notifyDataSetChanged();
        }
@@ -528,7 +530,7 @@ const PropertyEntry kViewProperties[] = {
     // 此刻真正存在的行视图数。判据「回收真的发生了」：一千条数据下它必须
     // 远小于 count，而一个「每行都建一个视图」的实现会让它等于 count。
     {"live_rows", [](const Value& self) {
-       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
          return Value(static_cast<long long>(list->liveRowViews()));
        }
        return Value(0LL);
@@ -635,20 +637,20 @@ Value viewChildCount(const Value& self, const Value*, int) {
 // `row_view` / `row_bound` 是「回收真的发生了」的判据：一万条数据下能查到的
 // 行视图只有视口里那几个，而且滚走之后原来那个行号上就没有视图了。
 Value listNotify(const Value& self, const Value*, int) {
-  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get());
   if (list == nullptr) return Value(false);
   list->notifyDataSetChanged();
   return Value(true);
 }
 
 Value listRowView(const Value& self, const Value* args, int count) {
-  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get());
   if (list == nullptr || count < 1) return Value();
   return wrapView(list->rowViewAt(static_cast<int>(args[0].toInt())));
 }
 
 Value listRowBound(const Value& self, const Value* args, int count) {
-  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get());
   if (list == nullptr || count < 1) return Value(false);
   return Value(list->rowViewAt(static_cast<int>(args[0].toInt())) != nullptr);
 }
@@ -1416,6 +1418,8 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "choice") return std::make_shared<ChoiceCard>();
   if (kind == "breadcrumb") return std::make_shared<Breadcrumb>();
   if (kind == "list") return std::make_shared<ListView>();
+  // 裸的 `RecyclerView` 没有默认项视图形状（`createRowView` 是纯虚的），
+  // 所以脚本里只能拿到 `list` / `tree` 这两个具体形态。
   if (kind == "tree") return std::make_shared<TreeView>();
   if (kind == "tabview" || kind == "tab") return std::make_shared<TabView>();
   if (kind == "scroll" || kind == "scrollview") return std::make_shared<ScrollView>();

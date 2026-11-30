@@ -1,33 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  `list_recycle.py` 的两份资源之一：**行模板**。
+  `list_recycle.py` 的资源之一：**项模板**。
 
   这就是 Android RecyclerView 里 `item_layout.xml` 的角色——它只描述「一条
   长什么样」，一条数据都不含。脚本用 `ui.load("row")` 读它，当作行工厂：
 
       def make_row(index):
-          return ui.load("row")      # 每次给一个新的行视图
+          return ui.load("row")      # 每次给一个新的项视图
 
-  列表只会为「视口里真正看得见的那几行」调这个函数，滚出视口之后行视图被
-  回收、换绑下一条数据——所以一万条数据也只有十几个行视图对象。
+  列表只会为「视口里真正看得见的那几项」调这个函数，滚出视口之后项视图被
+  回收、换绑下一条数据——所以一万条数据也只有几个项视图对象。
 
-  ── 为什么行高不写在这里 ──
-    行的内部结构（色块多大、两行文字怎么排）属于模板；而「一行占多少高度」
-    属于列表——它要知道这个数才能算滚多远、滑块多长。两处都写时列表的
-    `row_height` 赢（见 `ListView::buildRow`）。
+  ── 为什么是竖排 ──
+  这份模板服务横向列表：一项是一个窄而高的卡片（`rowHeight` 在横向上就是
+  项宽）。所以内部必须竖排——头像在上、两行文字在下、徽标在底。横排的
+  模板放进横向列表会把内容挤成一列，而列表本身已经负责横向排列了。
+
+  ── 为什么项长不写在这里 ──
+  卡片的内部结构（头像多大、文字怎么排）属于模板；而「一项占多长」属于
+  列表——它要知道这个数才能算滚多远、滑块多长。两处都写时列表的
+  `row_height` 赢（见 `RecyclerView::buildRow`）。
 -->
-<LinearLayout orientation="horizontal" width="match" height="match"
-              paddingLeft="12" paddingRight="10" gap="10" align="center">
+<LinearLayout orientation="vertical" width="match" height="match"
+              paddingLeft="14" paddingRight="14" paddingTop="12"
+              paddingBottom="12" gap="8">
 
-  <!-- 头像：一块圆形色块，颜色在绑定回调里按数据换 -->
-  <FrameLayout id="avatar" width="30" height="30" borderRadius="15"
-               background="#DBEAFE"/>
-
-  <LinearLayout orientation="vertical" width="match" gap="2">
-    <TextView id="title" width="match" textSize="14" ellipsis="true"/>
-    <TextView id="subtitle" width="match" textSize="12"
-              foreground="#6B7280" ellipsis="true"/>
+  <LinearLayout orientation="horizontal" width="match" gap="8" align="center">
+    <!-- 头像：一块圆形色块，颜色在绑定回调里按数据换 -->
+    <FrameLayout id="avatar" width="28" height="28" borderRadius="14"
+                 background="#DBEAFE"/>
+    <TextView id="badge" width="match" textSize="11" textAlign="right"
+              foreground="#6B7280"/>
   </LinearLayout>
 
-  <Tag id="badge" text=""/>
+  <TextView id="title" width="match" textSize="14" ellipsis="true"/>
+  <TextView id="subtitle" width="match" textSize="12"
+            foreground="#6B7280" ellipsis="true"/>
 </LinearLayout>

@@ -871,19 +871,60 @@ C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂）�
 
 ### 可滚动控件统一继承 `ScrollView`，滚动条是浮层
 
-`ScrollView` 是本库所有「内容可能比视口大」的控件的基类：`ListView` 与
-`TreeView` 直接继承它，通用可滚动容器就是它自己（XML 里写 `<ScrollView>`）。
-滚动位置、滚轮、滚动条绘制与拖动、延时隐藏全在基类；子类只回答三件事：
+`ScrollView` 是本库所有「内容可能比视口大」的控件的基类，通用可滚动容器就是
+它自己（XML 里写 `<ScrollView>`）。滚动位置、滚轮、滚动条绘制与拖动、延时隐
+藏全在基类；子类只回答三件事：
 
 ```cpp
-int contentHeight() const;   // 行数 × 行高（列表 / 树）
-int contentWidth()  const;   // 最长一行的右边缘
+int contentHeight() const;   // 主轴长度：纵向是行数 × 行高、横向是项数 × 项宽
+int contentWidth()  const;   // 最长一行的右边缘（横向列表是同一个主轴长度）
 void onScrollChanged();      // 自己画内容的子类覆写成只 invalidate()
 ```
 
 判据是「只要能在里面滚，行为就必须一模一样」：早先 `ListView` 自己存了一个
 `scroll_`、自己画了一条 4px 的细条，于是列表的条比树的条细一档、鼠标移上去
 也不会变粗。两个控件两套滚动实现，只要改一处就会漂一处。
+
+### `RecyclerView` 是独立一层：回收与轴向无关
+
+**回收池不属于 `ListView`，也不属于某个轴向。** 早先池子长在列表里，于是
+「横向列表」只能靠 `ScrollView` 拼一个横排容器——内容一多就得整排都建出来，
+回收那套完全用不上。池子上移到 `RecyclerView` 之后，横向与纵向是同一份代码：
+
+```
+ScrollView           滚动、滚动条、滚轮
+  └ RecyclerView     回收池 + 适配器 + 轴向几何
+      ├ ListView     默认项视图 = 一个 Label（「只需文字」的形态）
+      └ TreeView     缩进 + 折叠箭头，行数由可见行决定
+```
+
+轴向只影响三处几何，其余代码对轴向无感：
+
+```cpp
+int  mainViewport() const;   // 视口在主轴上有多长（纵向高、横向宽）
+int  itemPitch()    const;   // 项在主轴上占多少（rowHeight + rowGap）
+int  crossExtent()  const;   // 项在交叉轴上占多少（纵向视口宽、横向视口高）
+```
+
+外加两个坐标换算（`mainCoordOf` / `crossCoordOf`）与一个偏移访问器
+（`mainOffset()`）。**所有几何都必须走 `mainOffset()`**，不要直接读
+`scrollOffset()`：横向列表里前者是 `scrollX_`，读后者会让项按纵向偏移摆，
+而 `scroll_x` 读回来明明在变——症状是「横着拖不动，数字却在动」。
+
+同一个属性名在两轴上指同一件事，所以没有第二套名字：`row_height` 在横向是
+**项宽**、`rowGap` 是项间距、`scroll` 是**主轴**偏移（横向列表写
+`scroll = 240` 就是横滚 240，不必换成 `scroll_x`）。
+
+**`orientation` 必须写进基类那一份。** `View` 已经有这个成员，`RecyclerView`
+不能另立一个同名的：脚本赋值会落在子类那个上，而 `View::getProperty` 读的是
+基类那个——症状是「设了横向，读回来还是纵向，但画面确实是横向的」。`setProperty`
+截住赋值时一定要自己把成员写回去。这条由 `check_ui.py` 的
+`h_orientation` / `h_vertical_off` 两条守着：只验前者的实现能通过，而一个
+「读回横向、布局照旧纵向」的实现会在第二条上露馅。
+
+**横向的判据不能只看 `scrollable_x`。** 还要看纵向**没有**溢出
+（`h_vertical_off:False|True`）：项在横向上会铺满交叉轴，纵向本来就没东西可滚；
+一个把主轴算反的实现会让两边同时为真。
 
 **滚动条是浮层，不占布局。** 它横向压在最右边那 10px 上（`ScrollBarStyle`
 的 `width`），鼠标不在控件里时不画。为什么不做成占位的（像 Win32 的
@@ -895,12 +936,14 @@ void onScrollChanged();      // 自己画内容的子类覆写成只 invalidate(
 |---|---|
 | 平时 | 不画，不占位 |
 | 鼠标进入控件 | 浮出来（`barShown_`） |
-| 鼠标离开 | 延时 `hideDelayMs`（3000）后消失 |
+| 鼠标离开 | 立刻收起（`hideDelayMs` 默认 0） |
 | 悬停滑块 | 滑块从 6px 加粗到 9px（轨道不变粗） |
 | 点轨道空白 | 向点击方向翻一页 |
 
-**只有 `scrollBarReserve()` 那点宽度是让出来的**，且它只按「内容是否溢出」算
-（不随悬停变），否则条子一浮出来整屏文字就重排。
+**`scrollBarReserve()` 恒返回 0**：滚动条纯浮层。早先它按「内容是否溢出」让出
+`margin + width`，后果是屏幕右边缘留一条永远空着的缝，而且内容「刚好溢出」时
+让位量一变、末字当场左跳一格。保留这个函数是给子类留一个覆写点（比如带固定
+表头的表格），而不是让它现在有值。
 
 **`hideDelayMs` 的定时器不能取消**（`Window::after` 没有返回 id），所以延时
 回调带一个单调递增的 `hideGeneration_` 序号：醒来时序号已经过了就什么都不做。

@@ -1598,18 +1598,48 @@ class ScrollView : public View {
 // 一个 View」：两套绘制路径最终一定会在某个细节上分叉（行内边距、省略号、
 // 悬停底色），而分叉的症状是「有工厂的列表与没工厂的列表行高不一样」。
 //
+// ── RecyclerView：按可见窗口回收复用的项视图 ──
+//
+// 照 Android 的 `RecyclerView`，但**没有 LayoutManager 那一层**：轴向就是
+// `orientation`，横向与纵向走同一份代码。
+//
+// 早先回收池长在 `ListView` 里，于是「横向列表」只能靠 `ScrollView` 拼一个
+// 横排容器——内容一多就得整排都建出来，回收那套完全用不上。而回收与轴向
+// 其实没有关系：一屏能看见几个，就只需要几个。所以池子上移到这一层，
+// 轴向只影响三处几何（见 `itemExtent` / `windowStart` / `crossExtent`）。
+//
+// ── 与 Android 的对应 ──
+//
+//   countSource  → getItemCount()
+//   itemSource   → getItem(position)
+//   rowFactory   → onCreateViewHolder(parent, viewType)
+//   rowBinder    → onBindViewHolder(holder, position)
+//   rowRecycler  → onViewRecycled(holder)
+//   notifyDataSetChanged() → notifyDataSetChanged()
+//   orientation  → LinearLayoutManager 的朝向
+//
+// 差别只有一处：Android 的 ViewHolder 包着项视图，这里项视图本身就是那个
+// holder——它已经带齐「一个 View 的全部能力」，再包一层只是多一层间接。
+//
+// ── 名字为什么还带 row ──
+//
+// `rowCount` / `rowRect` / `live_rows` 这些名字在 `ListView` 上已经是公开
+// 约定（示例、测试、文档都在用）。横向时「一行」读起来别扭一点，但换一套
+// 名字意味着同一件事有两个叫法，而使用者要在「列表的行」与「列表的项」之间
+// 来回翻译。轴向是属性，词表不跟着变。
+//
 // ── 滚动交给 ScrollView ──
 //
-// 滚动量、滚动条、滚轮、悬停显隐全是基类的；这里只剩「哪几行该在池子里」
-// 与「点到第几行」。
-class ListView : public ScrollView {
+// 滚动量、滚动条、滚轮、悬停显隐全是 `ScrollView` 的；这里只剩「哪几项该在
+// 池子里」与「点到第几项」。
+class RecyclerView : public ScrollView {
  public:
-  ListView();
-  const char* kind() const override { return "list"; }
+  RecyclerView();
   bool takesFocus() const override { return true; }
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
   int contentHeight() const override;
+  int contentWidth() const override;
   bool setProperty(const std::string& name, const Value& value) override;
   Value getProperty(const std::string& name) const override;
   bool dispatchMouseDown(int windowX, int windowY) override;
@@ -1617,9 +1647,10 @@ class ListView : public ScrollView {
   void dispatchMouseMove(int windowX, int windowY) override;
   void dispatchMouseLeave() override;
   bool dispatchKey(const std::string& key) override;
-  // 子视图（行视图）的位置含滚动量，所以滚动时必须重排，不能只重画。
+  // 子视图（项视图）的位置含滚动量，所以滚动时必须重排，不能只重画。
   void onScrollChanged() override;
   int wheelStep() const override;
+  void layoutChildren(const Rect& content) override;
 
   // ── 数据源（适配器）──
   //
@@ -1632,106 +1663,164 @@ class ListView : public ScrollView {
   CountSource countSource;
   ItemSource itemSource;
 
-  // 行视图工厂：`(index) → View`。为空时由列表造一个 Label 当行视图
-  // （不是自己画文字——两条绘制路径最终一定会分叉）。
+  // 项视图工厂：`(index) → View`。为空时由子类造默认视图（`ListView` 造
+  // 一个 Label、`TreeView` 造它自己的行）。
   //
   // 参数带 index 是刻意的：只造一次「模板」再复制能省一点，但脚本侧没有
   // clone，而「按 index 造」让「奇偶行底色不同」这类需求不必额外绕路。
   RowFactory rowFactory;
-  // 绑定：`(view, index, item)`。每条数据被绑到某个行视图上时调一次。
+  // 绑定：`(view, index, item)`。每条数据被绑到某个项视图上时调一次。
   RowBinder rowBinder;
-  // 行被回收（滚出视口）时的通知：`(view, index)`。清理「这条曾经显示过
+  // 项被回收（滚出视口）时的通知：`(view, index)`。清理「这条曾经显示过
   // 什么」用（比如取消一个还没回来的异步图标）。
   RowRecycler rowRecycler;
 
+  // 主轴方向用基类的 `orientation`，**不要**在这里再声明一个同名成员：
+  // 两个字段时脚本写 `orientation = "horizontal"` 设的是子类那份，而
+  // `View::getProperty` 读的是基类那份——症状是「设了横向、读回来是纵向，
+  // 但画面确实是横向的」。
+  //
+  // 横向时 `rowHeight` 是每项的**宽度**、`rowGap` 是项之间的间距——同一个
+  // 属性名在两轴上是同一件事（沿主轴的项长），不必两套名字。
   int selected = -1;
   int rowHeight = 30;
+  // 交叉轴上每项的留白（纵向列表里是左右内缩，横向列表里是上下内留）。
   int listPadX = 12;
+  // 主轴方向项与项之间的间距。
+  int rowGap = 0;
   Handler onSelect;
   Handler onActivate;
 
   // ── 回收池（照 RecyclerView 的「可见窗口」）──
   //
-  // `rowCount()` 条数据，页面里只存在 `holders_` 里这几个行视图。滚动时
+  // `rowCount()` 条数据，页面里只存在 `holders_` 里这几个项视图。滚动时
   // 视口外的池子成员换绑成新行号——对象的子视图与状态被复用，不再反复建树。
   int rowCount() const;
   // 某一项的数据（没有适配器时是 `items` 里那句文本）。
   Value itemAt(int index) const;
-  // 此刻真正存在的行视图数（= 视口内可见行 + 两端各一个缓冲）。
+  // 此刻真正存在的项视图数（= 视口内可见项 + 两端各一个缓冲）。
   int liveRowViews() const { return static_cast<int>(holders_.size()); }
-  // 第 index 条数据此刻绑在哪个行视图上；没绑返回空。
+  // 第 index 条数据此刻绑在哪个项视图上；没绑返回空。
   ViewPtr rowViewAt(int index) const;
   // 数据变了：条数可能变、内容可能需要重绑。
   void notifyDataSetChanged();
-  // 行视图在子视图里的布局。`ListView` 覆写它——内容高度由 `contentHeight()`
-  // 回答，不是「所有子视图的外接矩形」（池子里只有可见那几条）。
-  void layoutChildren(const Rect& content) override;
 
  protected:
-  // ── 行数据（给子类复用）──
+  // ── 轴向几何 ──
+  //
+  // 三个函数把「纵向 / 横向」的差别收在一处，其余代码对轴向无感。一个
+  // `if (horizontal)` 散落在十几处的话，加第三种轴向（网格）时每一处都要
+  // 重新看一遍。
+  bool horizontal() const { return orientation == Orientation::kHorizontal; }
+  // 视口在主轴上有多长（纵向是高度、横向是宽度）。
+  int mainViewport() const;
+  // 项在主轴上的长度（含 `rowGap`）。
+  int itemPitch() const;
+  // 项在交叉轴上的长度：纵向是行高、横向是视口宽度。
+  int crossExtent() const;
+  // 主轴坐标（不含视口起点）：项 i 的起点。
+  int itemMainPos(int index) const;
+  // 主轴方向的滚动量：纵向是 `scrollOffset()`、横向是 `scrollOffsetX()`。
+  // 所有几何与窗口计算都必须走它，否则横向列表会拿纵向偏移去摆项（症状：
+  // 横着拖不动，而 `scroll_x` 读回来明明在变）。
+  int mainOffset() const { return horizontal() ? scrollOffsetX() : scrollOffset(); }
+  void setMainOffset(int offset) {
+    if (horizontal()) {
+      setScrollOffsetX(offset);
+    } else {
+      setScrollOffset(offset);
+    }
+  }
+  // 主轴方向可滚动的最大值（纵向 `maxScroll()`、横向 `maxScrollX()`）。
+  int maxMainScroll() const { return horizontal() ? maxScrollX() : maxScroll(); }
+  // 窗口坐标 → 主轴坐标（相对视口起点，含滚动量）。
+  int mainCoordOf(int windowX, int windowY) const;
+  // 交叉轴坐标（相对视口起点）。
+  int crossCoordOf(int windowX, int windowY) const;
+
+  // ── 项数据（给子类复用）──
   //
   // 树把「缩进字符串 → 可见行」摊平之后，用这同一套池子：它只覆写
-  // `rowCount` / `itemAt` / 行视图的造法与绑定。
+  // `rowCountImpl` / `itemImpl` / 项视图的造法与绑定。
   virtual int rowCountImpl() const;
   virtual Value itemImpl(int index) const;
-  // 行视图怎么造、怎么绑、回收时怎么清。默认实现对应「只有文字」。
-  virtual ViewPtr createRowView(int index);
+  // 项视图怎么造、怎么绑、回收时怎么清。基类不造——由子类决定默认形状。
+  virtual ViewPtr createRowView(int index) = 0;
   virtual void bindRowView(const ViewPtr& view, int index, const Value& item);
   virtual void recycleRowView(const ViewPtr& view, int index);
-  // 点在某一行上返回行号（窗口坐标）。
+  // 造出来的项视图在主轴上的长度（设计值）。默认给 `rowHeight`；子类要
+  // 「一项更高」时覆写它，池子与内容长度都跟着走。
+  virtual int itemExtentHint(int index) const;
+  // 点在某项上返回下标（窗口坐标）；-1 = 不在任何项上。
   int rowAt(int windowX, int windowY) const;
-  // 「第 index 行在内容坐标系里的矩形」。
+  // 「第 index 项在内容坐标系里的矩形」。
   Rect rowRect(int index) const;
 
   // ── 点击的两半 ──
   //
-  // 列表的语义是「按下记下这一行，松开时若还在同一行就选中」。树的语义不同
+  // 列表的语义是「按下记下这一项，松开时若还在同一项就选中」。树的语义不同
   // （点箭头折叠、点已展开的节点折叠），所以拆成两个可以覆写的钩子，而不是
   // 让子类再写一遍 `dispatchMouseDown`——那会重复焦点、滚动条、按下态的
   // 一堆细节，而漏掉其中一条的症状是「树点得动但滚动条不再出现」。
   //
-  // 带窗口坐标：树的箭头判定要横坐标，而行号只说明「哪一行」。
+  // 带窗口坐标：树的箭头判定要横坐标，而下标只说明「哪一项」。
   virtual void onRowPressed(int row, int windowX, int windowY);
   virtual void onRowReleased(int row, int windowX, int windowY);
-  // 按下时的行号；-1 表示按在空白处。
+  // 按下时的下标；-1 表示按在空白处。
   int pressedRow() const { return pressedRow_; }
   // 子类（树）在按下时自行决定「这一下要不要改选中」。
   void setPressedRow(int row) { pressedRow_ = row; }
 
-  // 池子里的行视图按行号排序后的顺序（绘制顺序）。
+  // 池子里的项视图（绘制顺序）。
   const std::vector<ViewPtr>& holders() const { return holders_; }
-  // 让选中行滚进视口。子类（树）在折叠 / 键盘移动之后也要用它。
+  // 让选中项滚进视口。子类（树）在折叠 / 键盘移动之后也要用它。
   //
-  // virtual：树的 `selected` 是 items 下标，不是可见行号，算滚动位置要用
+  // virtual：树的 `selected` 是 items 下标，不是可见下标，算滚动位置要用
   // `visible_` 反查。
   virtual void ensureSelectedVisible();
 
-  // 指针此刻落在第几行；-1 = 不在任何行上。
+  // 指针此刻落在第几项；-1 = 不在任何项上。
   int hoverRow() const { return hoverRow_; }
 
-  // 行数据变了之后的重排入口（见 `onScrollChanged` 的注释）。
+  // 项数据变了之后的重排入口（见 `onScrollChanged` 的注释）。
   void requestLayoutInternal();
 
  private:
-  // 把行视图对齐到当前数据与滚动位置：不够就造、多了就回收。
+  // 把项视图对齐到当前数据与滚动位置：不够就造、多了就回收。
   void syncRows();
-  // 造一个行视图并套上列表给的尺寸约束。
+  // 造一个项视图并套上列表给的尺寸约束。
   ViewPtr buildRow(int index);
-  // 把行视图绑到第 index 条数据。
+  // 把项视图绑到第 index 条数据。
   void bindRow(const ViewPtr& view, int index);
-  // 回收一个行视图（摘掉子树、放回空闲池）。
+  // 回收一个项视图（摘掉子树、放回空闲池）。
   void releaseRow(const ViewPtr& view);
   // 选中项移动一格（键盘用）。
   void moveSelection(int next);
   int pressedRow_ = -1;
-  // 指针所在行（悬停药丸用）。空池子里没有意义，所以只在有行时更新。
+  // 指针所在项（悬停药丸用）。空池子里没有意义，所以只在有项时更新。
   int hoverRow_ = -1;
-  // 行视图 → 它现在绑的是第几条数据。
-  std::unordered_map<const View* , int> boundRows_;
-  // 已经建出来、正在使用的行视图（同时也是 children_）。
+  // 项视图 → 它现在绑的是第几条数据。
+  std::unordered_map<const View*, int> boundRows_;
+  // 已经建出来、正在使用的项视图（同时也是 children_）。
   std::vector<ViewPtr> holders_;
   // 回收下来暂时没用的空视图。换绑时优先从这里取，避免反复建树。
   std::vector<ViewPtr> spare_;
+};
+
+// 列表：一列「由使用者定义的行」，可选中、可滚动，行视图循环复用。
+//
+// 这一层只决定「一行长什么样」：没有工厂时造一个 `Label`，绑定就是把文本
+// 写进去。回收池、轴向、选中、滚动全在 `RecyclerView` 里——所以
+// `orientation = "horizontal"` 时它就是一个横向列表，行为与纵向逐条相同。
+class ListView : public RecyclerView {
+ public:
+  ListView();
+  const char* kind() const override { return "list"; }
+
+ protected:
+  // 没有工厂时的默认项视图：一个自动省略的 `Label`。
+  ViewPtr createRowView(int index) override;
+  void bindRowView(const ViewPtr& view, int index, const Value& item) override;
 };
 
 // 树：一行一个节点，缩进表示层级，可展开 / 折叠。
@@ -1751,16 +1840,21 @@ class ListView : public ScrollView {
 //
 // ── 树就是「行数会变的列表」──
 //
-// 用户要的第二条：树本来就该是一个自定义的列表。所以 `TreeView` 继承
-// `ListView`，复用它的行视图回收池、选中、点击、滚动——只覆写三件事：
+// 树本来就该是一个自定义的列表。所以 `TreeView` 继承 `RecyclerView`，复用
+// 它的项视图回收池、选中、点击、滚动——只覆写三件事：
 //
 //   * 行数从 `visible_` 来（折叠会改变它），不是适配器条数；
 //   * 一行里除了文字还要画缩进与折叠箭头；
 //   * 点箭头 / 点已展开的行要折叠，而且没有自定义工厂时也不该只画文本。
 //
-// 这样「树的行视图」也能是使用者自定义的子树（给它 `row_factory`），
+// 为什么直接继承 `RecyclerView` 而不是 `ListView`：`ListView` 那一层的
+// 全部内容是「没有工厂时造一个 Label，绑定就写文本」——树两样都要自己的
+// 版本，继承它等于把每个覆写点都覆盖掉，只剩一层空壳。共用的是回收池与
+// 轴向，而那两样在 `RecyclerView` 里。
+//
+// 这样「树的项视图」也能是使用者自定义的子树（给它 `row_factory`），
 // 与列表同一条路。
-class TreeView : public ListView {
+class TreeView : public RecyclerView {
  public:
   TreeView();
   const char* kind() const override { return "tree"; }
@@ -1778,7 +1872,7 @@ class TreeView : public ListView {
   // 滚动条、按下态的细节，漏一条的症状是「树点得动但滚动条不再出现」。
   void onRowPressed(int row, int windowX, int windowY) override;
   void onRowReleased(int row, int windowX, int windowY) override;
-  // `items` / `selected` / `rowHeight` / `onSelect` 都从 `ListView` 继承：
+  // `items` / `selected` / `rowHeight` / `onSelect` 都从 `RecyclerView` 继承：
   // 树就是「行数由可见行决定」的列表，多一份同名成员会让两边的选中状态
   // 各走各的（读 `tree.selected` 与列表内部那个不是同一个数）。
   int indent = 18;
@@ -1804,8 +1898,9 @@ class TreeView : public ListView {
   // 绑定回调据此能找到自己的数据。
   int rowCountImpl() const override;
   Value itemImpl(int index) const override;
-  // 树的行视图：没有自定义工厂时由基类造一个只有文字的 Label，但缩进与
+  // 树的行视图：没有自定义工厂时造一个只有文字的 Label，但缩进与
   // 折叠箭头不画在行视图里（它们是树的骨架，画在 `drawSelf`）。
+  ViewPtr createRowView(int index) override;
   void bindRowView(const ViewPtr& view, int index, const Value& item) override;
 
  private:
@@ -1814,7 +1909,8 @@ class TreeView : public ListView {
   // 折叠箭头的横向范围（局部坐标）。点击它只折叠，不选中。
   Rect chevronRect(int visibleIndex) const;
   // 「文字从哪开始」：留白 + 每层缩进 + 箭头 + 图标（设计值）。
-  int rowLead(int visibleIndex) const;  void toggleRow(int index);
+  int rowLead(int visibleIndex) const;
+  void toggleRow(int index);
 
   // 每个「行号」一个展开标志。行号就是 items 的下标——脚本换掉 items 时
   // 一起重置，所以不会出现「下标留着、含义已经不是那一行」。

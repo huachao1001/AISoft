@@ -4,88 +4,62 @@
 
   ── 这个示例演示什么 ──
 
-  `ListView` 的适配器 + 行视图回收（照 Android 的 RecyclerView）：
+  `RecyclerView` 的适配器 + 项视图回收，**横向与纵向各一份**：
 
     * **数据**由脚本给（`count_source` / `item_source`），列表不持有整表；
-    * **行视图**由脚本给（`row_factory`，这里读 `assets/row.xml`）；
-    * **填数据**由脚本给（`on_bind`），列表只负责「哪一行显示哪条数据」。
+    * **项视图**由脚本给（`row_factory`，这里读 `assets/row.xml`）；
+    * **填数据**由脚本给（`on_bind`），列表只负责「哪一项显示哪条数据」。
 
   所以「一万条」与「十条」在内存与绘制上是同一件事：页面上永远只有视口里
-  那几个行视图，滚出去的被回收换绑。
+  那几个项视图，滚出去的被回收换绑。
 
-  ── 为什么并排两份 ──
+  ── 为什么横竖各一份 ──
 
-  左边是「只看文字」的最简形态（`items` 一行一句）：不写工厂时列表自己造
-  一个 Label 当行视图，使用者一行回调都不用写。右边才是完整的适配器形态。
-  两者并排，读者一眼就看出「什么时候该写工厂」——而两份的滚动条、选中、
-  悬停是同一套实现，同屏对比本身就是判据。
+  横向与纵向在 `RecyclerView` 里是**同一份代码**，只差 `orientation` 一个
+  属性。并排放两份就是为了让读者一眼看见这件事：两边的滚动、选中、悬停、
+  回收池完全一致，没有哪一边是「另一个控件」。
+
+  左边纵向那份用 `items`（只需文字，不写工厂）；右边横向那份用 XML 模板 +
+  `on_bind`。这样同屏还能看出「什么时候该写工厂」——而两份的回收逻辑是同
+  一套，对比本身就是判据。
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7" padding="14" gap="10">
 
   <LinearLayout orientation="horizontal" width="match" gap="8" align="center">
     <TextView id="heading" textSize="16"
-              text="RecyclerView 式的列表：行视图按需创建、滚出即回收"/>
+              text="RecyclerView：横向与纵向同一套回收"/>
     <Tag id="counter" text=""/>
   </LinearLayout>
 
   <TextView id="status" width="match" textSize="12" foreground="#2563EB"
-            text="滚轮 / 拖动滚动条，看下面的行号在变而行视图数不变"/>
+            text="滚轮 / 拖动滚动条，看下面的项在变而项视图数不变"/>
 
   <Separator/>
 
-  <LinearLayout orientation="horizontal" width="match" weight="1" gap="12">
-
-    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-      <TextView text="items：只需文字" textSize="12" foreground="#666666"/>
-      <ListView id="plain" width="match" height="match"
-                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
-                borderRadius="6" rowHeight="30"/>
-    </LinearLayout>
-
-    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-      <TextView text="XML 行模板 + on_bind" textSize="12" foreground="#666666"/>
-      <ListView id="cards" width="match" height="match"
-                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
-                borderRadius="6" rowHeight="52"/>
-    </LinearLayout>
-
+  <!--
+    纵向：`items` 形态。不写工厂时列表自己造一个 Label 当项视图，使用者
+    一行回调都不用写。它同样走回收池——三百条也只建十几个。
+  -->
+  <LinearLayout orientation="vertical" width="match" weight="1" gap="6">
+    <TextView text="纵向：items（只需文字）" textSize="12" foreground="#666666"/>
+    <ListView id="plain" width="match" height="match"
+              background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+              borderRadius="6" rowHeight="30"/>
   </LinearLayout>
 
+  <Separator/>
+
   <!--
-    ── 横向滚动条 ──
-
-    上面两份只演示纵向。横向是同一个 `ScrollView` 的另一半：内容比视口宽时
-    底部浮出一条、指针离开就收起，而且**叠在内容上**，不占布局高度——所以
-    写 `height="64"` 时那 64 就是全部可用高度，条子不会把内容挤矮。
-
-    早先这里写不出横向溢出：`ScrollView` 量内容时给子视图的是视口宽度，横排
-    容器因此永远量不出比视口更宽。现在横向可滚动时按「无上限」量宽，这一条
-    才成立（见 `ScrollView::layoutChildren` 那段注释）。
+    横向：XML 行模板 + on_bind。`rowHeight` 在横向上是每项的**宽度**，
+    `rowGap` 是项之间的间距——同一个属性名在两轴上是同一件事（沿主轴的
+    项长），所以横向列表不需要另一套名字。
   -->
   <LinearLayout orientation="vertical" width="match" gap="6">
-    <TextView text="横向滚动：内容比视口宽，条子叠在底部" textSize="12"
+    <TextView text="横向：XML 行模板 + on_bind（rowHeight 是项宽）" textSize="12"
               foreground="#666666"/>
-    <ScrollView id="strip" width="match" height="64"
-                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
-                borderRadius="6">
-      <LinearLayout id="lane" orientation="horizontal" width="wrap"
-                    height="wrap" gap="8" padding="10">
-        <Tag text="第一天"/>
-        <Tag text="第二天"/>
-        <Tag text="第三天"/>
-        <Tag text="第四天"/>
-        <Tag text="第五天"/>
-        <Tag text="第六天"/>
-        <Tag text="第七天"/>
-        <Tag text="第八天"/>
-        <Tag text="第九天"/>
-        <Tag text="第十天"/>
-        <Tag text="第十一天"/>
-        <Tag text="第十二天"/>
-        <Tag text="第十三天"/>
-        <Tag text="第十四天"/>
-      </LinearLayout>
-    </ScrollView>
+    <ListView id="cards" width="match" height="104" orientation="horizontal"
+              background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+              borderRadius="6" rowHeight="200" rowGap="10" pad_x="12"/>
   </LinearLayout>
 
   <ButtonBar id="actions" width="match" centered="true">
