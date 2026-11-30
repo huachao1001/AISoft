@@ -4,7 +4,7 @@
 
   ── 这个示例演示什么 ──
 
-  `RecyclerView` 的适配器 + 项视图回收，**横向与纵向各一份**：
+  `RecyclerView` 的适配器 + 项视图回收，同屏三份形态：
 
     * **数据**由脚本给（`count_source` / `item_source`），列表不持有整表；
     * **项视图**由脚本给（`row_factory`，这里读 `assets/row.xml`）；
@@ -13,15 +13,16 @@
   所以「一万条」与「十条」在内存与绘制上是同一件事：页面上永远只有视口里
   那几个项视图，滚出去的被回收换绑。
 
-  ── 为什么横竖各一份 ──
+  ── 三份形态的关系 ──
+
+  上半并排的两份都是纵向：左边纯文字列表（`items`，不写工厂），右边是树。
+  树与列表共用同一套回收池、滚动、选中、悬停，差别只有「行数从哪来」与
+  「每行多画一段缩进」。下半那份是横向列表——`orientation` 只是属性，它与
+  上面两份走的是同一个 `RecyclerView`。
 
   横向与纵向在 `RecyclerView` 里是**同一份代码**，只差 `orientation` 一个
-  属性。并排放两份就是为了让读者一眼看见这件事：两边的滚动、选中、悬停、
-  回收池完全一致，没有哪一边是「另一个控件」。
-
-  左边纵向那份用 `items`（只需文字，不写工厂）；右边横向那份用 XML 模板 +
-  `on_bind`。这样同屏还能看出「什么时候该写工厂」——而两份的回收逻辑是同
-  一套，对比本身就是判据。
+  属性。并排放就是为了让读者一眼看见这件事：几边的滚动、选中、悬停、回收池
+  完全一致，没有哪一边是「另一个控件」。
 -->
 <LinearLayout orientation="vertical" background="#F7F7F7" padding="14" gap="10">
 
@@ -37,17 +38,33 @@
   <Separator/>
 
   <!--
-    纵向：`items` 形态。不写工厂时列表自己造一个 Label 当项视图，使用者
-    一行回调都不用写。它同样走回收池——三百条也只建十几个。
-  -->
-  <LinearLayout orientation="vertical" width="match" weight="1" gap="6">
-    <TextView text="纵向：items（只需文字）" textSize="12" foreground="#666666"/>
-    <ListView id="plain" width="match" height="match"
-              background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
-              borderRadius="6" rowHeight="30"/>
-  </LinearLayout>
+    ── 上半：三个「同一个 RecyclerView」的形态并排 ──
 
-  <Separator/>
+    左边是纯文字列表（`items`，不写工厂——库自己造一个 Label 当项视图）；
+    右边是树。树与列表**共用同一套回收池、滚动、选中、悬停**，差别只有两处：
+    行数来自「可见行」（折叠会改变它），以及每行多画一段缩进与折叠箭头。
+
+    把这两个并排放在这里，是为了让「树就是一个自定义的列表」这句话在画面上
+    成立：两边的滚动条粗细、悬停药丸、选中底色、回收池的大小完全一致。
+  -->
+  <LinearLayout orientation="horizontal" width="match" weight="1" gap="12">
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="纵向：items（只需文字）" textSize="12" foreground="#666666"/>
+      <ListView id="plain" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="30"/>
+    </LinearLayout>
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="树：同一个 RecyclerView（缩进 + 折叠）" textSize="12"
+                foreground="#666666"/>
+      <TreeView id="tree" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="28" padX="12" indent="18"/>
+    </LinearLayout>
+
+  </LinearLayout>
 
   <!--
     横向：XML 行模板 + on_bind。`rowHeight` 在横向上是每项的**宽度**，

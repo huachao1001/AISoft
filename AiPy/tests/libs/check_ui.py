@@ -2914,6 +2914,18 @@ print("ok")
              # 「读回纵向、布局却按横向算」两边矛盾而画面看着没错。
              'list_recycle.py': ['cards_count:10000',
                                  'plain_count:300',
+                                 # ── 树与列表是同一个 RecyclerView ──
+                                 #
+                                 # 默认折叠：`count` 是数据条数（15），
+                                 # `visible_count` 只剩根节点（1）。两者不同
+                                 # 正是「行数是派生出来的」。
+                                 'tree_count:15|1',
+                                 'tree_live_small:True',
+                                 # 树造自己的项视图（不是列表那个 Label 复用
+                                 # 同一份绘制），所以缩进与箭头不会画两遍。
+                                 'tree_row_kind:label',
+                                 'tree_expanded:15|15|True',
+                                 'tree_folded:1|True',
                                  'cards_orientation:horizontal',
                                  'plain_orientation:vertical',
                                  # 横向真的溢出了；纵向不该溢出（项铺满视口）。

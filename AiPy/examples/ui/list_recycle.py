@@ -141,6 +141,7 @@ class RecyclePage:
         self.status = root.find("status")
         self.counter = root.find("counter")
         self.plain = root.find("plain")
+        self.tree = root.find("tree")
         self.cards = root.find("cards")
         self.more = root.find("more")
         self.jump = root.find("jump")
@@ -153,6 +154,11 @@ class RecyclePage:
         # 自己造一个 Label 当项视图——它同样走回收池，只是「项长什么样」
         # 由库决定。
         self.plain.items = self.build_plain_rows(300)
+
+        # 右边那棵树：数据是带缩进的字符串（两个空格一级），与列表同一套
+        # 回收池。`expanded` 打开时按 selected 展开到那一行。
+        self.tree.items = self.build_tree_rows()
+        self.tree.on_select = lambda index: self.on_tree_pick(index)
 
         # 同样要包闭包（见文件头那段）。
         self.cards.on_select = lambda index: self.on_pick(index)
@@ -167,6 +173,25 @@ class RecyclePage:
             rows.append("第 " + str(i) + " 行（最简 items 形态）")
         return rows
 
+    def build_tree_rows(self):
+        # 树的层级就是「两个空格一级」的缩进字符串：不另设 depth 表，也不
+        # 要求脚本先造节点对象（本语言里没有可实例化的树节点类型）。
+        return ["项目",
+                "  源码",
+                "    main.py",
+                "    ui.py",
+                "    widgets",
+                "      list.cpp",
+                "      treeview.cpp",
+                "  资源",
+                "    logo.svg",
+                "    row.xml",
+                "  构建",
+                "    build",
+                "      demo",
+                "  文档",
+                "    README.md"]
+
     # ── 交互 ──
 
     def on_pick(self, index):
@@ -174,6 +199,12 @@ class RecyclePage:
 
     def on_open(self, index):
         self.status.text = "打开了第 " + str(index) + " 条（再点一次同一项）"
+
+    def on_tree_pick(self, index):
+        # 树的 `selected` 是 items 下标（不是可见行号），`text` 读回来是那
+        # 一行的标签（已去掉缩进）。
+        self.status.text = ("树选中第 " + str(index) + " 个节点：" +
+                            self.tree.text)
 
     def on_more(self):
         self.store.grow(500)
@@ -225,6 +256,37 @@ def run():
 
     print("cards_count:" + str(page.cards.count))
     print("plain_count:" + str(page.plain.count))
+
+    # ── 树与列表是同一个 RecyclerView ──
+    #
+    # 三条判据对应「树就是一个自定义的列表」这句话的三个部分：
+    #
+    #   * `tree_count` 是**可见行**数，不是 items 条数——折叠会改变它，这正是
+    #     树与原列表唯一的语义差别；
+    #   * `tree_live` 远小于可见行数：回收池在树里同样生效，不是「树就整棵
+    #     建出来」；
+    #   * `tree_row_kind` 是 label：没有自定义工厂时树造自己的项视图，不走
+    #     列表那个（否则缩进与箭头会画两遍）。
+    print("tree_count:" + str(page.tree.count) + "|" +
+          str(page.tree.visible_count))
+    print("tree_live_small:" + str(page.tree.live_rows < 20))
+    print("tree_row_kind:" + str(page.tree.row_view(0).kind))
+
+    # 展开全部之后可见行等于 items 条数：`count` 是数据条数、`visible_count`
+    # 是「此刻真的能看见几行」，两者在折叠状态下不同，展开后重合。这条就是
+    # 「行数是派生出来的」的判据——列表的 `count` 与它是一回事，树的不是。
+    page.tree.expanded = True
+    page.layout()
+    print("tree_expanded:" + str(page.tree.count) + "|" +
+          str(page.tree.visible_count) + "|" +
+          str(page.tree.count == page.tree.visible_count))
+    page.tree.expanded = False
+    page.layout()
+    print("tree_folded:" + str(page.tree.visible_count) + "|" +
+          str(page.tree.visible_count < page.tree.count))
+    # 让窗口开起来时树是展开的，观众一眼能看见层级。
+    page.tree.expanded = True
+    page.layout()
 
     # ── 横向与纵向是同一套实现 ──
     #
