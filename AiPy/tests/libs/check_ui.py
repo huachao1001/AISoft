@@ -2935,6 +2935,11 @@ print("ok")
                                  # 做不出来。退回字形时这里是 `glyph`，而画面
                                  # 上只是「灰线条」，脚本侧看不出来。
                                  'tree_icon_source:bitmap',
+                                 # 图标必须带透明区。壳图标从 HICON 转过来，
+                                 # 透明区一旦被写成不透光的黑，画面上就是
+                                 # 「文件夹贴了一张黑底」——而 `source` 仍是
+                                 # bitmap、尺寸也对，只有这一条能钉住。
+                                 'tree_icon_transparent:True',
                                  # 末行是文件（`README.md`），同样走 shell。
                                  'tree_file_icon:bitmap',
                                  'cards_orientation:horizontal',

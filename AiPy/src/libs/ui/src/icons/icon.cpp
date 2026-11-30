@@ -339,6 +339,11 @@ Icon::~Icon() = default;
 
 const char* Icon::sourceName() const { return iconSourceName(source_); }
 
+bool Icon::transparent() const {
+  if (source_ != Source::kBitmap || !image_) return false;
+  return native::imageHasTransparency(image_.get());
+}
+
 // ── 造型 ──
 
 IconPtr Icon::builtin(const std::string& name) {
@@ -478,8 +483,7 @@ IconPtr Icon::fromVector(std::vector<Path> paths, float gridWidth,
 }
 
 // 从解码好的位图造。
-IconPtr Icon::fromImage(std::shared_ptr<Image> image) {
-  if (!image) return IconPtr();
+IconPtr Icon::fromImage(std::shared_ptr<Image> image) {  if (!image) return IconPtr();
   std::shared_ptr<Icon> icon(new Icon());
   icon->source_ = Source::kBitmap;
   icon->intrinsic_ = native::imageSize(image.get());

@@ -158,6 +158,12 @@ int advanceText(const std::string& utf8, int pixelSize, bool bold);
 // 否则 `icon.cpp`（不认识 `Gdiplus::Bitmap`）没法安全地销毁它。
 std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size);
 Size imageSize(const Image* image);
+// 位图里是否有半透明 / 全透明的像素（alpha < 255）。
+//
+// 为什么需要它：壳图标从 HICON 转过来时，透明区一度被写成不透光的黑——图上
+// 看是「图标贴了一张黑底」，而 `source` 仍然是 `bitmap`、尺寸也对，脚本侧
+// 完全看不出。有了这一条，「透明区真的透明」就有了与渲染无关的判据。
+bool imageHasTransparency(const Image* image);
 
 // ── 系统外壳图标 ──
 //

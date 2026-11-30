@@ -17,6 +17,7 @@
 #include "platform/native.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -1116,44 +1117,148 @@ Size imageSize(const Image* image) {
   return Size{image->width, image->height};
 }
 
-// HICON → Image。图标带 alpha（文件夹那种彩色图标每像素都有透明度），
-// `Bitmap::FromHICON` 对只有 AND mask 的旧式图标会把透明区画成黑色，所以
-// 走「先画到 32bpp 位图上」这条路——与 AiUI 的 `bitmapFromIcon` 同一个理由。
+bool imageHasTransparency(const Image* image) {
+  if (image == nullptr || image->bitmap == nullptr) return false;
+  const int width = image->width;
+  const int height = image->height;
+  if (width <= 0 || height <= 0) return false;
+  Gdiplus::Rect lockRect(0, 0, width, height);
+  Gdiplus::BitmapData data{};
+  if (image->bitmap->LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                              PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+    return false;
+  }
+  bool found = false;
+  for (int y = 0; y < height && !found; ++y) {
+    const auto* row = static_cast<const std::uint8_t*>(data.Scan0) +
+                      static_cast<std::ptrdiff_t>(y) * data.Stride;
+    for (int x = 0; x < width; ++x) {
+      // BGRA 布局：第 4 个字节是 alpha。
+      if (row[static_cast<std::size_t>(x) * 4 + 3] != 255) {
+        found = true;
+        break;
+      }
+    }
+  }
+  image->bitmap->UnlockBits(&data);
+  return found;
+}
+
+// HICON → Image。
+//
+// ── 为什么不能直接 `Gdiplus::Bitmap(icon)` ──
+//
+// 那个构造走的是 `FromHICON`，它只读 color 位图、**不读 AND mask**。而 shell
+// 给的大部分图标是「24bpp color + 1bpp mask」的旧式位图，color 里透明区的
+// 像素是纯黑（0x000000）——于是透明区被画成一块黑的，整个图标看着像贴了张
+// 黑底。症状是「文件夹图标有一个黑色方块底」，而图标本身完全正确。
+//
+// 所以手工来：取 color 与 mask 两张位图，自己合成 alpha。
+//
+//   * color 里已经有非零 alpha（32bpp 图标）：直接用它；
+//   * 否则用 mask：白色位（非零）= 透明，其余补成不透明。
 std::shared_ptr<Image> imageFromIcon(HICON icon) {
   if (icon == nullptr) return nullptr;
+
+  ICONINFO info{};
+  if (!::GetIconInfo(icon, &info)) {
+    ::DestroyIcon(icon);
+    return nullptr;
+  }
+  auto releaseBitmaps = [&info] {
+    if (info.hbmColor != nullptr) ::DeleteObject(info.hbmColor);
+    if (info.hbmMask != nullptr) ::DeleteObject(info.hbmMask);
+  };
+
+  BITMAP header{};
+  if (info.hbmColor == nullptr ||
+      ::GetObject(info.hbmColor, sizeof(header), &header) == 0 ||
+      header.bmWidth <= 0 || header.bmHeight <= 0) {
+    releaseBitmaps();
+    ::DestroyIcon(icon);
+    return nullptr;
+  }
+
+  const int width = header.bmWidth;
+  const int height = header.bmHeight;
+  const std::size_t count = static_cast<std::size_t>(width) *
+                            static_cast<std::size_t>(height);
+
+  BITMAPINFO bitmapInfo{};
+  bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bitmapInfo.bmiHeader.biWidth = width;
+  bitmapInfo.bmiHeader.biHeight = -height;  // 负高度 = 自上而下
+  bitmapInfo.bmiHeader.biPlanes = 1;
+  bitmapInfo.bmiHeader.biBitCount = 32;
+  bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+  std::vector<std::uint32_t> pixels(count, 0);
+  HDC screen = ::GetDC(nullptr);
+  const int got = ::GetDIBits(screen, info.hbmColor, 0, height, pixels.data(),
+                              &bitmapInfo, DIB_RGB_COLORS);
+
+  std::vector<std::uint32_t> mask;
+  if (info.hbmMask != nullptr) {
+    mask.assign(count, 0);
+    ::GetDIBits(screen, info.hbmMask, 0, height, mask.data(), &bitmapInfo,
+                DIB_RGB_COLORS);
+  }
+  ::ReleaseDC(nullptr, screen);
+  releaseBitmaps();
+  ::DestroyIcon(icon);
+
+  if (got != height) return nullptr;
+
+  // 有非零 alpha 说明图标自带透明信息；否则靠 mask 判断。
+  bool hasAlpha = false;
+  for (std::uint32_t pixel : pixels) {
+    if ((pixel >> 24) != 0) {
+      hasAlpha = true;
+      break;
+    }
+  }
+  if (!hasAlpha) {
+    for (std::size_t i = 0; i < count; ++i) {
+      const bool transparent = i < mask.size() && mask[i] != 0;
+      pixels[i] = transparent ? 0u : (pixels[i] | 0xFF000000u);
+    }
+  }
+
   std::shared_ptr<Image> image(new (std::nothrow) Image(),
                               [](Image* victim) {
                                 if (victim == nullptr) return;
                                 delete victim->bitmap;
                                 delete victim;
                               });
-  if (!image) {
-    ::DestroyIcon(icon);
-    return nullptr;
-  }
-  Gdiplus::Bitmap source(icon);
-  if (source.GetLastStatus() != Gdiplus::Ok) {
-    ::DestroyIcon(icon);
-    return nullptr;
-  }
-  const int width = static_cast<int>(source.GetWidth());
-  const int height = static_cast<int>(source.GetHeight());
-  image->bitmap = new Gdiplus::Bitmap(width, height, PixelFormat32bppPARGB);
+  if (!image) return nullptr;
+
+  // 用 `PixelFormat32bppARGB`（非预乘）：上面的像素是直通 alpha，
+  // 用 PARGB 会让 GDI+ 按「已预乘」去解释，半透明区偏亮。
+  image->bitmap = new Gdiplus::Bitmap(width, height, PixelFormat32bppARGB);
   if (image->bitmap == nullptr ||
       image->bitmap->GetLastStatus() != Gdiplus::Ok) {
     delete image->bitmap;
     image->bitmap = nullptr;
-    ::DestroyIcon(icon);
     return nullptr;
   }
-  {
-    Gdiplus::Graphics graphics(image->bitmap);
-    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
-    graphics.DrawImage(&source, 0, 0, width, height);
+
+  Gdiplus::Rect lockRect(0, 0, width, height);
+  Gdiplus::BitmapData data{};
+  if (image->bitmap->LockBits(&lockRect, Gdiplus::ImageLockModeWrite,
+                              PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+    return nullptr;
   }
+  for (int y = 0; y < height; ++y) {
+    auto* destination = static_cast<std::uint8_t*>(data.Scan0) +
+                        static_cast<std::ptrdiff_t>(y) * data.Stride;
+    std::memcpy(destination,
+                pixels.data() + static_cast<std::size_t>(y) * width,
+                static_cast<std::size_t>(width) * sizeof(std::uint32_t));
+  }
+  image->bitmap->UnlockBits(&data);
+
   image->width = width;
   image->height = height;
-  ::DestroyIcon(icon);
   return image;
 }
 
@@ -1287,6 +1392,7 @@ std::vector<int> runOffsets(const std::string&, int, bool) {
 std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }
 std::shared_ptr<Image> loadShellIcon(const std::string&, int) { return nullptr; }
 Size imageSize(const Image*) { return Size{}; }
+bool imageHasTransparency(const Image*) { return false; }
 void* platformIcon(const Image&) { return nullptr; }
 void* rasterizeIcon(const Icon&) { return nullptr; }
 void destroyPlatformIcon(void*) {}

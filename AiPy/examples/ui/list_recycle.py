@@ -330,6 +330,10 @@ def run():
     # 这一段必须在树**展开之后**：折叠时只有根节点可见，末行查不到。
     tree_row0 = page.tree.row_view(0)
     print("tree_icon_source:" + tree_row0.find("icon").icon.source)
+    # 图标必须带透明区：壳图标从 HICON 转过来，透明区一旦被写成不透光的黑，
+    # 画面上就是「文件夹贴了一张黑底」，而 `source` 仍是 bitmap、尺寸也对。
+    print("tree_icon_transparent:" +
+          str(tree_row0.find("icon").icon.transparent))
 
     # 最后一行是 `README.md`（文件），它的图标必须是文件而不是文件夹。
     #

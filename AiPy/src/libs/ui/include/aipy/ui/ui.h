@@ -1042,6 +1042,12 @@ class Icon {
   // 填充」只有它能断言。`fill="none"` 写在根元素上被漏掉时，画面上是一个
   // 实心黑块——文件本身完全正确，看不出是解析的问题。
   bool stroke() const { return source_ == Source::kVector && stroke_; }
+  // 位图里是否有透明像素（alpha < 255）。非位图恒为 `false`。
+  //
+  // 为什么暴露它：壳图标从 HICON 转过来时，透明区一度被写成不透光的黑，
+  // 画面上是「图标贴了一张黑底」。而 `source` 仍是 `bitmap`、尺寸也对，
+  // 脚本侧完全看不出区别——只有这一条能把那种退化钉住。
+  bool transparent() const;
   // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
   const char* sourceName() const;
 

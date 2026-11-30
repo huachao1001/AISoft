@@ -1286,6 +1286,16 @@ const PropertyEntry kIconProperties[] = {
        return Value(box->icon->stroke());
      },
      nullptr},
+    // 位图里是否有透明像素。壳图标（`ui.icon("folder")`）从 HICON 转过来，
+    // 透明区一度被写成不透光的黑——画面上是「图标贴了一张黑底」，而
+    // `source` 仍是 `bitmap`、尺寸也对，只有这一条能钉住那种退化。
+    {"transparent",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(false);
+       return Value(box->icon->transparent());
+     },
+     nullptr},
     {nullptr, nullptr, nullptr},
 };
 
