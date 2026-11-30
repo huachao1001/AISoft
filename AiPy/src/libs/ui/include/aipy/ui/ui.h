@@ -41,6 +41,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace aipy {
@@ -474,6 +475,22 @@ using IconPtr = std::shared_ptr<Icon>;
 //   按键事件 → [name]      （"Backspace" / "Return" / "Escape" ...）
 //   无参事件 → None
 using Handler = std::function<void(const Value&)>;
+
+// ── 列表的数据源回调 ──
+//
+// 与 `Handler` 分开放：`Handler` 是「发生了某件事」，而这几个是「问你要一个
+// 值」。返回值让它们必须另立形状——`void(const Value&)` 表达不了「第 n 条
+// 是什么」。
+//
+// 为什么不像 AiUI 那样定义一个 `RowAdapter` 抽象类：脚本里没有可实例化的
+// 类（`class X(Activity)` 是另一条展开路径），所以适配器只能由 C++ 侧实现
+// 或由几个函数值拼出来。函数值是脚本里唯一存在的「可调用对象」。
+using CountSource = std::function<int()>;
+using ItemSource = std::function<Value(int index)>;
+using RowFactory = std::function<ViewPtr(int index)>;
+using RowBinder =
+    std::function<void(const ViewPtr& view, int index, const Value& item)>;
+using RowRecycler = std::function<void(const ViewPtr& view, int index)>;
 
 // ── Painter：脚本自定义绘制的入口 ──
 //
@@ -1538,19 +1555,45 @@ class ScrollView : public View {
   int dragGrab_ = 0;
 };
 
-// 列表：一列文本行，可选中、可滚动。
+// 列表：一列「由使用者定义的行」，可选中、可滚动，行视图循环复用。
 //
-// ── 为什么不是 ListView + Adapter ──
+// ── 为什么改成适配器 + 回收池（照 Android RecyclerView）──
 //
-// AiUI 的适配器模式是为了「几千行按需供数」。脚本层的列表通常几十行，
-// 而适配器在脚本里没有函数类型可用（`Value` 没有函数值）。所以这里直接
-// 收一个字符串列表，行号解析在 C++ 侧——脚本写 `lst.items = rows` 就够了。
+// 早先这里收一个字符串数组，每行由 `drawSelf` 画一行文本。两种需求它都
+// 满足不了：
+//
+//   * 「每行长得不一样」——头像 + 两行文字 + 右侧徽标，`items` 装不下；
+//   * 「几万行」——字符串数组要整份持在内存里，而且每次都逐行量文本。
+//
+// RecyclerView 的答案是把「数据」与「行视图」分开：
+//
+//   * `countSource` / `itemSource` 回答「多少条」「第 n 条是什么」（只给数据，
+//     不给视图）；
+//   * `rowFactory` 造行视图（可以是 XML 建出来的一棵子树）；
+//   * 列表只持有一屏能看见的那几个行视图，滚出视口就**回收换绑**下一条。
+//
+// 于是无论多少行，页面上同时存在的行视图都只有「视口高 / 行高 + 2」个。
+//
+// ── 行视图怎么被填数据 ──
+//
+// 工厂造出来的行视图只是一个空壳（比如 `<LinearLayout>` 里放了标签和图片）。
+// 列表在绑定的时候调 `rowBinder`（脚本侧是 `on_bind(view, index, item)`），
+// 由使用者自己把数据摊进去。**为什么不像 RecyclerView 那样约定 ViewHolder 类**：
+// 脚本里没有可实例化的类，也没有函数值以外的泛型；给一个「绑定回调」是最小
+// 且够用的形态，而它恰好也对齐 Android 的 `onBindViewHolder(holder, pos)`。
+//
+// ── 兼容「只有文字」的旧写法 ──
+//
+// 没有工厂时列表造一个 `Label` 当行视图，由基类负责绘制——而不是在
+// `drawSelf` 里自己画文字。这条路径不是遗留包袱，它是「最简列表」的正当
+// 形态：一行文字不该逼使用者写一个工厂加一个绑定。为什么统一成「每行总是
+// 一个 View」：两套绘制路径最终一定会在某个细节上分叉（行内边距、省略号、
+// 悬停底色），而分叉的症状是「有工厂的列表与没工厂的列表行高不一样」。
 //
 // ── 滚动交给 ScrollView ──
 //
-// 行区、滚动量、滚动条、滚轮全是基类的；这里只剩「怎么画一行」与「点到第
-// 几行」。早先它自己存了一个 `scroll_` 并画了一条 4px 的细条——同一个库里
-// 两套滚动实现，症状是列表的条比树的条细一档、且鼠标移上去不会变粗。
+// 滚动量、滚动条、滚轮、悬停显隐全是基类的；这里只剩「哪几行该在池子里」
+// 与「点到第几行」。
 class ListView : public ScrollView {
  public:
   ListView();
@@ -1563,23 +1606,124 @@ class ListView : public ScrollView {
   Value getProperty(const std::string& name) const override;
   bool dispatchMouseDown(int windowX, int windowY) override;
   bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
   bool dispatchKey(const std::string& key) override;
+  // 子视图（行视图）的位置含滚动量，所以滚动时必须重排，不能只重画。
+  void onScrollChanged() override;
+  int wheelStep() const override;
 
+  // ── 数据源（适配器）──
+  //
+  // 两者都给时适配器赢。`items` 是「只有文字」的简写形态：设了它就等价于
+  // 一个只回答条数的适配器。
+  //
+  // 为什么回调是这套类型而不是 `Handler`：`Handler` 是**事件**（`void(const
+  // Value&)`），没有返回值。数据源必须回答「第 n 条是什么」，所以形状不同。
   std::vector<std::string> items;
+  CountSource countSource;
+  ItemSource itemSource;
+
+  // 行视图工厂：`(index) → View`。为空时由列表造一个 Label 当行视图
+  // （不是自己画文字——两条绘制路径最终一定会分叉）。
+  //
+  // 参数带 index 是刻意的：只造一次「模板」再复制能省一点，但脚本侧没有
+  // clone，而「按 index 造」让「奇偶行底色不同」这类需求不必额外绕路。
+  RowFactory rowFactory;
+  // 绑定：`(view, index, item)`。每条数据被绑到某个行视图上时调一次。
+  RowBinder rowBinder;
+  // 行被回收（滚出视口）时的通知：`(view, index)`。清理「这条曾经显示过
+  // 什么」用（比如取消一个还没回来的异步图标）。
+  RowRecycler rowRecycler;
+
   int selected = -1;
   int rowHeight = 30;
   int listPadX = 12;
   Handler onSelect;
   Handler onActivate;
 
+  // ── 回收池（照 RecyclerView 的「可见窗口」）──
+  //
+  // `rowCount()` 条数据，页面里只存在 `holders_` 里这几个行视图。滚动时
+  // 视口外的池子成员换绑成新行号——对象的子视图与状态被复用，不再反复建树。
+  int rowCount() const;
+  // 某一项的数据（没有适配器时是 `items` 里那句文本）。
+  Value itemAt(int index) const;
+  // 此刻真正存在的行视图数（= 视口内可见行 + 两端各一个缓冲）。
+  int liveRowViews() const { return static_cast<int>(holders_.size()); }
+  // 第 index 条数据此刻绑在哪个行视图上；没绑返回空。
+  ViewPtr rowViewAt(int index) const;
+  // 数据变了：条数可能变、内容可能需要重绑。
+  void notifyDataSetChanged();
+  // 行视图在子视图里的布局。`ListView` 覆写它——内容高度由 `contentHeight()`
+  // 回答，不是「所有子视图的外接矩形」（池子里只有可见那几条）。
+  void layoutChildren(const Rect& content) override;
+
  protected:
-  void onScrollChanged() override;
-  int wheelStep() const override;
+  // ── 行数据（给子类复用）──
+  //
+  // 树把「缩进字符串 → 可见行」摊平之后，用这同一套池子：它只覆写
+  // `rowCount` / `itemAt` / 行视图的造法与绑定。
+  virtual int rowCountImpl() const;
+  virtual Value itemImpl(int index) const;
+  // 行视图怎么造、怎么绑、回收时怎么清。默认实现对应「只有文字」。
+  virtual ViewPtr createRowView(int index);
+  virtual void bindRowView(const ViewPtr& view, int index, const Value& item);
+  virtual void recycleRowView(const ViewPtr& view, int index);
+  // 点在某一行上返回行号（窗口坐标）。
+  int rowAt(int windowX, int windowY) const;
+  // 「第 index 行在内容坐标系里的矩形」。
+  Rect rowRect(int index) const;
+
+  // ── 点击的两半 ──
+  //
+  // 列表的语义是「按下记下这一行，松开时若还在同一行就选中」。树的语义不同
+  // （点箭头折叠、点已展开的节点折叠），所以拆成两个可以覆写的钩子，而不是
+  // 让子类再写一遍 `dispatchMouseDown`——那会重复焦点、滚动条、按下态的
+  // 一堆细节，而漏掉其中一条的症状是「树点得动但滚动条不再出现」。
+  //
+  // 带窗口坐标：树的箭头判定要横坐标，而行号只说明「哪一行」。
+  virtual void onRowPressed(int row, int windowX, int windowY);
+  virtual void onRowReleased(int row, int windowX, int windowY);
+  // 按下时的行号；-1 表示按在空白处。
+  int pressedRow() const { return pressedRow_; }
+  // 子类（树）在按下时自行决定「这一下要不要改选中」。
+  void setPressedRow(int row) { pressedRow_ = row; }
+
+  // 池子里的行视图按行号排序后的顺序（绘制顺序）。
+  const std::vector<ViewPtr>& holders() const { return holders_; }
+  // 让选中行滚进视口。子类（树）在折叠 / 键盘移动之后也要用它。
+  //
+  // virtual：树的 `selected` 是 items 下标，不是可见行号，算滚动位置要用
+  // `visible_` 反查。
+  virtual void ensureSelectedVisible();
+
+  // 指针此刻落在第几行；-1 = 不在任何行上。
+  int hoverRow() const { return hoverRow_; }
+
+  // 行数据变了之后的重排入口（见 `onScrollChanged` 的注释）。
+  void requestLayoutInternal();
 
  private:
-  void ensureSelectedVisible();
-  int rowAt(int windowX, int windowY) const;
+  // 把行视图对齐到当前数据与滚动位置：不够就造、多了就回收。
+  void syncRows();
+  // 造一个行视图并套上列表给的尺寸约束。
+  ViewPtr buildRow(int index);
+  // 把行视图绑到第 index 条数据。
+  void bindRow(const ViewPtr& view, int index);
+  // 回收一个行视图（摘掉子树、放回空闲池）。
+  void releaseRow(const ViewPtr& view);
+  // 选中项移动一格（键盘用）。
+  void moveSelection(int next);
   int pressedRow_ = -1;
+  // 指针所在行（悬停药丸用）。空池子里没有意义，所以只在有行时更新。
+  int hoverRow_ = -1;
+  // 行视图 → 它现在绑的是第几条数据。
+  std::unordered_map<const View* , int> boundRows_;
+  // 已经建出来、正在使用的行视图（同时也是 children_）。
+  std::vector<ViewPtr> holders_;
+  // 回收下来暂时没用的空视图。换绑时优先从这里取，避免反复建树。
+  std::vector<ViewPtr> spare_;
 };
 
 // 树：一行一个节点，缩进表示层级，可展开 / 折叠。
@@ -1596,30 +1740,41 @@ class ListView : public ScrollView {
 //
 // 每 **两个空格** 一级（一个制表符也算一级）。多行文本不做（树的标签本来就是
 // 一行）。
-class TreeView : public ScrollView {
+//
+// ── 树就是「行数会变的列表」──
+//
+// 用户要的第二条：树本来就该是一个自定义的列表。所以 `TreeView` 继承
+// `ListView`，复用它的行视图回收池、选中、点击、滚动——只覆写三件事：
+//
+//   * 行数从 `visible_` 来（折叠会改变它），不是适配器条数；
+//   * 一行里除了文字还要画缩进与折叠箭头；
+//   * 点箭头 / 点已展开的行要折叠，而且没有自定义工厂时也不该只画文本。
+//
+// 这样「树的行视图」也能是使用者自定义的子树（给它 `row_factory`），
+// 与列表同一条路。
+class TreeView : public ListView {
  public:
   TreeView();
   const char* kind() const override { return "tree"; }
-  bool takesFocus() const override { return true; }
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
-  int contentHeight() const override;
   int contentWidth() const override;
   bool setProperty(const std::string& name, const Value& value) override;
   Value getProperty(const std::string& name) const override;
-  bool dispatchMouseDown(int windowX, int windowY) override;
-  bool dispatchMouseUp(int windowX, int windowY) override;
-  void dispatchMouseMove(int windowX, int windowY) override;
-  void dispatchMouseLeave() override;
   bool dispatchKey(const std::string& key) override;
-
-  // 每一行一个字符串，前导空格表示层级。
-  std::vector<std::string> items;
-  int selected = -1;
-  int rowHeight = 30;
+  // 树的 `selected` 是 items 下标（不是可见行号），滚动位置要反查。
+  void ensureSelectedVisible() override;
+  int wheelStep() const override;
+  // 树的按下语义与列表不同（点箭头折叠、点已展开的节点折叠），所以覆写
+  // 列表留的两个钩子，而不是重写整个 `dispatchMouseDown`——那会重复焦点、
+  // 滚动条、按下态的细节，漏一条的症状是「树点得动但滚动条不再出现」。
+  void onRowPressed(int row, int windowX, int windowY) override;
+  void onRowReleased(int row, int windowX, int windowY) override;
+  // `items` / `selected` / `rowHeight` / `onSelect` 都从 `ListView` 继承：
+  // 树就是「行数由可见行决定」的列表，多一份同名成员会让两边的选中状态
+  // 各走各的（读 `tree.selected` 与列表内部那个不是同一个数）。
   int indent = 18;
   int treePadX = 12;
-  Handler onSelect;
 
   // 第 index 行的层级（0 = 根）、去掉缩进后的标签。
   int depthOf(int index) const;
@@ -1634,18 +1789,24 @@ class TreeView : public ScrollView {
   void collapseAll();
 
  protected:
-  void onScrollChanged() override;
-  int wheelStep() const override;
+  // ── 覆写 ListView 的行数据入口 ──
+  //
+  // 行号是**可见行**的序号（0..visible_.size()-1），不是 items 的下标——
+  // 折叠之后两者不同。`itemImpl` 给出去的值是原始 items 下标（字符串），
+  // 绑定回调据此能找到自己的数据。
+  int rowCountImpl() const override;
+  Value itemImpl(int index) const override;
+  // 树的行视图：没有自定义工厂时由基类造一个只有文字的 Label，但缩进与
+  // 折叠箭头不画在行视图里（它们是树的骨架，画在 `drawSelf`）。
+  void bindRowView(const ViewPtr& view, int index, const Value& item) override;
 
  private:
   // 可见行变了（items / 折叠状态 / 尺寸变化）后重算一遍。
   void rebuildRows();
-  void ensureSelectedVisible();
-  int rowAt(int windowX, int windowY) const;
   // 折叠箭头的横向范围（局部坐标）。点击它只折叠，不选中。
   Rect chevronRect(int visibleIndex) const;
-  Rect rowRect(int visibleIndex) const;
-  void toggleRow(int index);
+  // 「文字从哪开始」：留白 + 每层缩进 + 箭头 + 图标（设计值）。
+  int rowLead(int visibleIndex) const;  void toggleRow(int index);
 
   // 每个「行号」一个展开标志。行号就是 items 的下标——脚本换掉 items 时
   // 一起重置，所以不会出现「下标留着、含义已经不是那一行」。
@@ -1654,8 +1815,6 @@ class TreeView : public ScrollView {
   // 可见行的最长宽度（缓存）。逐行量文本在长列表里很贵，而它只在 items /
   // 折叠状态变化时才变。
   mutable int contentWidthCache_ = -1;
-  int hotRow_ = -1;
-  int pressedRow_ = -1;
   // `expanded` 属性最近一次的值。`items` 换了之后按它重置——XML 里属性的
   // 书写顺序不该决定结果，而「先 expanded 后 items」是最自然的写法。
   bool expandDefault_ = false;

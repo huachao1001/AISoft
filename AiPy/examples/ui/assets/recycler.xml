@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `list_recycle.py` 的主布局。
+
+  ── 这个示例演示什么 ──
+
+  `ListView` 的适配器 + 行视图回收（照 Android 的 RecyclerView）：
+
+    * **数据**由脚本给（`count_source` / `item_source`），列表不持有整表；
+    * **行视图**由脚本给（`row_factory`，这里读 `assets/row.xml`）；
+    * **填数据**由脚本给（`on_bind`），列表只负责「哪一行显示哪条数据」。
+
+  所以「一万条」与「十条」在内存与绘制上是同一件事：页面上永远只有视口里
+  那几个行视图，滚出去的被回收换绑。
+
+  ── 为什么并排两份 ──
+
+  左边是「只看文字」的最简形态（`items` 一行一句）：不写工厂时列表自己造
+  一个 Label 当行视图，使用者一行回调都不用写。右边才是完整的适配器形态。
+  两者并排，读者一眼就看出「什么时候该写工厂」——而两份的滚动条、选中、
+  悬停是同一套实现，同屏对比本身就是判据。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7" padding="14" gap="10">
+
+  <LinearLayout orientation="horizontal" width="match" gap="8" align="center">
+    <TextView id="heading" textSize="16"
+              text="RecyclerView 式的列表：行视图按需创建、滚出即回收"/>
+    <Tag id="counter" text=""/>
+  </LinearLayout>
+
+  <TextView id="status" width="match" textSize="12" foreground="#2563EB"
+            text="滚轮 / 拖动滚动条，看下面的行号在变而行视图数不变"/>
+
+  <Separator/>
+
+  <LinearLayout orientation="horizontal" width="match" weight="1" gap="12">
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="items：只需文字" textSize="12" foreground="#666666"/>
+      <ListView id="plain" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="30"/>
+    </LinearLayout>
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="XML 行模板 + on_bind" textSize="12" foreground="#666666"/>
+      <ListView id="cards" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="52"/>
+    </LinearLayout>
+
+  </LinearLayout>
+
+  <ButtonBar id="actions" width="match" centered="true">
+    <Button id="more" text="追加 500 条" width="140" height="32"/>
+    <Button id="jump" text="跳到第 9000 条" width="150" height="32"/>
+    <Button id="shrink" text="缩到 50 条" width="130" height="32"/>
+  </ButtonBar>
+
+</LinearLayout>

@@ -33,9 +33,7 @@ namespace {
 
 struct ViewBox {
   ViewPtr view;
-};
-
-struct WindowBox {
+};struct WindowBox {
   std::shared_ptr<Window> window;
 };
 
@@ -72,18 +70,41 @@ Canvas* canvasOf(const Value& self) {
 //
 // 脚本传进来的是函数值，UI 线程同步调用。拿不到 Program 时（在脚本外调用）
 // 直接跳过——报错也没有环境能交代。
-Handler wrapHandler(const Value& fn) {
-  if (!isFunction(fn) && !isBuiltinFunction(fn)) return Handler();
-  return [fn](const Value& argument) {
-    const vm::Program* program = vm::currentProgram();
-    if (program == nullptr) return;
-    const vm::Result result = vm::Machine().callValue(*program, fn, {argument});
-    if (!result.failed) return;
-    // 回调里抛出的异常不会向外传播：UI 线程不是脚本的调用栈，抛出去也没有
-    // except 能接。报出来是唯一能做的事。
-    diagnose("ui: callback failed: " + result.error);
-  };
+
+bool isCallable(const Value& fn) {
+  return isFunction(fn) || isBuiltinFunction(fn);
 }
+
+// 调一次脚本函数值；失败时报出来（UI 线程不是脚本调用栈，抛不出去）。
+Value callScript(const Value& fn, const std::vector<Value>& args) {
+  const vm::Program* program = vm::currentProgram();
+  if (program == nullptr) return Value();
+  const vm::Result result = vm::Machine().callValue(*program, fn, args);
+  if (result.failed) {
+    diagnose("ui: callback failed: " + result.error);
+    return Value();
+  }
+  return result.value;
+}
+
+Handler wrapHandler(const Value& fn) {
+  if (!isCallable(fn)) return Handler();
+  return [fn](const Value& argument) { callScript(fn, {argument}); };
+}
+
+// ── 数据源回调 ──
+//
+// 与事件回调分开：它们有返回值，形状不同。见 `ui.h` 里那几个 `using` 的
+// 注释——`Handler` 是「发生了某件事」，这几个是「问你要一个值」。
+//
+// 定义放在 `wrapView` 后面：行工厂 / 绑定回调要把 View 包成脚本对象，而那
+// 两个符号在文件下半部分。声明在这里，定义在下面。
+
+CountSource wrapCount(const Value& fn);
+ItemSource wrapItem(const Value& fn);
+RowFactory wrapRowFactory(const Value& fn);
+RowBinder wrapRowBinder(const Value& fn);
+RowRecycler wrapRowRecycler(const Value& fn);
 
 // ── 属性表的通用形状 ──
 //
@@ -165,10 +186,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     }
   } else if (name == "on_select") {
     // 「选中了某一项」：列表、树与面包屑。
+    //
+    // 树已经继承 `ListView`，所以它走第一条分支就够了——再写一个
+    // `dynamic_cast<TreeView*>` 是死代码（永远轮不到），而重复分支将来会
+    // 有一部分被人改掉、另一部分忘了改。
     if (auto* list = dynamic_cast<ListView*>(view.get())) {
       list->onSelect = handler;
-    } else if (auto* tree = dynamic_cast<TreeView*>(view.get())) {
-      tree->onSelect = handler;
     } else if (auto* crumb = dynamic_cast<Breadcrumb*>(view.get())) {
       crumb->onSelect = handler;
     } else {
@@ -180,6 +203,20 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* list = dynamic_cast<ListView*>(view.get());
     if (list == nullptr) return false;
     list->onActivate = handler;
+  } else if (name == "on_bind") {
+    // 行视图被绑到一条数据上：`def bind(view, index, item)`。
+    //
+    // 这是 RecyclerView 的 `onBindViewHolder(holder, position)`。参数是三个
+    // 而不是打包成一个事件对象——它不是一个「事件」，是「请把这条数据摊进
+    // 这个行视图」。
+    auto* list = dynamic_cast<ListView*>(view.get());
+    if (list == nullptr) return false;
+    list->rowBinder = wrapRowBinder(fn);
+  } else if (name == "on_recycle") {
+    // 行视图滚出视口、即将被复用到别的行之前调一次：`def recycle(view, index)`。
+    auto* list = dynamic_cast<ListView*>(view.get());
+    if (list == nullptr) return false;
+    list->rowRecycler = wrapRowRecycler(fn);
   } else if (name == "on_input") {
     // 每次内容变化（打字、退格、粘贴）后一次。参数是完整的新文本——
     // 给增量没有意义：脚本要的几乎总是「当前值」。
@@ -451,6 +488,41 @@ const PropertyEntry kViewProperties[] = {
        return Value(std::string(view->kind()));
      },
      nullptr},
+    // ── 列表数据源（RecyclerView 的 adapter / item 工厂）──
+    //
+    // 它们是**函数值**，但形状与 `Handler` 不同（有返回值），所以走单独的
+    // 包装（见 ui.h 里 `CountSource` 那段）。只写不读：脚本读回「当前绑定
+    // 的是哪个函数」几乎没有用处，还会让每条属性多存一份 Value。
+    {"count_source", nullptr,
+     [](const Value& self, const Value& value) {
+       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+         list->countSource = wrapCount(value);
+         list->notifyDataSetChanged();
+       }
+     }},
+    {"item_source", nullptr,
+     [](const Value& self, const Value& value) {
+       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+         list->itemSource = wrapItem(value);
+         list->notifyDataSetChanged();
+       }
+     }},
+    {"row_factory", nullptr,
+     [](const Value& self, const Value& value) {
+       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+         list->rowFactory = wrapRowFactory(value);
+         list->notifyDataSetChanged();
+       }
+     }},
+    // 此刻真正存在的行视图数。判据「回收真的发生了」：一千条数据下它必须
+    // 远小于 count，而一个「每行都建一个视图」的实现会让它等于 count。
+    {"live_rows", [](const Value& self) {
+       if (auto* list = dynamic_cast<ListView*>(viewOf(self).get())) {
+         return Value(static_cast<long long>(list->liveRowViews()));
+       }
+       return Value(0LL);
+     },
+     nullptr},
     // ── 事件属性 ──
     AIPY_UI_HANDLER_PROP("on_click"),
     AIPY_UI_HANDLER_PROP("on_mouse_down"),
@@ -465,6 +537,9 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_change"),
     AIPY_UI_HANDLER_PROP("on_select"),
     AIPY_UI_HANDLER_PROP("on_activate"),
+    // 列表的数据源与回收（RecyclerView 的 onBindViewHolder / onViewRecycled）。
+    AIPY_UI_HANDLER_PROP("on_bind"),
+    AIPY_UI_HANDLER_PROP("on_recycle"),
     AIPY_UI_HANDLER_PROP("on_input"),
     AIPY_UI_HANDLER_PROP("on_submit"),
     {nullptr, nullptr, nullptr},
@@ -541,6 +616,32 @@ Value viewChildCount(const Value& self, const Value*, int) {
   return Value(static_cast<long long>(view->children().size()));
 }
 
+// ── 列表的适配器接口 ──
+//
+// `notify` 是 Android 的 `notifyDataSetChanged()`：脚本改了适配器背后的数据
+// 之后必须喊一声——库这边只回答「第 n 条是什么」，判断不出内容变没变。
+//
+// `row_view` / `row_bound` 是「回收真的发生了」的判据：一万条数据下能查到的
+// 行视图只有视口里那几个，而且滚走之后原来那个行号上就没有视图了。
+Value listNotify(const Value& self, const Value*, int) {
+  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  if (list == nullptr) return Value(false);
+  list->notifyDataSetChanged();
+  return Value(true);
+}
+
+Value listRowView(const Value& self, const Value* args, int count) {
+  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  if (list == nullptr || count < 1) return Value();
+  return wrapView(list->rowViewAt(static_cast<int>(args[0].toInt())));
+}
+
+Value listRowBound(const Value& self, const Value* args, int count) {
+  auto* list = dynamic_cast<ListView*>(viewOf(self).get());
+  if (list == nullptr || count < 1) return Value(false);
+  return Value(list->rowViewAt(static_cast<int>(args[0].toInt())) != nullptr);
+}
+
 // ── 输入框的选区操作 ──
 //
 // 这三条不只服务快捷键：脚本做右键菜单（复制 / 剪切 / 粘贴 / 全选）时需要的
@@ -578,6 +679,10 @@ const MethodEntry kViewMethods[] = {
     {"on", &viewOn},
     {"invalidate", &viewInvalidate},
     {"child_count", &viewChildCount},
+    // 列表的适配器接口（RecyclerView 的 notifyDataSetChanged）。
+    {"notify", &listNotify},
+    {"row_view", &listRowView},
+    {"row_bound", &listRowBound},
     // 输入框专属。挂在 View 上而不是另建一张表：脚本拿到的都是同一个 View
     // 句柄，类型不对时返回 False（与属性表的做法一致——属性表也只有一份）。
     {"select_all", &inputSelectAll},
@@ -1222,6 +1327,60 @@ IconPtr unwrapIcon(const Value& value) {
   if (box == nullptr) return IconPtr();
   return box->icon;
 }
+
+// ── 数据源回调的定义 ──
+//
+// 放在这里是因为行工厂 / 绑定回调要把 View 包成脚本对象，而 `wrapView`
+// 在文件下半部分（它属于 `ui` 命名空间，不是内部链接）。所以这里重新
+// 打开匿名命名空间：声明与定义必须同属内部链接，否则链接器找不到。
+namespace {
+
+CountSource wrapCount(const Value& fn) {
+  if (!isCallable(fn)) return CountSource();
+  return [fn]() { return static_cast<int>(callScript(fn, {}).toInt()); };
+}
+
+ItemSource wrapItem(const Value& fn) {
+  if (!isCallable(fn)) return ItemSource();
+  return [fn](int index) {
+    return callScript(fn, {Value(static_cast<long long>(index))});
+  };
+}
+
+// 行工厂：`(index) → View`。返回的不是 view 时当作「造不出来」。
+//
+// 报出来而不是静默返回空：静默的后果是列表一整片空白，而使用者会去查
+// 适配器条数（那里完全正确），却看不出工厂返回了 None。
+RowFactory wrapRowFactory(const Value& fn) {
+  if (!isCallable(fn)) return RowFactory();
+  return [fn](int index) {
+    const Value produced = callScript(fn, {Value(static_cast<long long>(index))});
+    ViewPtr view = viewOf(produced);
+    if (!view) {
+      diagnose("ui: list 的行工厂没有返回 view（第 " + std::to_string(index) +
+               " 条）");
+    }
+    return view;
+  };
+}
+
+RowBinder wrapRowBinder(const Value& fn) {
+  if (!isCallable(fn)) return RowBinder();
+  return [fn](const ViewPtr& view, int index, const Value& item) {
+    // 行视图包装成脚本对象：它与树里那个是同一个实例（`ViewBox` 持有
+    // shared_ptr），所以在这里设属性会立刻作用到画面上。
+    callScript(fn, {wrapView(view), Value(static_cast<long long>(index)), item});
+  };
+}
+
+RowRecycler wrapRowRecycler(const Value& fn) {
+  if (!isCallable(fn)) return RowRecycler();
+  return [fn](const ViewPtr& view, int index) {
+    callScript(fn, {wrapView(view), Value(static_cast<long long>(index))});
+  };
+}
+
+}  // namespace
 
 // ── 构造 ──
 //

@@ -1026,6 +1026,138 @@ win.mouse_up(tbx[0] + 20, tbx[1] + 120)
 print("tab_click_body:" + str(tabs.selected))
 '''
 
+# ── 用例 3e：ListView 的适配器与行视图回收（RecyclerView 形态）──
+#
+# 用户要的是「每一个 item 由使用者自定义、不展示的回收复用，无论多大列表只用
+# 少量 item 对象渲染」。判据因此不能是「画出来了」——一万条数据下画面对不对
+# 与实现无关，两种实现都能让它对。能断言的是**池子里此刻有几个行视图**：
+#
+#   `live_rows`  此刻真实存在的行视图数
+#   `count`      数据条数
+#
+# 只验其中一个的话，一个「为每条数据都建一个视图」的实现也能全绿（它画得完
+# 全正确，只是慢、而且一万条时要建一万棵树）。
+#
+# 另外三条同样重要：
+#   * 滚走之后原行号上**没有**视图了（`row_bound`），否则「回收」只是「不画」；
+#   * 行视图是 `row_factory` 给的 XML 子树，不是列表自己画的文字；
+#   * 只绑定不回收的实现能画对，但行视图里的状态（异步图标、动画）永远不清，
+#     所以 `on_recycle` 必须真的被调到。
+RECYCLE_TEST = '''import ui
+
+win = ui.window("recycle")
+win.width = 640
+win.height = 480
+
+root = ui.group()
+root.orientation = "vertical"
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+# ── 一万条数据只在脚本这一侧 ──
+TOTAL = 10000
+titles = []
+for i in range(TOTAL):
+    titles.append("第 " + str(i) + " 条")
+
+built = []
+bound = []
+recycled = []
+
+
+def count_items():
+    return len(titles)
+
+
+def item_at(index):
+    return titles[index]
+
+
+def make_row(index):
+    built.append(index)
+    holder = ui.group()
+    holder.orientation = "horizontal"
+    holder.width = "match"
+    holder.height = "match"
+    label = ui.label("")
+    label.id = "title"
+    holder.add(label)
+    return holder
+
+
+def bind_row(view, index, item):
+    bound.append(index)
+    view.find("title").text = item
+
+
+def recycle_row(view, index):
+    recycled.append(index)
+
+
+view = ui.list()
+view.width = "match"
+view.height = 200
+view.row_height = 40
+view.count_source = count_items
+view.item_source = item_at
+view.row_factory = make_row
+view.on_bind = bind_row
+view.on_recycle = recycle_row
+root.add(view)
+
+win.layout()
+
+# 视口 200 / 行高 40 = 5 行，加上下各一个缓冲：池子最多 7 个。
+print("live_small:" + str(view.live_rows < 8))
+print("factory_small:" + str(len(built) < 8))
+# 行视图是工厂给的子树：根是横排容器，里面那个文本拿到的就是第 0 条。
+row = view.row_view(0)
+print("row_kind:" + row.kind)
+print("row_text:" + row.find("title").text)
+# 绑定的行号恰好是视口里那几行：0..6，不多不少。
+print("bound_rows:" + str(bound[0]) + "|" + str(bound[len(bound) - 1]))
+
+# ── 滚到末尾：原来的行视图被回收换绑 ──
+built_before = len(built)
+view.scroll = 1000000000
+win.layout()
+print("row0_gone:" + str(view.row_bound(0)))
+print("last_bound:" + str(view.row_bound(TOTAL - 1)))
+print("live_stable:" + str(view.live_rows < 8))
+# 滚了一万条之后新建的视图仍然是个位数：池子在复用，不是「滚一格建一批」。
+print("factory_stable:" + str(len(built) < 20))
+print("recycled_some:" + str(len(recycled) > 0))
+print("scroll_here:" + str(view.scroll > 0))
+
+# ── 数据变了必须 notify：库判断不出内容有没有变 ──
+titles[0] = "改过的第一条"
+view.scroll = 0
+view.notify()
+win.layout()
+print("after_notify:" + str(view.row_view(0).find("title").text))
+# 条数变少之后原来的选中 / 滚动位置都要夹住。
+view.selected = 9000
+win.layout()
+titles.clear()
+for i in range(5):
+    titles.append("短 " + str(i))
+view.notify()
+win.layout()
+print("shrunk:" + str(view.count) + "|" + str(view.selected) + "|" +
+      str(view.scroll))
+print("shrunk_rows:" + str(view.live_rows))
+
+# ── 没有工厂时退回「一个 Label 当行视图」──
+plain = ui.list(["甲", "乙", "丙"])
+plain.height = 90
+plain.width = "match"
+root.add(plain)
+win.layout()
+print("plain_kind:" + plain.row_view(0).kind)
+print("plain_text:" + plain.row_view(0).text)
+'''
+
 # ── 用例 3c：事件属性挂错控件要报错 ──
 #
 # `label.on_change = fn` 没有任何意义（标签没有「值」），而静默忽略时的现象
@@ -2065,6 +2197,41 @@ def main(argv):
             build_dir, lib_dir)
 
         print()
+        print('── 列表适配器与行视图回收（RecyclerView 形态）──')
+        #
+        # 判据的核心是「一万条数据只用几个行视图」。画面对不对验不出来——
+        # 一个每条都建树的实现同样画得完全正确，只是慢。
+        libtest.check_case(
+            pcc, scratch, '适配器给出数据、行视图按需创建并回收', 'recycle',
+            RECYCLE_TEST,
+            # 视口 200 / 行高 40 = 5 行 + 上下各一个缓冲 → 最多 7 个。
+            'live_small:True\n'
+            'factory_small:True\n'
+            # 行视图是工厂给的子树，不是列表自己画的文字。
+            'row_kind:group\n'
+            'row_text:第 0 条\n'
+            'bound_rows:0|6\n'
+            # 滚到末尾：原行号上没有视图了，新行号上有；池子没长大。
+            'row0_gone:False\n'
+            'last_bound:True\n'
+            'live_stable:True\n'
+            'factory_stable:True\n'
+            # 只绑定不回收也能画对，但行视图里的状态永远不清——所以这条
+            # 单独验一次。
+            'recycled_some:True\n'
+            'scroll_here:True\n'
+            # 数据改了要 notify：库不知道内容变没变（适配器没有版本号）。
+            'after_notify:改过的第一条\n'
+            # 条数变少之后选中与滚动位置都要夹住。
+            'shrunk:5|-1|0\n'
+            'shrunk_rows:5\n'
+            # 没有工厂时退回「一个 Label 当行视图」，不是自己画文字——两条
+            # 绘制路径最终一定会分叉。
+            'plain_kind:label\n'
+            'plain_text:甲\n',
+            build_dir, lib_dir)
+
+        print()
         print('── 事件属性 ──')
         #
         # 挂错控件必须报出来而不是静默。脚本层看不到 diagnose（它走 stderr），
@@ -2559,7 +2726,22 @@ print("ok")
              # role、role 补上了系统图标、SVG 被识别成 vector。
              'titlebar.py': ['bar_kind:group', 'bar_dragable:True',
                              'close_role:close', 'close_icon:glyph',
-                             'icon_source:vector', 'system_frame:False']},
+                             'icon_source:vector', 'system_frame:False'],
+             # 列表回收示例：判据是「一万条数据只用十几个行视图」，以及
+             # 「滚走之后原行号上没有视图」。画面对不对验不出来——一个每条
+             # 都建视图的实现同样画得完全正确，只是慢。
+             'list_recycle.py': ['cards_count:10000',
+                                 'live_small:11|True',
+                                 'factory_bounded:True',
+                                 'row_kind:group',
+                                 'row_has_title:True',
+                                 # 没有工厂时退回 Label，不是自己画文字。
+                                 'plain_row_kind:label',
+                                 'row0_gone:False',
+                                 'bound_here:True',
+                                 'recycled_some:True',
+                                 'back_top:True|第 0 条记录',
+                                 'scrollable:True|True']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

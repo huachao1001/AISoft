@@ -1,11 +1,16 @@
-// `TreeView`：缩进行数组 + 展开 / 折叠，滚动交给 `ScrollView`。
+// `TreeView`：缩进行数组 + 展开 / 折叠。它是「行数会变的列表」。
 //
-// ── 与 AiUI 的树差别只有数据来源 ──
+// ── 为什么继承 ListView 而不是 ScrollView ──
 //
-// AiUI 的 `TreeNode` 是 C++ 的（带 `children` 与懒加载回调），脚本层写不出来：
-// `Value` 里既没有结构体也没有函数值。这里收到的是**前导空格表示层级**的字符串
-// 数组，扁平化与折叠都在这一层算。绘制顺序（缩进 → 箭头 → 图标 → 文字、选中
-// 整行铺满 / 悬停内缩药丸）与 AiUI 的 `tree_view.cpp` 一致。
+// 用户的要求是「树可以认为是自定义的 listview」。两者只差三件事：
+//
+//   * 行数从 `visible_` 来（折叠会改变它），不是适配器条数；
+//   * 每行多画一段缩进与一个折叠箭头（树的骨架）；
+//   * 点箭头 / 点已展开的行要折叠，而不是「选中」。
+//
+// 其余全部相同：回收池、滚动、滚动条、选中、悬停、键盘。所以它继承列表，
+// 只覆写数据入口与点击语义——而不是复制一份池子。早先两者各自 `drawSelf`
+// 画行，结果是列表的滚动条比树细一档、悬停也不变粗（同一个库里两套实现）。
 #include "aipy/ui/ui.h"
 #include "core/view_kit.h"
 #include "platform/native.h"
@@ -25,7 +30,7 @@ constexpr int kSpacesPerLevel = 2;
 // 折叠箭头与文字的间距（设计值）
 constexpr int kChevronGap = 4;
 
-// 一行里文字前面那段固定开销：缩进由 depth 决定，箭头与图标是常数。
+// 一行里文字前面那段固定开销：缩进由 depth 决定，箭头是常数。
 int prefixWidth(int depth, int indentPixels, int chevronPixels) {
   return depth * indentPixels + chevronPixels;
 }
@@ -116,6 +121,8 @@ void TreeView::rebuildRows() {
     shown[static_cast<std::size_t>(depth)] = nodeShown;
     if (nodeShown) visible_.push_back(index);
   }
+  // 可见行变了：池子里的行视图要按新行号重绑。
+  notifyDataSetChanged();
 }
 
 void TreeView::setExpanded(int index, bool expanded) {
@@ -124,7 +131,7 @@ void TreeView::setExpanded(int index, bool expanded) {
   expanded_[static_cast<std::size_t>(index)] = expanded;
   rebuildRows();
   // 行数变少之后原来的偏移可能越界（`clampScroll` 在 setScrollOffset 里）。
-  setScrollOffset(scroll_);
+  setScrollOffset(scrollOffset());
   invalidate();
 }
 
@@ -134,7 +141,7 @@ bool TreeView::isExpanded(int index) const {
 }
 
 void TreeView::expandAll() {
-  expanded_.assign(items.size(), true);
+  expanded_.assign(items.size(), false);
   for (std::size_t i = 0; i < items.size(); ++i) {
     expanded_[i] = hasChildren(static_cast<int>(i));
   }
@@ -153,18 +160,51 @@ void TreeView::toggleRow(int index) {
   setExpanded(index, !isExpanded(index));
   // 折叠之后选中项可能落进被藏起来的子树里：那时把它挪到这一行上——否则
   // `selected` 指向一行看不见的东西，脚本读 `tree.text` 会拿到一个画面里
-  // 并不存在的选中项，而 `ensureSelectedVisible()` 也找不着它（它不在
-  // `visible_` 里，滚动不会跟着动）。
+  // 并不存在的选中项，而 `ensureSelectedVisible()` 也找不着它。
   if (selected < 0) return;
   if (std::find(visible_.begin(), visible_.end(), selected) != visible_.end()) return;
   selected = index;
   if (onSelect) onSelect(Value(static_cast<long long>(selected)));
 }
 
+// ── 行数据（覆写 ListView）──
+//
+// 行号是**可见行**的序号；`itemImpl` 给出去的是那一行的标签。折叠让行号
+// 变化时，行视图被重绑，所以自定义行视图不会拿到错的那一条。
+
+int TreeView::rowCountImpl() const { return static_cast<int>(visible_.size()); }
+
+Value TreeView::itemImpl(int index) const {
+  if (index < 0 || index >= static_cast<int>(visible_.size())) return Value();
+  return Value(labelOf(visible_[static_cast<std::size_t>(index)]));
+}
+
+void TreeView::bindRowView(const ViewPtr& view, int index, const Value& item) {
+  if (!view) return;
+  if (index < 0 || index >= static_cast<int>(visible_.size())) return;
+  view->text = item.isNone() ? std::string() : item.toString();
+  // 缩进与箭头是树的骨架，画在 `drawSelf`，所以行视图左边让出那段。
+  //
+  // 默认行视图从列表继承来的是 `listPadX` 的左右内缩，那是「一列文本」的
+  // 形状；树里这段空白已经由 x 表达，留着会让每层多缩一次。
+  view->paddingLeft = 0;
+  view->paddingRight = 0;
+  view->marginLeft = 0;
+  view->x = rowLead(index);
+  view->width = kMatchSize;
+}
+
 // ── 几何 ──
 
-int TreeView::contentHeight() const {
-  return static_cast<int>(visible_.size()) * scale(rowHeight);
+// 一行里文字起点的横向偏移（设计值）：留白 + 每层缩进 + 箭头 + 图标。
+int TreeView::rowLead(int visibleIndex) const {
+  if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible_.size())) return 0;
+  const int index = visible_[static_cast<std::size_t>(visibleIndex)];
+  int lead = treePadX + depthOf(index) * indent + fontSize + kChevronGap;
+  if (icon != nullptr) {
+    lead += (iconSize > 0 ? iconSize : fontSize) + iconGap;
+  }
+  return lead;
 }
 
 int TreeView::contentWidth() const {
@@ -184,15 +224,6 @@ int TreeView::contentWidth() const {
   return contentWidthCache_;
 }
 
-Rect TreeView::rowRect(int visibleIndex) const {
-  const Rect all = localRect();
-  const int rowPixels = scale(rowHeight);
-  const int top = all.top + visibleIndex * rowPixels - scroll_;
-  // 选中整行铺满（资源管理器 / VS Code 的观感）：底色一直铺到滚动条的
-  // 让位处，横向滚动不会把它推走。
-  return Rect{all.left, top, all.right - scrollBarReserve(), top + rowPixels};
-}
-
 Rect TreeView::chevronRect(int visibleIndex) const {
   if (visibleIndex < 0 || visibleIndex >= static_cast<int>(visible_.size())) {
     return Rect{};
@@ -207,27 +238,23 @@ Rect TreeView::chevronRect(int visibleIndex) const {
   return Rect{left, centerY - side / 2, left + side, centerY + side / 2};
 }
 
-// 点在某一行上返回**可见行号**（不是 items 下标）。
-int TreeView::rowAt(int windowX, int windowY) const {
-  const Rect abs = absoluteBounds();
-  if (!abs.contains(windowX, windowY)) return -1;
-  const int rowPixels = scale(rowHeight);
-  if (rowPixels <= 0) return -1;
-  const int row = (windowY - abs.top + scroll_) / rowPixels;
-  if (row < 0 || row >= static_cast<int>(visible_.size())) return -1;
-  return row;
-}
+// ── 滚动 / 布局 ──
 
+int TreeView::wheelStep() const { return std::max(1, rowHeight) * 3; }
+
+// 树的 `selected` 是 **items 下标**，不是可见行号：折叠之后两者不同。
+// 所以「把它滚进视口」必须先用 `visible_` 反查。
 void TreeView::ensureSelectedVisible() {
   if (selected < 0) return;
   const auto found = std::find(visible_.begin(), visible_.end(), selected);
   if (found == visible_.end()) return;
   const int rowPixels = scale(rowHeight);
-  const int row = static_cast<int>(found - visible_.begin());
+  if (rowPixels <= 0) return;
   const int area = viewportHeight();
   if (area <= 0) return;
+  const int row = static_cast<int>(found - visible_.begin());
   const int top = row * rowPixels;
-  int target = scroll_;
+  int target = scrollOffset();
   if (top < target) {
     target = top;
   } else if (top + rowPixels > target + area) {
@@ -236,12 +263,6 @@ void TreeView::ensureSelectedVisible() {
   setScrollOffset(target);
 }
 
-// ── 滚动 / 布局 ──
-
-void TreeView::onScrollChanged() { invalidate(); }
-
-int TreeView::wheelStep() const { return std::max(1, rowHeight) * 3; }
-
 Size TreeView::measureSelf(const Size& available) {
   const int rows = static_cast<int>(visible_.size());
   return Size{available.width > 0 ? available.width : 180,
@@ -249,51 +270,40 @@ Size TreeView::measureSelf(const Size& available) {
 }
 
 // ── 绘制 ──
+//
+// 选中与悬停底色由 `ListView::drawSelf` 画（两者必须一模一样，否则同屏的
+// 列表与树会出现两种选中色）。这里只补树的骨架：折叠箭头与行图标。
 
 void TreeView::drawSelf(Canvas& canvas) {
+  ListView::drawSelf(canvas);
+
   const Rect all = localRect();
   if (all.isEmpty()) return;
   const Theme& t = theme();
-  const int pixel = scale(fontSize);
   const int rowPixels = scale(rowHeight);
-  const int indentPixels = scale(indent);
-  const int chevronPixels = scale(fontSize);
   if (rowPixels <= 0) return;
 
   const int chevronSide = scale(fontSize);
   const int iconSide = iconSize > 0 ? scale(iconSize) : chevronSide;
+  // 行图标是「整棵树共用一个」：数据里没有「每行一个图标」这一层。
+  const Color iconInk = icon != nullptr ? t.iconMuted : t.textMuted;
 
   canvas.pushClip(all);
-  const int rowCount = static_cast<int>(visible_.size());
-  const int first = std::max(0, scroll_ / rowPixels);
-  const int last = std::min(rowCount - 1, (scroll_ + all.height()) / rowPixels);
+  const int rowCountNow = static_cast<int>(visible_.size());
+  const int first = std::max(0, scrollOffset() / rowPixels);
+  const int last = std::min(rowCountNow - 1, (scrollOffset() + all.height()) / rowPixels);
 
   for (int row = first; row <= last; ++row) {
     const int index = visible_[static_cast<std::size_t>(row)];
-    const int depth = depthOf(index);
     const Rect box = rowRect(row);
-    const bool active = index == selected;
-    const bool hot = row == hotRow_;
-
-    if (active) {
-      canvas.fillRect(box, t.selBg);
-    } else if (hot) {
-      // 悬停用药丸：内缩一点、圆角——与整行铺满的选中底色分工不同，这样
-      // 「选中的是这一行」与「鼠标在这一行上」一眼分得清。
-      const Rect pill = box.inset(scale(4), scale(2), scale(4), scale(2));
-      if (!pill.isEmpty()) canvas.fillRoundRect(pill, scale(5), t.hover);
-    }
-
-    const int left = box.left + scale(treePadX) + depth * indentPixels;
+    const int base = box.left + scale(treePadX) + depthOf(index) * scale(indent);
     const int centerY = box.top + box.height() / 2;
-    int cursorX = left;
 
-    // 折叠箭头：只有有孩子的行才画。图标取自系统图标字体（与 AiUI 一样），
-    // 字体缺失时 `drawGlyph` 的兜底几何会接手。
     if (hasChildren(index)) {
+      // 折叠箭头：只有有孩子的行才画。图标取自系统图标字体（与 AiUI 一样），
+      // 字体缺失时 `drawGlyph` 的兜底几何会接手。
       const int code = isExpanded(index) ? 0xE70D : 0xE76C;  // chevron-down / right
-      const Rect chevron{cursorX, centerY - chevronSide / 2,
-                         cursorX + chevronSide, centerY + chevronSide / 2};
+      const Rect chevron = chevronRect(row);
       if (!canvas.drawGlyph(code, chevron, t.textMuted)) {
         // 后端画不了这个码点：画一个实心三角形，至少能看出「这里能展开」。
         Path arrow;
@@ -307,50 +317,33 @@ void TreeView::drawSelf(Canvas& canvas) {
           arrow.lineTo(0.0f, 2.0f);
         }
         arrow.close();
-        canvas.fillPath(
-            arrow.scaled(static_cast<float>(chevronSide) / 2.0f,
-                         static_cast<float>(cursorX), static_cast<float>(centerY)),
-            t.textMuted);
+        canvas.fillPath(arrow.scaled(static_cast<float>(chevronSide) / 2.0f,
+                                     static_cast<float>(chevron.left),
+                                     static_cast<float>(centerY)),
+                        t.textMuted);
       }
-      cursorX += chevronSide + scale(kChevronGap);
-    } else {
-      cursorX += chevronPixels + scale(kChevronGap);
     }
 
-    // 行图标：有 `icon` 就画（同一棵树所有行共用一个图，因为数据里没有
-    // 「每行一个图标」这一层）。
+    // 行图标从箭头右边起，文字再从图标右边起（`rowLead` 是同一套算法）。
     if (icon != nullptr) {
-      const Rect iconBox{cursorX, centerY - iconSide / 2, cursorX + iconSide,
-                         centerY + iconSide / 2};
-      icon->drawInto(canvas, iconBox, active ? t.activeInk : t.iconMuted);
-      cursorX += iconSide + scale(iconGap);
+      const int iconLeft = base + chevronSide + scale(kChevronGap);
+      icon->drawInto(canvas, Rect{iconLeft, centerY - iconSide / 2,
+                                 iconLeft + iconSide, centerY + iconSide / 2},
+                     iconInk);
     }
-
-    const std::string label = labelOf(index);
-    const int right = std::max(cursorX + scale(4),
-                               box.right - scale(treePadX) - scrollBarReserve());
-    canvas.drawText(ellipsize(label, right - cursorX, pixel, bold),
-                    Rect{cursorX, box.top, right, box.bottom},
-                    active ? t.activeInk : t.text, pixel, bold, 0);
   }
   canvas.popClip();
 }
 
 // ── 交互 ──
 
-bool TreeView::dispatchMouseDown(int windowX, int windowY) {
-  if (!visible || !enabled) return false;
+// 按下即处理选中 / 折叠。为什么放在「按下」而不是「松开」：树的点法有
+// 「点箭头折叠」这种**一次点击只有一个结果**的语义，而列表的「按下记下、
+// 松开确认」是为「按错了拖开可以取消」准备的。树的这个行为与资源管理器
+// 一致——按下去就展开。
+void TreeView::onRowPressed(int row, int windowX, int windowY) {
+  if (row < 0 || row >= static_cast<int>(visible_.size())) return;
   const Rect abs = absoluteBounds();
-  if (!abs.contains(windowX, windowY)) return false;
-  if (scrollBarMouseDown(windowX, windowY)) return true;
-
-  const int row = rowAt(windowX, windowY);
-  pressedRow_ = row;
-  pressed = true;
-  if (row < 0) {
-    invalidate();
-    return true;
-  }
   const int index = visible_[static_cast<std::size_t>(row)];
 
   // 点箭头只折叠 / 展开，不改选中——用户在整理树的结构，不是选内容。
@@ -358,55 +351,33 @@ bool TreeView::dispatchMouseDown(int windowX, int windowY) {
   const Point local{windowX - abs.left, windowY - abs.top};
   if (!chevron.isEmpty() && chevron.contains(local.x, local.y)) {
     toggleRow(index);
-    return true;
+    return;
   }
 
   // AiUI 的规矩：点**已选中且已展开**的节点 = 折叠，其余情况 = 选中并展开。
   //
   // 为什么「选中」与「展开」要绑在一起：只有一个左键动作，而树最常见的两个
   // 意图（「我要这个」「我要看它下面」）在点一个有孩子的行时同时成立。拆成
-  // 「先点选中、再点展开」会让展开多一次点击，而单纯想选中一个有孩子的行时
-  // 它顺手展开——这正是资源管理器 / 所有树控件的习惯。
-  if (index == selected && hasChildren(index) && isExpanded(index)) {
+  // 「先点选中、再点展开」会让展开多一次点击。
+  const bool isSelected = index == selected;
+  if (isSelected && hasChildren(index) && isExpanded(index)) {
     toggleRow(index);
-    return true;
+    return;
   }
-  if (index != selected) {
+  if (!isSelected) {
     selected = index;
     invalidate();
     if (onSelect) onSelect(Value(static_cast<long long>(selected)));
   }
   if (hasChildren(index) && !isExpanded(index)) setExpanded(index, true);
-  return true;
 }
 
-bool TreeView::dispatchMouseUp(int windowX, int windowY) {
-  const bool wasDragging = scrollBarMouseUp();
-  const bool handled = View::dispatchMouseUp(windowX, windowY);
-  pressedRow_ = -1;
-  return wasDragging || handled;
-}
-
-void TreeView::dispatchMouseMove(int windowX, int windowY) {
-  // ── 必须调 `ScrollView::`，不是 `View::` ──
-  //
-  // 滚动条的显隐（指针进来就露出、移出就收起）与拖拽都在那一层。调 `View::`
-  // 等于把整条逻辑跳过：树里的滚动条永远不出现，而列表里一切正常——同一份
-  // 基类，两个子类一个对一个不对，症状是「只有树没有滚动条」。
-  ScrollView::dispatchMouseMove(windowX, windowY);
-  const int row = rowAt(windowX, windowY);
-  if (row != hotRow_) {
-    hotRow_ = row;
-    invalidate();
-  }
-}
-
-void TreeView::dispatchMouseLeave() {
-  ScrollView::dispatchMouseLeave();
-  if (hotRow_ >= 0) {
-    hotRow_ = -1;
-    invalidate();
-  }
+// 松开时什么也不做：树的动作全在按下那一半。必须覆写——基类会按可见行号
+// 去选中，而树的 `selected` 是 items 下标，折叠之后两者会错位。
+void TreeView::onRowReleased(int row, int windowX, int windowY) {
+  (void)row;
+  (void)windowX;
+  (void)windowY;
 }
 
 bool TreeView::dispatchKey(const std::string& key) {
@@ -428,10 +399,7 @@ bool TreeView::dispatchKey(const std::string& key) {
     return true;
   }
   if (key == "Return" || key == "Space") {
-    if (selected >= 0 && hasChildren(selected)) {
-      toggleRow(selected);
-      return true;
-    }
+    if (selected >= 0 && hasChildren(selected)) toggleRow(selected);
     return true;
   }
   if (key == "Left") {
@@ -489,10 +457,9 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
     // 要重新执行一次（见那个分支的注释）。
     expanded_.assign(items.size(), expandDefault_);
     selected = -1;
-    hotRow_ = -1;
     rebuildRows();
     setScrollOffset(0);
-    requestLayout();
+    requestLayoutInternal();
     return true;
   }
   if (name == "selected") {
@@ -539,22 +506,23 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
   }
   if (name == "row_height") {
     rowHeight = std::max(1, static_cast<int>(value.toInt()));
-    requestLayout();
+    notifyDataSetChanged();
     return true;
   }
   if (name == "indent") {
     indent = std::max(0, static_cast<int>(value.toInt()));
     contentWidthCache_ = -1;
-    requestLayout();
+    // 行视图的 x 由 `bindRowView` 算，改了缩进必须重绑一次。
+    notifyDataSetChanged();
     return true;
   }
   if (name == "pad_x") {
     treePadX = std::max(0, static_cast<int>(value.toInt()));
     contentWidthCache_ = -1;
-    requestLayout();
+    notifyDataSetChanged();
     return true;
   }
-  return ScrollView::setProperty(name, value);
+  return ListView::setProperty(name, value);
 }
 
 Value TreeView::getProperty(const std::string& name) const {
@@ -563,9 +531,7 @@ Value TreeView::getProperty(const std::string& name) const {
     for (const std::string& item : items) out.push_back(Value(item));
     return Value::list(std::move(out));
   }
-  if (name == "selected") return Value(static_cast<long long>(selected));
   if (name == "expanded") return Value(!visible_.empty() && visible_.size() == items.size());
-  if (name == "row_height") return Value(static_cast<long long>(rowHeight));
   if (name == "indent") return Value(static_cast<long long>(indent));
   if (name == "pad_x") return Value(static_cast<long long>(treePadX));
   // 可见行数：折叠之后它变小，这是「折叠真的生效」唯一的脚本可见证据。
@@ -578,7 +544,7 @@ Value TreeView::getProperty(const std::string& name) const {
     if (selected < 0 || selected >= static_cast<int>(items.size())) return Value("");
     return Value(labelOf(selected));
   }
-  return ScrollView::getProperty(name);
+  return ListView::getProperty(name);
 }
 
 }  // namespace ui
