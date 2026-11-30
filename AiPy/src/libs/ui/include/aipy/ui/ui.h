@@ -1097,6 +1097,14 @@ class Label : public View {
   const char* kind() const override { return "label"; }
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
+  Value getProperty(const std::string& name) const override;
+ private:
+  // 这一帧真正画出去的文本（已按 `ellipsis` 截断、按 `\n` 分行）。
+  //
+  // 为什么需要它：`ellipsis` 读回来永远是设的那个布尔值，「截了没有」在
+  // 脚本侧完全不可见；而截断退化成硬裁时画面上只是「右边少半个字」，很难
+  // 注意到。暴露这一帧的结果，判据才有东西可断言。
+  mutable std::string paintedText_;
 };
 
 // 勾选框 / 单选钮。`radio = true` 时画成圆环 + 实心点。
@@ -1476,8 +1484,8 @@ class ScrollView : public View {
   // ── 滚动条 ──
   void setScrollBarStyle(const ScrollBarStyle& style);
   const ScrollBarStyle& scrollBarStyle() const { return scrollStyle_; }
-  // 内容要避让的右边距：浮层只在纵向可滚动时才让位（列表的行要缩一点，
-  // 否则末字被滑块压住）。
+  // 内容要避让的右边距。恒为 0：滚动条是浮层，叠在内容上而不占布局宽度
+  // ——占位会让屏幕上多出一条永远空着的缝，而且「内容刚好溢出」时会跳一格。
   int scrollBarReserve() const;
   bool scrollBarVisible() const;
   bool hScrollBarVisible() const;

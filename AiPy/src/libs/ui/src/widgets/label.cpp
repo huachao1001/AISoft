@@ -87,6 +87,7 @@ void Label::drawSelf(Canvas& canvas) {
   // 宽度按**最长那一行**量出来，多行才不会因为第一行短而整体偏左。
   Rect box = content;
   int textWidth = 0;
+  int lines = 1;
   {
     std::size_t start = 0;
     for (;;) {
@@ -95,6 +96,7 @@ void Label::drawSelf(Canvas& canvas) {
           end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
       textWidth = std::max(textWidth, native::measureText(line, pixelSize, bold).width);
       if (end == std::string::npos) break;
+      ++lines;
       start = end + 1;
     }
   }
@@ -107,21 +109,38 @@ void Label::drawSelf(Canvas& canvas) {
     textBox_ = layout.text;
     box = layout.text;
     if (box.isEmpty()) return;
-  } else if (textAlign != 0) {
-    // 没有图标时文字占满内容区，对齐交给 `drawText`——它按整块宽度算，
-    // 比我们先量再切更准（多行时每行各自居中）。
-    box = content;
-    textBox_ = content;
-  } else {
-    textBox_ = content;
   }
 
+  // ── 垂直居中 ──
+  //
+  // `text_align` 只管水平方向，纵向没有第二个属性：文字块在内容区里居中。
+  //
+  // 为什么不是贴顶：同一个库里的 `Button` 把整块 content 交给 `drawText`，而
+  // GDI+ 的 line alignment 是居中——两者并排时基线会差半个行高，看起来像
+  // 「标签的字偏上」。列表行更明显：行视图被撑到列表的 `row_height` 之后，
+  // 贴顶的那行文字顶在行的上沿，下面空出一大截。
+  //
+  // 多行时居中整块（不是逐行居中）：逐行会让行距变成「撑满内容区」，那与
+  // 「一段文字」的观感完全不符。
+  const int blockHeight = linePixels * lines;
   int lineTop = box.top;
+  if (box.height() > blockHeight) lineTop = box.top + (box.height() - blockHeight) / 2;
+  // `text_box` 报的是这一帧文字**真正占据**的那块，脚本据此断言对齐。
+  textBox_ = Rect{box.left, lineTop, box.right, lineTop + blockHeight};
+  paintedText_.clear();
+
   std::size_t start = 0;
   for (;;) {
     const std::size_t end = text.find('\n', start);
-    const std::string line =
+    std::string line =
         end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
+    // 超宽截断：列表行、下拉框、面包屑都靠它，硬裁会把半个字切在边上。
+    if (ellipsis) line = ellipsize(line, box.width(), pixelSize, bold);
+    // 这一帧实际画出去的文本（只读属性 `painted_text` 就是它）。为什么值得
+    // 暴露：`ellipsis` 读回来一直是设的那个值，「截了没有」在脚本侧看不出来，
+    // 而截断退化成硬裁时画面上只是「右边少半个字」，很难注意到。
+    if (!paintedText_.empty()) paintedText_ += "\n";
+    paintedText_ += line;
     // 有图标时 box 已经按最宽那行算好宽度，每行都要在**同一段**里对齐，
     // 否则短行会以「自己那么宽」居中，看起来各行起点不齐。
     canvas.drawText(line, Rect{box.left, lineTop, box.right, lineTop + linePixels}, ink,
@@ -130,6 +149,13 @@ void Label::drawSelf(Canvas& canvas) {
     lineTop += linePixels;
     start = end + 1;
   }
+}
+
+Value Label::getProperty(const std::string& name) const {
+  // 只读：这一帧真的画出去的文本（已截断）。`ellipsis` 本身读回来永远是
+  // 设的那个布尔值，判不出「有没有真的截」。
+  if (name == "painted_text") return Value(paintedText_);
+  return View::getProperty(name);
 }
 
 }  // namespace ui

@@ -287,6 +287,12 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("border_radius"),
     AIPY_UI_PROP("font_size"),
     AIPY_UI_PROP("bold"),
+    // 这一帧真的画出去的文本（已按 `ellipsis` 截断）。只读：`ellipsis` 本身
+    // 读回来永远是设的那个布尔值，判不出「有没有真的截」——而截断退化成硬裁
+    // 时画面上只是「右边少半个字」，很难注意到。
+    {"painted_text",
+     [](const Value& self) { return readViewProp(self, "painted_text"); },
+     nullptr},
     AIPY_UI_PROP("text_align"),
     AIPY_UI_PROP("visible"),
     AIPY_UI_PROP("enabled"),
@@ -381,6 +387,11 @@ const PropertyEntry kViewProperties[] = {
      [](const Value& self) { return readViewProp(self, "scrollable_x"); }, nullptr},
     {"scrollbar_visible",
      [](const Value& self) { return readViewProp(self, "scrollbar_visible"); },
+     nullptr},
+    // 横向条的显隐。两个方向的溢出是独立的两件事，合成一个布尔值时「纵向
+    // 浮出来了」会让横向的断言假通过。
+    {"hscrollbar_visible",
+     [](const Value& self) { return readViewProp(self, "hscrollbar_visible"); },
      nullptr},
     {"scrollbar", [](const Value& self) { return readViewProp(self, "scrollbar"); },
      nullptr},

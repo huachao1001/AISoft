@@ -46,6 +46,7 @@ status = ref("status")
 counter = ref("counter")
 plain = ref("plain")
 cards = ref("cards")
+strip = ref("strip")
 more = ref("more")
 jump = ref("jump")
 shrink = ref("shrink")
@@ -230,6 +231,24 @@ print("back_top:" + str(cards.row_bound(0)) + "|" + cards.text)
 # 左右两份用的是同一套滚动、选中、悬停实现（都继承自 ScrollView）：内容都
 # 溢出，所以两边都该能滚。
 print("scrollable:" + str(cards.scrollable) + "|" + str(plain.scrollable))
+
+# ── 横向滚动：同一套 ScrollView 的另一半 ──
+#
+# 判据有三条，缺一条就会漏掉一类缺陷：
+#   * 内容比视口**宽**（早先量内容时给的是视口宽，这条永远是 False）；
+#   * 横向条真的浮出来了（`hscrollbar_visible`，与纵向那条分开）；
+#   * 条子**叠在内容上**——列表的行右边界仍然顶到列表右边界。占位的实现
+#     会让每一行短掉 9px，而画面看着只是「右边有点空」。
+print("h_scroll:" + str(strip.scrollable_x) + "|" +
+      str(strip.content_width > strip.bounds[2] - strip.bounds[0]))
+strip.scroll_x = 60
+print("h_pos:" + str(strip.scroll_x))
+sb = strip.bounds
+win.mouse_move(sb[0] + 30, sb[1] + 20)
+print("h_bar:" + str(strip.hscrollbar_visible))
+row = cards.row_view(0)
+print("row_bleed:" + str(row.bounds[2] == cards.bounds[2]))# 回到开头，让窗口开起来时横向也停在最左。
+strip.scroll_x = 0
 
 # 说明文字里那个「11 / 10000」就是画面上的样子：一行数据不进列表，只有行
 # 视图进出池子。这一段必须在 `selected` 设完之后写——`on_select` 会把状态行

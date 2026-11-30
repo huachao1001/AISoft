@@ -143,7 +143,13 @@ void ScrollView::layoutChildren(const Rect& content) {
   //
   // 代价是 `height="match"` 的子视图在滚动容器里量成 0：高度由视口决定与
   // 「内容比视口高」本来就是矛盾的，让它 0 比让它等于视口更诚实。
-  const Size unbounded{roomWidth, 0};
+  //
+  // 宽度同理——**但只在横向可滚动时**。给视口宽度意味着纵向滚动容器里的
+  // 横排内容永远量不出比视口更宽，`contentWidth_` 恒等于视口宽，于是横向
+  // 滚动条永远不出现（症状是「写了一个宽得放不下的行，怎么拖都不横移」）。
+  // 纵向用的容器不需要这个「无上限」：给它会让 `width="match"` 的子视图
+  // 量成内容宽，整列反而铺不满。
+  const Size unbounded{horizontalScroll_ ? 0 : roomWidth, 0};
 
   for (const ViewPtr& child : children_) {
     if (!child->visible) continue;
@@ -184,10 +190,15 @@ Size ScrollView::measureSelf(const Size& available) {
 // 否则右下角会叠出一个更深的方块。
 
 int ScrollView::scrollBarReserve() const {
-  // 只按「内容是否溢出」决定让位：布局期必须稳定，不能随鼠标悬停抖动——
-  // 让位量一变，整屏的行宽就跟着变，滚动条一浮出来文字就重排。
-  if (!isScrollable()) return 0;
-  return scale(scrollStyle_.margin + scrollStyle_.width);
+  // ── 恒为 0：滚动条是浮层，叠在内容上 ──
+  //
+  // 早先它按「内容是否溢出」让出 `margin + width`。那带来两个症状：屏幕右
+  // 边缘留出一条空白，而内容刚好溢出时那一下会让末字向左跳一格；一屏几个
+  // 列表并排时，每行的可见宽度还取决于别人有没有溢出。
+  //
+  // 保留这个函数而不是删掉：子类仍可以问「我要不要给滚动条让位」，而答案
+  // 现在统一是「不让」。真要让位的场景（比如带固定表头的表格）自己覆写。
+  return 0;
 }
 
 // 浮层式：`barShown_` 只由「指针进了本控件」置真，指针离开立刻置假。
@@ -627,7 +638,11 @@ Value ScrollView::getProperty(const std::string& name) const {
   if (name == "scroll_x") return Value(static_cast<long long>(scrollX_));
   if (name == "scrollable") return Value(isScrollable());
   if (name == "scrollable_x") return Value(isScrollableX());
-  if (name == "scrollbar_visible") return Value(scrollBarVisible());  // 滑块的**当前**矩形（本视图局部坐标）。为什么暴露它：脚本层拿不到像素，
+  if (name == "scrollbar_visible") return Value(scrollBarVisible());
+  // 横向条的显隐。与纵向那条分开：两个方向的溢出是两件独立的事，合成一个
+  // 布尔值时「纵向条浮出来了」会让横向的断言假通过。
+  if (name == "hscrollbar_visible") return Value(hScrollBarVisible());
+  // 滑块的**当前**矩形（本视图局部坐标）。为什么暴露它：脚本层拿不到像素，
   // 而「滚动条到底画在哪、有多长」是唯一能断言的东西。
   if (name == "scrollbar") return rectValue(vThumbRect());
   if (name == "scrollbar_x") return rectValue(hThumbRect());

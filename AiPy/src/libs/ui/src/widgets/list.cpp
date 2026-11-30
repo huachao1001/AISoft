@@ -97,10 +97,14 @@ void ListView::requestLayoutInternal() {
 
 Rect ListView::rowRect(int index) const {
   // 行从**视口**左上角起算：列表的 `padding` 是内缩，行不该压在上面。
+  //
+  // 右边界就是视口右边界——滚动条是**浮层**，叠在内容上而不是让行缩一点。
+  // 让位会让末字在「内容刚好溢出」与「不溢出」之间跳一次，而且一屏几个列表
+  // 并排时每行的可见宽度都会因为别人有没有溢出而不同。
   const Rect area = viewportRect();
   const int rowPixels = scale(rowHeight);
   const int top = area.top + index * rowPixels - scrollOffset();
-  return Rect{area.left, top, area.right - scrollBarReserve(), top + rowPixels};
+  return Rect{area.left, top, area.right, top + rowPixels};
 }
 
 int ListView::rowAt(int windowX, int windowY) const {

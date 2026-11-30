@@ -777,7 +777,7 @@ SCROLL_TEST = '''import ui
 
 win = ui.window("scroll")
 win.width = 520
-win.height = 640
+win.height = 760
 
 root = ui.group()
 root.orientation = "vertical"
@@ -809,6 +809,24 @@ inner = ui.label("第三百像素处的文字")
 inner.y = 300
 scroller.add(inner)
 root.add(scroller)
+
+# 横向溢出：一条横排内容比视口宽。早先量内容时给的是视口宽度，横排因此
+# 永远量不出更宽——这条用例之前根本写不出来。
+wide = ui.scroll()
+wide.height = 60
+wide.width = "match"
+lane = ui.group()
+lane.orientation = "horizontal"
+lane.width = "wrap"
+lane.height = "wrap"
+lane.gap = 8
+wide.add(lane)
+for i in range(12):
+    cell = ui.label("格 " + str(i))
+    cell.width = 100
+    cell.height = 24
+    lane.add(cell)
+root.add(wide)
 
 tabs = ui.tabview()
 tabs.width = "match"
@@ -987,6 +1005,30 @@ print("tree_click_unfold:" + str(tree.visible_count))
 print("scroll_view:" + str(scroller.scrollable) + "|" + str(scroller.content_height))
 scroller.scroll = 100000
 print("scroll_view_max:" + str(scroller.scroll))
+
+# ── 横向滚动：内容比视口宽时底部浮出一条 ──
+#
+# 早先这条根本写不出来：`ScrollView` 量内容时把视口宽度当上限传给子视图，
+# 横排容器因此永远量不出比视口更宽，`content_width` 恒等于视口宽。
+print("h_scrollable:" + str(wide.scrollable_x) + "|" +
+      str(wide.content_width > wide.bounds[2] - wide.bounds[0]))
+wb = wide.bounds
+# 条子不占布局：视口高度就是整块高度，横向条叠在底部那条上。
+print("h_not_reserved:" + str(wide.content_height <= wb[3] - wb[1]))
+win.mouse_move(wb[0] + 20, wb[1] + 20)
+print("h_bar:" + str(wide.hscrollbar_visible))
+wide.scroll_x = 60
+print("h_pos:" + str(wide.scroll_x) + "|" + str(wide.scrollbar_x[0] > wb[0]))
+# 列表的行右边界顶到列表右边界：纵向条也是**叠加**的，不让位。
+#
+# 占位的实现会让每一行短掉 9px，而画面看着只是「右边有点空」——肉眼几乎
+# 看不出来，所以必须有这条断言。
+#
+# 必须先把列表滚回顶部：前面那段把 `files` 滚到了底，第 0 行早就不在池子里，
+# `row_view(0)` 会是 None——那样 `bounds` 抛异常，整个用例在这里停住。
+files.scroll = 0
+win.layout()
+print("row_bleed:" + str(files.row_view(0).bounds[2] == lb[2]))
 
 # ── TabView ──
 print("tabs:" + "/".join(tabs.tabs) + "|" + str(tabs.count) + "|" + str(tabs.selected))
@@ -1242,8 +1284,51 @@ chip.on_paint = paint
 root.add(chip)
 win.set_content(root)
 
+# ── Label 的两条排版属性 ──
+#
+# `text_box` 与 `painted_text` 都是 `drawSelf` 这一帧填的，所以它们只能在
+# **真的画过之后**读——`win.layout()` 之后它们仍是空值。
+#
+# 三个标签给 `chip` 让出顶部一条，否则它们会叠在同一个位置（`ui.view()` 是
+# Frame 语义，子视图按自己的 x/y 摆）。
+chip.height = 120
+chip.y = 120
+
+tall = ui.label("高块里的字")
+tall.x = 8
+tall.y = 8
+tall.width = 200
+tall.height = 60
+root.add(tall)
+
+long_text = ui.label("这一行很长很长需要省略号而不是硬裁到框外去")
+long_text.x = 8
+long_text.y = 72
+long_text.width = 120
+long_text.height = 30
+long_text.ellipsis = True
+root.add(long_text)
+
+short_text = ui.label("短")
+short_text.x = 8
+short_text.y = 108
+short_text.width = 200
+short_text.height = 30
+short_text.ellipsis = True
+root.add(short_text)
+
 
 def finish(_):
+    #   * 竖直居中：把一行字放进 60 高的块里，文字块的上边距必须 > 0。贴顶
+    #     的实现上边距恒为 0，而它画得完全正确、也不报错——只是字偏上。
+    #   * 省略号：这一帧画出去的文本必须比原文短。`ellipsis` 读回来永远是
+    #     True，判不出「有没有真的截」；截断退化成硬裁时整串都会画出去、右
+    #     半截被裁在框外，脚本侧看不出来。
+    print("label_vcenter:" + str(tall.text_box[1] > 0))
+    print("label_ellipsis:" +
+          str(len(long_text.painted_text) <
+              len("这一行很长很长需要省略号而不是硬裁到框外去")))
+    print("label_keep_short:" + str(short_text.painted_text == "短"))
     win.close()
 
 
@@ -2187,6 +2272,14 @@ def main(argv):
             # 容器级滚动：子视图 y=300 + 自身高度 = 320，视口 80 → 最大 240。
             'scroll_view:True|320\n'
             'scroll_view_max:240\n'
+            # 横向：内容比视口宽，条子浮得出来且叠在底部（不占布局）。
+            # 只验「能滚」的话，一个让位的实现照样通过——而每行短掉 9px 是
+            # 肉眼几乎看不出来的。
+            'h_scrollable:True|True\n'
+            'h_not_reserved:True\n'
+            'h_bar:True\n'
+            'h_pos:60|True\n'
+            'row_bleed:True\n'
             'tabs:甲页/乙页|2|0\n'
             'tab_height:36\n'
             # 未选中的页是空矩形，但 `visible` 仍是 True。
@@ -2259,6 +2352,15 @@ def main(argv):
             pcc, scratch, 'on_paint 收到画布与本块尺寸', 'paint', PAINT_TEST,
             # 只断言「画过」——一帧可能画不止一次（显示一次 + 定时器一次）。
             # 画布尺寸与块尺寸相等，且块尺寸为正：两条都与屏幕缩放无关。
+            # `show()` 返回之前，那个定时器回调里的三条先打出来（它们读的是
+            # 这一帧真正画出来的位置），所以顺序在 `painted:` 之前。
+            # 文字块在控件里**竖直居中**（贴在顶部时上边距恒为 0）。
+            'label_vcenter:True\n'
+            # 省略号：这一帧画出去的文本变短了。`ellipsis` 读回来永远是 True，
+            # 判不出有没有真的截——硬裁时整串都画出去、右半截被切在框外。
+            'label_ellipsis:True\n'
+            # 短文本不该被截：多截一个字符也是缺陷。
+            'label_keep_short:True\n'
             'painted:True\n'
             'painter_matches_bounds:True\n'
             'laid_out_positive:True\n'
@@ -2731,7 +2833,9 @@ print("ok")
              # 「滚走之后原行号上没有视图」。画面对不对验不出来——一个每条
              # 都建视图的实现同样画得完全正确，只是慢。
              'list_recycle.py': ['cards_count:10000',
-                                 'live_small:11|True',
+                                 # 池子里只有视口内那几行。这个数字跟着窗口高度
+                                 # 与行高走，所以判据同时带了「远小于总数」。
+                                 'live_small:9|True',
                                  'factory_bounded:True',
                                  'row_kind:group',
                                  'row_has_title:True',
@@ -2741,7 +2845,16 @@ print("ok")
                                  'bound_here:True',
                                  'recycled_some:True',
                                  'back_top:True|第 0 条记录',
-                                 'scrollable:True|True']},
+                                 'scrollable:True|True',
+                                 # 横向滚动：内容比视口宽、条子浮得出来，
+                                 # 并且**叠在内容上**而不是占一行宽度。
+                                 # 三条缺一条就会漏掉一类缺陷：只验前两条的
+                                 # 话，一个「让位」的实现照样通过，而每行都
+                                 # 短掉 9px 是肉眼几乎看不出来的。
+                                 'h_scroll:True|True',
+                                 'h_pos:60',
+                                 'h_bar:True',
+                                 'row_bleed:True']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
