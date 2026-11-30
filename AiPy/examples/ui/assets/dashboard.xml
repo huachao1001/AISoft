@@ -62,7 +62,13 @@
     <TabView id="pages" width="match" weight="1" marginTop="10">
 
       <!-- ══ 第 1 页：要输入的东西 ══ -->
-      <LinearLayout id="page_input" text="输入" orientation="vertical" gap="10">
+      <!--
+        `padding` 写在页上，而不是由 TabView 代劳：页就是一个普通的 View，
+        内边距本来就是它自己的属性。不写这一行时，页里的第一个控件会贴着
+        页签条下面那条分隔线——那就是「标签跟内容黏在一起」。
+      -->
+      <LinearLayout id="page_input" text="输入" orientation="vertical"
+                    gap="12" padding="14">
         <!--
           GroupBox 是「带标题的框」，语义是 Frame（子控件按自己的 x/y 叠放），
           与 AiUI 的 GroupBox 一致。所以想让它像表单那样竖排内容，得在里面
@@ -97,7 +103,8 @@
       </LinearLayout>
 
       <!-- ══ 第 2 页：只看的东西 ══ -->
-      <LinearLayout id="page_show" text="展示" orientation="vertical" gap="10">
+      <LinearLayout id="page_show" text="展示" orientation="vertical"
+                    gap="12" padding="14">
 
         <!-- 标签（Tag）：一小块状态标记，常并排出现 -->
         <LinearLayout orientation="horizontal" gap="8" align="center">
@@ -148,45 +155,88 @@
       </LinearLayout>
 
       <!-- ══ 第 3 页：可滚动的列表与树 ══ -->
-      <LinearLayout id="page_list" text="列表" orientation="vertical" gap="10">
+      <!--
+        ── 三栏横排，不是竖排 ──
 
-        <!--
-          列表：可选中、可滚动。高度小于行内容时自动出现滚动条——那是
-          `ScrollView` 的浮层，鼠标进去才浮出来，离开 3 秒后消失。
+        这三个控件竖着摞时，每个只分到页高的三分之一：一屏 720 高的窗口里
+        每个列表一百来像素，刚看清四五行就得滚。而它们之间没有上下依赖——
+        横向并列才是「同时看三种列表」该有的形态。
 
-          `height="120"` 但内容有 6 行共 180px：这一份就是「滚动真的会发生」的
-          现场，脚本里断言 `scrollable` / `content_height`。
-        -->
-        <ListView id="files" height="120"
-                  items="报告.pdf,截图.png,归档.zip,说明.txt,日志.log,配置.ini"/>
+        横排时每栏 `width="match"`：主轴上的 match 是「均分剩余空间」，
+        三栏因此各占三分之一、总宽正好铺满。
+      -->
+      <LinearLayout id="page_list" text="列表" orientation="vertical"
+                    gap="12" padding="14">
+        <LinearLayout id="list_row" orientation="horizontal" width="match"
+                      weight="1" gap="12">
 
-        <!--
-          树：`items` 里前导两个空格表示下一级。`expanded="true"` 打开时全部
-          展开；点了有孩子的行会折叠。滚动条与列表共用同一套实现。
-        -->
-        <TreeView id="tree" height="130" expanded="true"
-                  items="项目,  源码,    main.py,    ui.py,  资源,    logo.svg,  构建,  缓存" />
+          <!--
+            列表：可选中、可滚动。
 
-        <!--
-          通用可滚动容器：子视图按自己的 x/y 摆，内容比视口高就出现滚动条。
-          这里塞一个比视口高的竖排 group，用来演示「容器级别的滚动」——
-          与列表「自己画行」是两条路，滚动条是同一条。
-        -->
-        <ScrollView id="scroller" height="96" background="#FFFFFF"
-                    borderWidth="1" borderColor="#DCDCDC" borderRadius="6">
-          <LinearLayout orientation="vertical" width="match" gap="8" padding="8">
-            <Label text="容器滚动的第一行"/>
-            <Label text="第二行"/>
-            <Label text="第三行"/>
-            <Label text="第四行"/>
-            <Label text="第五行（已经在视口之外了）"/>
-            <Label text="第六行"/>
+            滚动条是浮层：鼠标进到这一栏才浮出来，移出就收起。行数刻意多于
+            栏高——这一份就是「滚动真的会发生」的现场。
+          -->
+          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+            <Label text="文件" foreground="#666666" fontSize="12"/>
+            <ListView id="files" width="match" height="match"
+                      background="#FFFFFF" borderWidth="1"
+                      borderColor="#DCDCDC" borderRadius="6"
+                      items="报告.pdf,截图.png,归档.zip,说明.txt,日志.log,配置.ini,构建.log,备份.tar,草稿.md,清单.csv,索引.json,临时.tmp,下载.iso,录音.wav,视频.mp4,图片.jpg,表格.xlsx,演示.pptx,源码.7z,证书.pem"/>
           </LinearLayout>
-        </ScrollView>
+
+          <!--
+            树：`items` 里前导两个空格表示下一级。`expanded="true"` 打开时全部
+            展开；点了有孩子的行会折叠。滚动条与列表共用同一套实现。
+
+            展开后二十行，同样超出栏高——「树的滚动条」与列表那条是同一份
+            代码，两边都溢出才看得出这一点。
+          -->
+          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+            <Label text="目录树" foreground="#666666" fontSize="12"/>
+            <TreeView id="tree" width="match" height="match" expanded="true"
+                      background="#FFFFFF" borderWidth="1"
+                      borderColor="#DCDCDC" borderRadius="6"
+                      items="项目,  源码,    main.py,    ui.py,    tools.py,    native.py,    layout.py,  资源,    logo.svg,    theme.xml,    icons,      dark.svg,      light.svg,  构建,    cache,    temp,    out,  调试,    banner.png,    trace.log" />
+          </LinearLayout>
+
+          <!--
+            通用可滚动容器：子视图按自己的 x/y 摆，内容比视口高就出现滚动条。
+            这里塞一个比视口高的竖排 group，用来演示「容器级别的滚动」——
+            与列表「自己画行」是两条路，滚动条是同一条。
+          -->
+          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+            <Label text="滚动容器" foreground="#666666" fontSize="12"/>
+            <ScrollView id="scroller" width="match" height="match"
+                        background="#FFFFFF" borderWidth="1"
+                        borderColor="#DCDCDC" borderRadius="6">
+              <LinearLayout orientation="vertical" width="match" gap="8" padding="10">
+                <Label text="容器滚动的第一行"/>
+                <Label text="第二行"/>
+                <Label text="第三行"/>
+                <Label text="第四行"/>
+                <Label text="第五行"/>
+                <Label text="第六行"/>
+                <Label text="第七行"/>
+                <Label text="第八行"/>
+                <Label text="第九行"/>
+                <Label text="第十行"/>
+                <Label text="第十一行"/>
+                <Label text="第十二行"/>
+                <Label text="第十三行"/>
+                <Label text="第十四行"/>
+                <Label text="第十五行"/>
+                <Label text="第十六行"/>
+                <Label text="第十七行"/>
+                <Label text="第十八行（已经在视口之外了）"/>
+              </LinearLayout>
+            </ScrollView>
+          </LinearLayout>
+        </LinearLayout>
       </LinearLayout>
 
       <!-- ══ 第 4 页：绘制与进度 ══ -->
-      <LinearLayout id="page_paint" text="绘制" orientation="vertical" gap="10">
+      <LinearLayout id="page_paint" text="绘制" orientation="vertical"
+                    gap="12" padding="14">
 
         <!--
           进度条两种形态：

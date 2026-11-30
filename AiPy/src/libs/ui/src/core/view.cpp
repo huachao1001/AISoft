@@ -317,7 +317,7 @@ void View::draw(Canvas& canvas) {
   // Painter 用 shared_ptr 而不是栈对象：包装成脚本对象后，脚本可能把它存进
   // 全局变量。`retire()` 之后它的方法全部变成空操作，下次重画用的是新画布。
   if (onPaint) {
-    auto painter = std::make_shared<Painter>(canvas, all);
+    auto painter = std::make_shared<Painter>(canvas, all, dpi());
     Value boxed = wrapPainter(painter);
     onPaint(boxed);
     painter->retire();

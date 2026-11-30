@@ -620,8 +620,7 @@ class GdiplusCanvas : public Canvas {
   // 所以先量墨迹（`measureInk`），把字号放大到「墨迹的最长边 = 框的边长」，
   // 再按墨迹包围盒把绘制原点挪到框中心。这与 AiUI 的 `drawIconGlyph` 完全
   // 同构，也是「框 14 → 墨迹 10」这个比例能成立的原因（叉的墨迹约 0.72 格）。
-  bool drawGlyph(int codepoint, const Rect& box, Color color,
-                 int pixelSize) override {
+  bool drawGlyph(int codepoint, const Rect& box, Color color) override {
     if (box.isEmpty() || alphaOf(color) == 0) return false;
     const wchar_t* family = pickIconFamily();
     if (family == nullptr) return false;

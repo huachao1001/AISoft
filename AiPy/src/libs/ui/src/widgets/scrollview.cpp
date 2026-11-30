@@ -190,7 +190,12 @@ int ScrollView::scrollBarReserve() const {
   return scale(scrollStyle_.margin + scrollStyle_.width);
 }
 
-bool ScrollView::scrollBarVisible() const { return isScrollable() && barShown_; }
+// 浮层式：`barShown_` 只由「指针进了本控件」置真，指针离开立刻置假。
+// 为什么不按内容是否溢出就画：一屏几个列表并列时，每条都挂一根竖条会让画面
+// 很吵，而用户的诉求恰恰是「鼠标进来才显示、出去就隐藏」。
+bool ScrollView::scrollBarVisible() const {
+  return isScrollable() && barShown_;
+}
 bool ScrollView::hScrollBarVisible() const { return isScrollableX() && barShown_; }
 
 Rect ScrollView::vTrackRect() const {
@@ -285,6 +290,14 @@ void ScrollView::revealScrollBar() {
 }
 
 void ScrollView::scheduleBarHide() {
+  // 正在拖拽时不能收：指针为了拖到某个位置，常常会滑出控件甚至滑出窗口，
+  // 而那时条子必须一直跟着画。拖拽的终点是松手，不是指针位置。
+  if (dragging_ != Bar::kNone) return;
+  // `hideDelayMs <= 0`（默认）就是「指针一离开立刻收起来」。
+  //
+  // 不保留「延时消失」的默认值：用户要的是「鼠标移出时隐藏」，而 3 秒的
+  // 宽限期在画面上表现为「鼠标已经移到别的控件上了，旁边的条子还挂着」——
+  // 三条并列时尤其明显。
   if (scrollStyle_.hideDelayMs <= 0) {
     setBarShown(false);
     return;
@@ -483,10 +496,33 @@ bool ScrollView::dispatchMouseUp(int windowX, int windowY) {
 void ScrollView::dispatchMouseMove(int windowX, int windowY) {
   View::dispatchMouseMove(windowX, windowY);
   const Rect abs = absoluteBounds();
-  if (abs.contains(windowX, windowY)) {
+  const bool inside = abs.contains(windowX, windowY);
+
+  // ── 拖拽优先：指针出了控件也继续拖 ──
+  //
+  // 抓住滑块之后，指针往列表外面移动是常态（谁也不会严格沿着那条 6px 宽
+  // 的条子拖动）。早先这里要求 pointer 在控件内才处理，于是「拖出列表边界
+  // 的那一刻拖拽就断了」——用户看到的是「拖着拖着就不动了」。
+  //
+  // 也不能要求指针还在窗口里：`SetCapture` 期间窗口外面照样能收到移动。
+  // 松手才是终点（`scrollBarMouseUp`）。
+  if (dragging_ != Bar::kNone) {
+    scrollBarMouseMove(windowX, windowY);
+    return;
+  }
+
+  if (inside) {
     // 指针在视图里就保持显示。倒计时只由「离开」启动——每次移动都重排一个
     // 定时器，等于每帧问系统要一个新定时器。
     if (!barShown_) revealScrollBar();
+  } else if (barShown_) {
+    // ── 指针离开了本控件：收起 ──
+    //
+    // 不能只在 `dispatchMouseLeave` 里收：那条只在「指针离开整个窗口」时由
+    // 平台层调用。指针从列表移到旁边的按钮上时，走的是普通 `dispatchMouseMove`
+    // ——`View` 那边只清 `hovered` 并调 `onMouseLeave`，不会调
+    // `dispatchMouseLeave`。早先因此条子会一直挂着，直到指针出了窗口。
+    scheduleBarHide();
   }
   scrollBarMouseMove(windowX, windowY);
 }
@@ -525,18 +561,22 @@ bool ScrollView::dispatchWheel(int windowX, int windowY, int delta) {
 
   // 纵向优先：两个方向都能滚时，滚轮滚那个更常用的方向（Windows 里对
   // 「又有横又有竖」的容器就是这么定的）。
+  //
+  // ── 这里只「露出」，不能跟着排一次隐藏 ──
+  //
+  // 滚轮事件本身就说明指针在这块里，收拾条子该等指针真的移出去。早先这里
+  // 是 `revealScrollBar()` + `scheduleBarHide()` 连写，在「移出即收起」之后
+  // 等于每滚一格都先显示再立刻隐藏——用户看到的就是滚动时条子一直闪。
   if (isScrollable()) {
     const int before = scroll_;
     scrollBy(direction * step);
     revealScrollBar();
-    scheduleBarHide();
     return scroll_ != before;
   }
   if (isScrollableX()) {
     const int before = scrollX_;
     scrollByX(direction * step);
     revealScrollBar();
-    scheduleBarHide();
     return scrollX_ != before;
   }
   return false;
@@ -587,8 +627,7 @@ Value ScrollView::getProperty(const std::string& name) const {
   if (name == "scroll_x") return Value(static_cast<long long>(scrollX_));
   if (name == "scrollable") return Value(isScrollable());
   if (name == "scrollable_x") return Value(isScrollableX());
-  if (name == "scrollbar_visible") return Value(scrollBarVisible());
-  // 滑块的**当前**矩形（本视图局部坐标）。为什么暴露它：脚本层拿不到像素，
+  if (name == "scrollbar_visible") return Value(scrollBarVisible());  // 滑块的**当前**矩形（本视图局部坐标）。为什么暴露它：脚本层拿不到像素，
   // 而「滚动条到底画在哪、有多长」是唯一能断言的东西。
   if (name == "scrollbar") return rectValue(vThumbRect());
   if (name == "scrollbar_x") return rectValue(hThumbRect());

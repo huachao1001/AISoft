@@ -505,15 +505,12 @@ void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {
       // ── 字号由后端按**墨迹**决定，这里只给框 ──
       //
       // 后端（`native_gdiplus.cpp::drawGlyph`）量出这个字形的墨迹占字号多大
-      // 比例，再把字号放大到「墨迹刚好填满框」。所以这里传一个参考字号就行，
-      // 真正的大小由框决定。
+      // 比例，再把字号放大到「墨迹刚好填满框」。
       //
       // 早先这里传 `框 × 0.72`，而 `DrawString` 又居中的是「字号的方格」——
       // 两层留白叠起来，同一个 `icon_size` 下减号会缩成一条短线、齿轮却顶满，
       // 「图标大小不一致」就是这两条。
-      const Rect square = squareIn(area);
-      const int pixelSize = std::max(1, square.width());
-      if (canvas.drawGlyph(codepoint_, area, tint, pixelSize)) return;
+      if (canvas.drawGlyph(codepoint_, area, tint)) return;
       // 系统缺图标字体：退回手搓矢量。没有兜底就什么都不画（而不是画方框）。
       if (!fallback_.empty()) {
         drawVector(canvas, area, tint, fallback_, fallbackStroke_);

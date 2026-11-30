@@ -256,6 +256,63 @@ print("sizes:" + " ".join(sizes))
 # 一个」正是这次改动要防的那种退化。
 print("drawn:" + str(drawn) + "/" + str(total))
 
+# ── 列表页的三条判据：必须在「选中列表页」时量 ──
+#
+# 没选中的页被排成空矩形（`TabView` 的语义），所以先切到第 2 页再读几何。
+# 早先这几行写在切回第 0 页之后，读到的 0 宽 0 高会让「栏不越界」假失败。
+pages.selected = 2
+win.layout()
+
+# ── 滚动：三个可滚动控件的滚动条是同一条 ──
+#
+# `ListView` / `TreeView` 都继承 `ScrollView`，`ScrollView` 自己也出现在这一页
+# 里。三者的判据相同：内容高度大于视口 → `scrollable` 为真。浮层显隐（鼠标
+# 进出）由 check_ui 的用例守着——这里只验「内容真的溢出了」这件与鼠标无关的
+# 事实。
+#
+# 不再断言绝对高度：改一栏宽高、换一个 DPI 都会让它红，而它守的是「溢出」，
+# 那与 120 还是 200 无关。视口高度由布局决定，所以直接比较两个读回值。
+#
+# 滚动条是浮层：指针进了这一栏才显示，移出就收起。判据分两步——先看没进去时
+# 不显示，再看移进去之后显示。只验证后一步的话，一个「永远显示」的实现也能
+# 通过，而那正是这次要改掉的形态。
+print("files_scroll:" + str(files.scrollable) + "|" +
+      str(files.content_height > files.bounds[3] - files.bounds[1]) + "|" +
+      str(files.scrollbar_visible))
+print("tree_scroll:" + str(tree.scrollable) + "|" + str(tree.count) + "|" +
+      str(tree.visible_count) + "|" + str(tree.scrollbar_visible))
+print("scroller_scroll:" + str(scroller.scrollable) + "|" +
+      str(scroller.content_height > scroller.bounds[3] - scroller.bounds[1]) + "|" +
+      str(scroller.scrollbar_visible))
+
+# 指针移进第一栏：条子浮出来；移到别处：立刻收起。
+fb = files.bounds
+win.mouse_move(fb[0] + 20, fb[1] + 20)
+print("bar_hover:" + str(files.scrollbar_visible))
+# 移到窗口底部按钮条上的空白处——那是这一栏外面，会走 `dispatchMouseLeave`。
+tb = ref("actions").bounds
+win.mouse_move(tb[0] + 4, tb[1] + 4)
+print("bar_leave:" + str(files.scrollbar_visible))
+
+# ── 列表页是三栏横排 ──
+#
+# 用户报的是「三个 listview 垂直方向摆放会让每个列表都很短」。判据只能是
+# 几何：三者顶部对齐（同一行）、互不重叠、且总宽不超出页。
+#
+# 只验「都排出来了」不够——竖排时它们也全都 > 0，而症状恰恰是那种排法。
+boxes = [files.bounds, tree.bounds, scroller.bounds]
+same_top = boxes[0][1] == boxes[1][1] and boxes[1][1] == boxes[2][1]
+apart = boxes[0][2] <= boxes[1][0] and boxes[1][2] <= boxes[2][0]
+page_list = ref("page_list").bounds
+inside = boxes[2][2] <= page_list[2]
+print("list_row:" + str(same_top) + "|" + str(apart) + "|" + str(inside))
+# 每栏都该分到整页高度的绝大部分，而不是三分之一。
+tall = True
+for box in boxes:
+    if box[3] - box[1] < (page_list[3] - page_list[1]) // 2:
+        tall = False
+print("list_tall:" + str(tall))
+
 # 回到第一页，让窗口开起来时停在「输入」那一页（与 XML 里的顺序一致）。
 pages.selected = 0
 win.layout()
@@ -279,24 +336,11 @@ print("logo_fit:" + ref("logo").fit)
 # `p.phase = (p.phase + 0.04) % 1`，那条色带就会永远贴在左边不动。
 print("busy:" + str(busy.indeterminate) + "|" + str(busy.phase))
 
-# ── 滚动：三个可滚动控件的滚动条是同一条 ──
-#
-# `ListView` / `TreeView` 都继承 `ScrollView`，`ScrollView` 自己也出现在这一页
-# 里。三者的判据相同：内容高度大于视口 → `scrollable` 为真，且滚动条的滑块
-# 矩形落在控件里。浮层显隐（鼠标进出）由 check_ui 的用例守着——这里只验
-# 「内容真的溢出了」这件与鼠标无关的事实。
-print("files_scroll:" + str(files.scrollable) + "|" + str(files.content_height) +
-      "|" + str(files.bounds[3] - files.bounds[1]))
-print("tree_scroll:" + str(tree.scrollable) + "|" + str(tree.count) + "|" +
-      str(tree.visible_count))
-print("scroller_scroll:" + str(scroller.scrollable) + "|" +
-      str(scroller.content_height) + "|" +
-      str(scroller.bounds[3] - scroller.bounds[1]))
-
 # ── 树：折叠只改「哪几行可见」 ──
 #
-# `expanded="true"` 在 XML 里，所以打开时全展开（8 行）。收起之后只剩两个
-# 根（项目 / 构建），而 `count` 不变——这正是「折叠不是删数据」的判据。
+# `expanded="true"` 在 XML 里，所以打开时全展开；收起之后只剩根（`构建` 是
+# `项目` 下的子目录，所以根只有一个），而 `count` 不变——这正是「折叠不是
+# 删数据」的判据。这两个数跟着 XML 的条目走，改条目时一起改。
 print("tree_expanded:" + str(tree.expanded) + "|" + str(tree.visible_count))
 tree.expanded = False
 print("tree_collapsed:" + str(tree.expanded) + "|" + str(tree.visible_count))

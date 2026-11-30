@@ -173,6 +173,15 @@ struct WindowState {
   // 不交给 DefWindowProc——它会把按钮画成一个系统按下态（看起来像多出一个丑
   // 按钮），而且不会真的最大化。
   bool maxButtonDown = false;
+  // 刚刚是不是我们自己 `ReleaseCapture` 的。
+  //
+  // `ReleaseCapture` 会**同步**派发一条 `WM_CAPTURECHANGED`，而那条消息按
+  // 「捕获被抢走」处理（`mouseLeave`：清手势、收起滚动条）。正常松手时它也
+  // 会来，于是每次点一下列表项，滚动条都跟着闪一下——手势明明已经干净结束，
+  // 却被当成「指针跑了」。
+  //
+  // 置位 → `ReleaseCapture` → 在 `WM_CAPTURECHANGED` 里消费并清零。
+  bool releasingCapture = false;
   // 当前窗口图标。换图标时先设新的、再销毁旧的，所以两个指针分开。
   void* icon = nullptr;
   // 这个窗口是否有短周期定时器（= 在排帧）。
@@ -997,7 +1006,11 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       // 都会先被当成异常中断——滑块松手收不到 `dispatchMouseUp`，按钮的
       // 点击判定也会丢。
       window->mouseUp(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      // 标记「这次释放是我们自己发起的」：`ReleaseCapture` 同步发的
+      // `WM_CAPTURECHANGED` 不该被当成「捕获被抢走」。
+      if (state != nullptr) state->releasingCapture = true;
       ReleaseCapture();
+      if (state != nullptr) state->releasingCapture = false;
       repaint(handle, state);
       return 0;
     }
@@ -1009,6 +1022,12 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
     // 已经跑过、`pressed` 已经清空，`cancelGestures` 什么都不做——所以它不
     // 会抢掉一次合法点击。
     case WM_CAPTURECHANGED:
+      // 正常松手时这条也会来（上面 `ReleaseCapture` 同步派发），但那时手势
+      // 已经干净结束。再走一遍 `mouseLeave` 的后果是：清掉悬停态、收起滚动条
+      // ——用户点一下列表项，条子闪一下。所以按「谁发起的」分流。
+      //
+      // 真的被抢走（Alt+Tab、弹窗）时 `releasingCapture` 是 false，照旧中断。
+      if (state != nullptr && state->releasingCapture) return 0;
       if (state != nullptr && window != nullptr) window->mouseLeave();
       return 0;
 

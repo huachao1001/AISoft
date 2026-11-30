@@ -438,8 +438,12 @@ class Canvas {
   // 返回 false 表示「这个后端画不了这个码点」（系统没装图标字体、或者换了
   // 一个完全没有这种字体的平台）。调用方据此退回内置矢量几何——**这条返回值
   // 是「图标永远画得出来」的唯一保证**。
-  virtual bool drawGlyph(int codepoint, const Rect& box, Color color,
-                         int pixelSize) = 0;
+  //
+  // 没有字号参数：字形大小完全由 `box` 决定。后端量出这个码点的墨迹占字号
+  // 多大比例，再把字号放大到「墨迹刚好填满框」。早先多一个 `pixelSize`，
+  // 而实现按墨迹缩放之后它一次都没被读过——留着它只会让人以为字号可以从
+  // 外面调，实际改了没有效果。
+  virtual bool drawGlyph(int codepoint, const Rect& box, Color color) = 0;
 
   virtual void pushClip(const Rect& area) = 0;
   // 圆角裁剪。容器有 `border_radius` 时子视图必须跟着被裁成圆角，否则
@@ -486,17 +490,38 @@ using Handler = std::function<void(const Value&)>;
 // 「我正在画的这块有多大」，天然属于回调，没有过期问题。
 class Painter {
  public:
-  Painter(Canvas& canvas, const Rect& area)
-      : canvas_(&canvas), width_(area.width()), height_(area.height()) {}
+  Painter(Canvas& canvas, const Rect& area, int dpi)
+      : canvas_(&canvas), width_(toDesign(area.width(), dpi)),
+        height_(toDesign(area.height(), dpi)), dpi_(dpi) {}
+
   Canvas* canvas() const { return alive_ ? canvas_ : nullptr; }
+  // ── 这块有多大：**设计值**，不是物理像素 ──
+  //
+  // 与同一个回调里写的坐标、字号是同一套单位，脚本才能直接拿它铺满自己：
+  // `p.fill_rect(0, 0, p.width, p.height)`。若这里给物理像素，那行的 0/0 是
+  // 设计值、w/h 是像素——150% 屏上会画到 2/3 处就停。
   int width() const { return width_; }
   int height() const { return height_; }
+  // 当前缩放（96 / 120 / 144…）。
+  int dpi() const { return dpi_; }
+  // 设计值 → 物理像素。
+  int scale(int designValue) const {
+    return static_cast<int>(static_cast<long long>(designValue) * dpi_ / 96);
+  }
   void retire() { alive_ = false; }
 
  private:
+  // 物理像素 → 设计值。四舍五入而不是截断：144 DPI 下 31 像素对应 20.67
+  // 设计值，截断成 20 再乘回 1.5 得 30，铺满自己时会差一像素。
+  static int toDesign(int pixels, int dpi) {
+    if (dpi <= 96) return pixels;
+    return static_cast<int>((static_cast<long long>(pixels) * 96 + dpi / 2) / dpi);
+  }
+
   Canvas* canvas_ = nullptr;
   int width_ = 0;
   int height_ = 0;
+  int dpi_ = 96;
   bool alive_ = true;
 };
 
@@ -1361,14 +1386,16 @@ class Breadcrumb : public View {
 // 内容不溢出某个方向时，那个方向既不滚动也不画条。
 struct ScrollBarStyle {
   // 轨道厚度；0 表示不画轨道
-  int width = 10;
+  int width = 8;
   // 滑块平时的厚度
   int thumbWidth = 6;
   // 鼠标停在滑块上时的厚度；只比平时略粗，太粗会盖住内容
-  int hotThumbWidth = 9;
+  int hotThumbWidth = 8;
   // 滑块长度下限，太短的滑块不好拖
   int minThumbLength = 28;
-  int margin = 3;  // 与视图边缘的距离
+  // 与视图边缘的距离。1 是「贴着边但压不到边框线」：0 会让滑块与 1px 边框
+  // 叠在一起，看着像描边加粗了；再大则浮层离边太远，像悬空的一根。
+  int margin = 1;
   // 两端是圆的，半径取厚度的一半；留开关便于将来改成直角
   bool rounded = true;
   Color track = kNoColor;  // kNoColor 表示不画轨道
@@ -1378,8 +1405,11 @@ struct ScrollBarStyle {
   // 决定（`background != kNoColor ? … : theme().*`）。要固定颜色就显式给。
   Color thumb = kNoColor;
   Color thumbHover = kNoColor;
-  // 鼠标离开多久后隐藏；0 表示不自动隐藏
-  int hideDelayMs = 3000;
+  // 鼠标离开多久后隐藏；0 表示**立即**隐藏（默认）。
+  //
+  // 默认值不是 3000：用户要的是「移出就收起」。延时只在某些场景有用（指针
+  // 短暂掠过控件时不让条子闪一下），需要时显式设。
+  int hideDelayMs = 0;
 };
 
 class ScrollView : public View {

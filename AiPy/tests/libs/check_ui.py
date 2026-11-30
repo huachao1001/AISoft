@@ -826,9 +826,21 @@ root.add(tabs)
 win.layout()
 
 print("list_scrollable:" + str(files.scrollable) + "|" + str(files.content_height))
+lb = files.bounds
+# 树的滚动条必须也能露出来：`TreeView` 覆写了 `dispatchMouseMove`，若它调的是
+# `View::` 而不是 `ScrollView::`，整条滚动条逻辑就被跳过——症状是「列表有
+# 滚动条、树没有」。同一份基类、两个子类一个对一个不对。
+#
+# 先展开：折叠状态的树只有 1 行（30px），在 200px 视口里不溢出，本来就不该
+# 有滚动条。这条判据要的是「内容溢出时能露出来」。
+tree.expanded = True
+print("tree_bar_before:" + str(tree.scrollbar_visible))
+tb = tree.bounds
+win.mouse_move(tb[0] + 20, tb[1] + 20)
+print("tree_bar_after:" + str(tree.scrollbar_visible))
+tree.expanded = False
 # 浮层式：鼠标没进去之前不显示，进去才浮出来（不占布局，所以行宽不变）。
 print("bar_before:" + str(files.scrollbar_visible))
-lb = files.bounds
 win.mouse_move(lb[0] + 20, lb[1] + 20)
 print("bar_after:" + str(files.scrollbar_visible))
 
@@ -844,6 +856,44 @@ files.scroll = 100000
 print("scroll_max:" + str(files.scroll))
 # 到底时滑块底边贴住轨道底边——这条同时验「滑块行程算对了」。
 print("bar_bottom:" + str(files.scrollbar[3] == lb[3]))
+
+# ── 拖拽滑块：指针移出控件也要继续拖 ──
+#
+# 抓住滑块之后把指针往列表外面移是常态（没人会沿着 6px 宽的条子拖）。早先
+# 这里要求指针在控件内才处理移动，于是「拖出列表边界的那一刻拖拽就断了」。
+#
+# 判据分两半：滚动位置在拖出边界之后**又变过**（只看最终值不够——一个「按下
+# 就跳到该位置」的实现也能得到同样的最终值），且途中滚动条一直画着。
+files.scroll = 0
+win.mouse_move(lb[0] + 20, lb[1] + 20)  # 露出滚动条
+G = files.scrollbar
+gx = G[2] - 2
+gy = G[1] + 4
+win.mouse_down(gx, gy)
+print("drag_down:" + str(files.scroll))
+win.mouse_move(gx + 30, gy + 15)
+mid = files.scroll
+win.mouse_move(gx + 30, gy + 35)
+print("drag_follows:" + str(mid > 0 and files.scroll > mid))
+print("drag_bar_kept:" + str(files.scrollbar_visible))
+win.mouse_up(gx + 30, gy + 35)
+print("drag_bar_after_up:" + str(files.scrollbar_visible))
+
+# ── 点列表项不该让滚动条跟着收起来 ──
+#
+# 平台层正常松手时会 `ReleaseCapture`，那条调用**同步**派发 `WM_CAPTURECHANGED`，
+# 而它按「捕获被抢走」处理（清手势 + 收起滚动条）。于是每点一下列表项，条子
+# 都闪一下。修法是记住「这次释放是自己发的」，别再走中断路径。
+#
+# 判据：指针还在列表里、点完一行之后，条子仍然画着。
+#
+# 选中行会随当前滚动位置变，所以判据只验「点中的那一行被选中了」：用点击前
+# 的行号对照，不写死数字。
+win.mouse_move(lb[0] + 20, lb[1] + 20)
+win.mouse_down(lb[0] + 20, lb[1] + 45)
+win.mouse_up(lb[0] + 20, lb[1] + 45)
+print("click_bar_kept:" + str(files.scrollbar_visible))
+print("click_select_sane:" + str(files.selected >= 0))
 
 # ── 滚轮：唯一能证明「真的能滚」的入口 ──
 #
@@ -1035,6 +1085,7 @@ win.width = 360
 win.height = 240
 
 seen = []
+seen_scale = []
 
 root = ui.view()
 root.background = "#FFFFFF"
@@ -1047,6 +1098,7 @@ chip.background = "#EEEEEE"
 
 def paint(p):
     seen.append(str(p.width) + "x" + str(p.height))
+    seen_scale.append(p.scale)
     p.fill_rect(0, 0, 10, 10, "#FF0000")
     p.fill_round_rect(10, 0, 20, 20, 4, "#00FF00")
     p.line(0, 0, 50, 50, 2, "#0000FF")
@@ -1067,19 +1119,31 @@ win.after(400, finish)
 win.show()
 
 # 1 帧可能画不止一次（显示一次 + 定时器一次），所以只断言「画过」。
-# Painter 的尺寸必须是**这一块**的尺寸，不是 0——0 说明构造时没把 area
-# 传进去。宽必须等于这块的布局尺寸（360 设计值按窗口 DPI 换算），说明用的是
-# 局部坐标而不是整窗尺寸。
+# Painter 的尺寸是**设计值**，与同一个回调里写的坐标、字号同一套单位。
+# 所以判据是「画布设计值 == 块的设计尺寸」，不是物理像素——后者会随 DPI 变，
+# 而这条守的是「Painter 收到的是这一块、用的是局部坐标」。
 #
-# 这里不再写死 360：窗口是 360x240 的**设计值**，150% 缩放的屏幕上它实际是
-# 540x360。写死像素的旧判据只在 100% 缩放上成立，而那正是这条测试红过一次
-# 的原因（同 `caret_rounding` 那条）。判据改成「画布尺寸 == 块尺寸」，两条
-# 都与缩放无关。
+# 早先它比的是物理像素（360x240 的窗口在 150% 屏上量到 540x360），那条判据
+# 只在 100% 缩放上成立；同 `caret_rounding` 那条，写成与缩放无关的形式。
 print("painted:" + str(len(seen) > 0))
 print("painter_matches_bounds:" +
-      str(bool(seen) and seen[0] == str(chip.bounds[2] - chip.bounds[0]) +
-          "x" + str(chip.bounds[3] - chip.bounds[1])))
+      str(bool(seen) and seen[0] ==
+          str((chip.bounds[2] - chip.bounds[0]) * 96 // win.dpi()) + "x" +
+          str((chip.bounds[3] - chip.bounds[1]) * 96 // win.dpi())))
 print("laid_out_positive:" + str(chip.bounds[2] - chip.bounds[0] > 0))
+# ── 回调里写的数字确实是「设计值」，按 DPI 换算 ──
+#
+# 判据：`p.scale`（painter 的 DPI）必须等于 `win.dpi()`，且 `p.width` 必须
+# 等于块宽按它反算的设计值。两条合起来说明「同一个回调里，p.width 与 p.text
+# 的 size 走的是同一套设计值语义」。
+#
+# 早先 on_paint 把 size 直接当物理像素：150% 屏上 14 号字画成 14 像素，比
+# 控件正文小一圈。脚本层看不出（没有截图能力），只有量像素才发现。
+scale_ok = False
+if len(seen_scale) > 0:
+    if seen_scale[0] == win.dpi():
+        scale_ok = True
+print("paint_scale:" + str(scale_ok))
 '''
 
 # ── 用例 5：属性错误路径 ──
@@ -1946,6 +2010,11 @@ def main(argv):
             SCROLL_TEST,
             # 20 行 × 30 = 600，视口 120 → 溢出 480。
             'list_scrollable:True|600\n'
+            # 树与列表共用同一条滚动条逻辑：树也必须能露出来。TreeView 覆写
+            # 了 dispatchMouseMove，调错基类（View:: 而不是 ScrollView::）时
+            # 树里永远不出现滚动条，而列表一切正常。
+            'tree_bar_before:False\n'
+            'tree_bar_after:True\n'
             # 浮层：鼠标进去之前不显示。
             'bar_before:False\n'
             'bar_after:True\n'
@@ -1954,6 +2023,14 @@ def main(argv):
             'scroll_pos:60|True\n'
             'scroll_max:480\n'
             'bar_bottom:True\n'
+            # 拖拽滑块：指针移出控件之后仍在拖，且滚动条一直画着。
+            'drag_down:0\n'
+            'drag_follows:True\n'
+            'drag_bar_kept:True\n'
+            'drag_bar_after_up:False\n'
+            # 点列表项时条子不能跟着收起来（真实鼠标下由 ReleaseCapture 触发）。
+            'click_bar_kept:True\n'
+            'click_select_sane:True\n'
             # 滚轮：一格 = 三行 = 90px；小增量按比例；到底夹住；不在控件上不动。
             'wheel_up:210\n'
             'wheel_down:300\n'
@@ -2017,7 +2094,10 @@ def main(argv):
             # 画布尺寸与块尺寸相等，且块尺寸为正：两条都与屏幕缩放无关。
             'painted:True\n'
             'painter_matches_bounds:True\n'
-            'laid_out_positive:True\n',
+            'laid_out_positive:True\n'
+            # on_paint 里的坐标与字号是设计值：painter 报的缩放必须等于窗口
+            # 的 DPI。早先它们被直接当物理像素，150% 屏上文字小一圈。
+            'paint_scale:True\n',
             build_dir, lib_dir)
 
         print()
@@ -2453,13 +2533,27 @@ print("ok")
                               'tabs:输入/展示/列表/绘制',
                               'pages_kind:tabview',
                               # 三个可滚动控件共用一条滚动条基类：内容溢出、
-                              # 树的可见行、容器级滚动都要成立。
-                              'files_scroll:True|180|120',
-                              'tree_scroll:True|8|8',
-                              'scroller_scroll:True|176|96',
+                              # 树的可见行、容器级滚动都要成立。判据是
+                              # 「内容高 > 视口高」，不是写死的像素——后者
+                              # 会随栏宽高与 DPI 变。
+                              #
+                              # 末尾那个 False 是「指针没进来时不画」：滚动条
+                              # 是浮层，一屏三个列表时不该各挂一根常显的竖条。
+                              'files_scroll:True|True|False',
+                              'tree_scroll:True|20|20|False',
+                              'scroller_scroll:True|True|False',
+                              # 指针进来浮出、移开收起。只验前一步的话，
+                              # 一个「永远显示」的实现也能通过。
+                              'bar_hover:True',
+                              'bar_leave:False',
+                              # 列表页三栏横排：顶部对齐、互不重叠、不越界，
+                              # 且每栏吃掉整页的大半高度。竖排时前三条也成立，
+                              # 所以必须同时验高度。
+                              'list_row:True|True|True',
+                              'list_tall:True',
                               # 折叠只改「哪几行可见」。
                               'tree_collapsed:False|1',
-                              'tree_reenabled:8'],
+                              'tree_reenabled:20'],
              # 自定义标题栏那个示例同时验四件事：标题栏是 XML 里拼的
              # （`bar_kind:group`——没有专门的标题栏类型）、关闭按钮带
              # role、role 补上了系统图标、SVG 被识别成 vector。

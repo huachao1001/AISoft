@@ -294,7 +294,7 @@ void TreeView::drawSelf(Canvas& canvas) {
       const int code = isExpanded(index) ? 0xE70D : 0xE76C;  // chevron-down / right
       const Rect chevron{cursorX, centerY - chevronSide / 2,
                          cursorX + chevronSide, centerY + chevronSide / 2};
-      if (!canvas.drawGlyph(code, chevron, t.textMuted, chevronSide)) {
+      if (!canvas.drawGlyph(code, chevron, t.textMuted)) {
         // 后端画不了这个码点：画一个实心三角形，至少能看出「这里能展开」。
         Path arrow;
         if (isExpanded(index)) {
@@ -388,13 +388,17 @@ bool TreeView::dispatchMouseUp(int windowX, int windowY) {
 }
 
 void TreeView::dispatchMouseMove(int windowX, int windowY) {
-  View::dispatchMouseMove(windowX, windowY);
+  // ── 必须调 `ScrollView::`，不是 `View::` ──
+  //
+  // 滚动条的显隐（指针进来就露出、移出就收起）与拖拽都在那一层。调 `View::`
+  // 等于把整条逻辑跳过：树里的滚动条永远不出现，而列表里一切正常——同一份
+  // 基类，两个子类一个对一个不对，症状是「只有树没有滚动条」。
+  ScrollView::dispatchMouseMove(windowX, windowY);
   const int row = rowAt(windowX, windowY);
   if (row != hotRow_) {
     hotRow_ = row;
     invalidate();
   }
-  scrollBarMouseMove(windowX, windowY);
 }
 
 void TreeView::dispatchMouseLeave() {

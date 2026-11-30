@@ -948,72 +948,106 @@ void destroyWindowBox(void* host) { delete static_cast<WindowBox*>(host); }
 // ── Painter ──
 //
 // 坐标全部是**本视图的局部坐标**，原点在左上角。所以「铺满自己」就是
-// `p.fill_rect(0, 0, w, h)`（w/h 从 `v.bounds` 读出来再相减）。
+// `p.fill_rect(0, 0, p.width, p.height)`。
 //
 // 全部参数按 (x, y, w, h, ...) 给而不是 (left, top, right, bottom)：脚本里
 // 想写「宽 120 高 32」的时候，(x, y, w, h) 不用先算加法。
+//
+// ── 数值是设计值，按当前 DPI 换算 ──
+//
+// 与 `View` 的 `width` / `font_size` 同一套语义：脚本写 14，150% 屏上画出来
+// 是 21 像素。`p.width` / `p.height` 例外，它们是物理像素（见头文件里的注释）
+// ——脚本拿它们铺满自己，必须与画布坐标系一致。
+//
+// 早先这些参数被直接当物理像素用，于是 `p.text(..., 14)` 在 150% 屏上比正文
+// 小一圈：同一个「14 号字」，控件里走 `scale(14)`，on_paint 里却是 14 像素。
 
-Rect rectOf(const Value* args, int offset) {
-  const int x = static_cast<int>(args[offset + 0].toInt());
-  const int y = static_cast<int>(args[offset + 1].toInt());
-  const int w = static_cast<int>(args[offset + 2].toInt());
-  const int h = static_cast<int>(args[offset + 3].toInt());
+Painter* painterOf(const Value& self) {
+  PainterBox* box = boxOf<PainterBox>(self);
+  if (box == nullptr || !box->painter) return nullptr;
+  return box->painter.get();
+}
+
+Rect rectOf(const Value* args, int offset, const Painter* painter) {
+  // 每一维单独按 DPI 换算。不能用 `dpi / 96` 当倍数：144/96 的整数除法是 1，
+  // 150% 屏上就完全不缩放了。
+  const auto px = [painter](const Value& v) {
+    const int design = static_cast<int>(v.toInt());
+    return painter != nullptr ? painter->scale(design) : design;
+  };
+  const int x = px(args[offset + 0]);
+  const int y = px(args[offset + 1]);
+  const int w = px(args[offset + 2]);
+  const int h = px(args[offset + 3]);
   return Rect{x, y, x + w, y + h};
 }
 
 Value painterFillRect(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 5) return Value();
-  canvas->fillRect(rectOf(args, 0), colorFromValue(args[4]));
+  if (canvas == nullptr || painter == nullptr || count < 5) return Value();
+  canvas->fillRect(rectOf(args, 0, painter), colorFromValue(args[4]));
   return Value();
 }
 
 Value painterFillRoundRect(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 6) return Value();
-  canvas->fillRoundRect(rectOf(args, 0), static_cast<int>(args[4].toInt()),
+  if (canvas == nullptr || painter == nullptr || count < 6) return Value();
+  canvas->fillRoundRect(rectOf(args, 0, painter),
+                        painter->scale(static_cast<int>(args[4].toInt())),
                         colorFromValue(args[5]));
   return Value();
 }
 
 Value painterStrokeRoundRect(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 7) return Value();
-  canvas->strokeRoundRect(rectOf(args, 0), static_cast<int>(args[4].toInt()),
-                          static_cast<int>(args[5].toInt()),
+  if (canvas == nullptr || painter == nullptr || count < 7) return Value();
+  canvas->strokeRoundRect(rectOf(args, 0, painter),
+                          painter->scale(static_cast<int>(args[4].toInt())),
+                          painter->scale(static_cast<int>(args[5].toInt())),
                           colorFromValue(args[6]));
   return Value();
 }
 
 Value painterLine(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 6) return Value();
-  canvas->drawLine(static_cast<int>(args[0].toInt()),
-                   static_cast<int>(args[1].toInt()),
-                   static_cast<int>(args[2].toInt()),
-                   static_cast<int>(args[3].toInt()),
-                   static_cast<int>(args[4].toInt()), colorFromValue(args[5]));
+  if (canvas == nullptr || painter == nullptr || count < 6) return Value();
+  canvas->drawLine(
+      painter->scale(static_cast<int>(args[0].toInt())),
+      painter->scale(static_cast<int>(args[1].toInt())),
+      painter->scale(static_cast<int>(args[2].toInt())),
+      painter->scale(static_cast<int>(args[3].toInt())),
+      painter->scale(static_cast<int>(args[4].toInt())), colorFromValue(args[5]));
   return Value();
 }
 
 Value painterEllipse(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 5) return Value();
-  canvas->fillEllipse(rectOf(args, 0), colorFromValue(args[4]));
+  if (canvas == nullptr || painter == nullptr || count < 5) return Value();
+  canvas->fillEllipse(rectOf(args, 0, painter), colorFromValue(args[4]));
   return Value();
 }
 
 // `p.text(value, x, y, w, h, size, color, align)` —— w/h 给文本框，`align`
 // 用 "left" / "center" / "right"。为什么不复用 View 的字段：painter 是「现在
 // 画一次」，不该读控件的长期状态。
+//
+// `size` 是**设计值**，与 `font_size` 同一套语义（见上面的注释）。
 Value painterText(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 3) return Value();
+  if (canvas == nullptr || painter == nullptr || count < 3) return Value();
   const std::string value = args[0].toString();
-  const Rect box = count >= 5 ? rectOf(args, 1)
-                              : Rect{static_cast<int>(args[1].toInt()),
-                                     static_cast<int>(args[2].toInt()), 0, 0};
-  const int size = count >= 6 ? static_cast<int>(args[5].toInt()) : 14;
+  const Rect box = count >= 5
+                       ? rectOf(args, 1, painter)
+                       : Rect{painter->scale(static_cast<int>(args[1].toInt())),
+                              painter->scale(static_cast<int>(args[2].toInt())), 0, 0};
+  const int size =
+      painter->scale(count >= 6 ? static_cast<int>(args[5].toInt()) : 14);
   const Color color = count >= 7 ? colorFromValue(args[6]) : 0xFF202020;
   const std::string align = count >= 8 ? args[7].toString() : "left";
   const int mode = align == "center" ? 1 : (align == "right" ? 2 : 0);
@@ -1022,9 +1056,10 @@ Value painterText(const Value& self, const Value* args, int count) {
 }
 
 Value painterPushClip(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
-  if (canvas == nullptr || count < 4) return Value();
-  canvas->pushClip(rectOf(args, 0));
+  if (canvas == nullptr || painter == nullptr || count < 4) return Value();
+  canvas->pushClip(rectOf(args, 0, painter));
   return Value();
 }
 
@@ -1063,6 +1098,18 @@ const PropertyEntry kPainterProperties[] = {
        PainterBox* box = boxOf<PainterBox>(self);
        if (box == nullptr || !box->painter) return Value(0LL);
        return Value(static_cast<long long>(box->painter->height()));
+     },
+     nullptr},
+    // 当前缩放（96 / 120 / 144…）。`p.width` 与回调里写的坐标、字号都是
+    // 设计值，需要自己换算物理像素（对齐到 1px 网格之类）时按它乘。
+    //
+    // 名字不是 `dpi`：`Window` 上那个是**方法**，脚本里写 `win.dpi()`；
+    // 同一张表里再放一个同名属性，用户会写 `p.dpi` 然后得到「它是方法」。
+    {"scale", 
+     [](const Value& self) {
+       PainterBox* box = boxOf<PainterBox>(self);
+       if (box == nullptr || !box->painter) return Value(96LL);
+       return Value(static_cast<long long>(box->painter->dpi()));
      },
      nullptr},
     {nullptr, nullptr, nullptr},
