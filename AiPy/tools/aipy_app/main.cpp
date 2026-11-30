@@ -16,6 +16,8 @@
 #include "aipy/bytecode.h"
 #include "aipy/vm.h"
 
+#include "dpi_awareness.h"
+
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -224,6 +226,9 @@ void useUtf8Console() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // 必须是第一件事：感知等级只对**之后创建的窗口**生效，而脚本可能第一个
+  // 动作就是 `ui.window()`。
+  aipy::app::enableDpiAwareness();
   useUtf8Console();
 
   // 脚本的 `print` 走 log sink。语言层默认写 stderr 并加 `[aipy]` 前缀

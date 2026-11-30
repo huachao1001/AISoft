@@ -48,6 +48,12 @@ bool ensureRuntime();
 // ── 窗口层（每个平台一份）──
 
 bool createWindow(Window* window);
+// 宿主准备好之后才显示窗口并画第一帧。
+//
+// 为什么显示要由宿主触发，而不是 `createWindow` 自己做完：建窗口之后宿主
+// 还要读真实客户区尺寸、把 DPI 写回 `Window`、按这个 DPI 排版。在那之前
+// 画的任何一帧都是按 96 DPI 排的——用户看到的就是「文字先小、刷一下变大」。
+void markReady(void* handle);
 int runLoop(void* handle);
 void closeWindow(void* handle);
 

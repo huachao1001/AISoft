@@ -96,6 +96,58 @@ int px(int design, int dpi) {
   return static_cast<int>(static_cast<long long>(design) * scaleFor(dpi) / 96);
 }
 
+// 窗口还没建出来时的 DPI：问**鼠标所在显示器**，而不是系统 DPI。
+//
+// 建窗口之前没有 HWND，`GetDpiForWindow` 无从问起。可用的三个来源里：
+//   * `GetDeviceCaps(hdcScreen, LOGPIXELSX)` 在感知进程里仍返回系统 DPI
+//     （主屏那条），副屏 150% 时给出 96；
+//   * `GetDpiForSystem` 同样是系统级；
+//   * `MonitorFromPoint(光标)` + `GetDpiForMonitor` 才是「用户此刻在哪块屏上」。
+//
+// 用光标所在屏是因为新窗口的 `CW_USEDEFAULT` 也会落在那一块——两边的判断
+// 基准一致，初始尺寸才等于用户期待的「按这块屏的缩放画出来那么大」。
+//
+// 取不到时退回系统 DPI，再取不到退回 96。
+int creationDpi() {
+  HMODULE user32 = GetModuleHandleW(L"user32.dll");
+  if (user32 != nullptr) {
+    using GetDpiForSystemFn = UINT(WINAPI*)();
+    const auto getSystem = reinterpret_cast<GetDpiForSystemFn>(
+        GetProcAddress(user32, "GetDpiForSystem"));
+    POINT cursor{};
+    if (GetCursorPos(&cursor)) {
+      // GetDpiForMonitor 在 shcore 里；这里只借它拿「某块显示器」的 DPI。
+      HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+      if (monitor != nullptr) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        if (shcore != nullptr) {
+          const auto getMonitor = reinterpret_cast<GetDpiForMonitorFn>(
+              GetProcAddress(shcore, "GetDpiForMonitor"));
+          if (getMonitor != nullptr) {
+            UINT x = 0, y = 0;
+            // 0 = MDT_EFFECTIVE_DPI：真正用于缩放的 DPI（不是硬件的那个）。
+            if (SUCCEEDED(getMonitor(monitor, 0, &x, &y)) && x > 0) {
+              return static_cast<int>(x);
+            }
+          }
+        }
+      }
+    }
+    if (getSystem != nullptr) {
+      const UINT system = getSystem();
+      if (system > 0) return static_cast<int>(system);
+    }
+  }
+  HDC screen = GetDC(nullptr);
+  if (screen != nullptr) {
+    const int dpi = GetDeviceCaps(screen, LOGPIXELSX);
+    ReleaseDC(nullptr, screen);
+    if (dpi > 0) return dpi;
+  }
+  return 96;
+}
+
 // 排帧线程的消息号。取 `WM_APP + 0x3FFF`：脚本的定时器 id 从 1 开始、走
 // `WM_TIMER` 的 wparam，两者本不冲突；用一个远离 `WM_APP` 起点的值只是为了让
 // 「这条消息不是脚本的」一眼看得出来。
@@ -160,6 +212,20 @@ struct WindowState {
   // 自己在打的字。
   RECT imeRect = {0, 0, 0, 0};
   bool imeRectKnown = false;
+
+  // 宿主是否已经把尺寸、DPI 与布局都准备好了。
+  //
+  // ── 为什么必须有这个闸门 ──
+  //
+  // `CreateWindowExW` 之后紧跟的 `ShowWindow` 会触发一次 `WM_PAINT`，那时
+  // `Window::create()` 还没执行完——`impl_->dpi` 还是默认的 96、宽高还是 0。
+  // 那一次重画就按 96 DPI 排一遍、画一遍；紧接着 `create()` 读到真实的 144，
+  // 下一帧整窗重排重画。用户看到的是「文字先小、刷一下变大」。
+  //
+  // 判据必须由宿主侧给出（`markReady`），不能在这里猜「尺寸不为 0 就算好」：
+  // 宽高在 `WM_SIZE` 里就会变成真实值，而 DPI 要等 `clientSize` 才写回，
+  // 两者不同步的时间窗口正是那个闪烁。
+  bool ready = false;
 };
 
 // 从 HWND 取回 WindowState。用 SetProp 而不是全局 map：窗口销毁时属性自动
@@ -320,6 +386,12 @@ void applyImeCaret(HWND handle, WindowState* state, const RECT& caret) {
 // 脏的地方。安全性来自单线程——绘制期间不可能有别的消息进来再挂一个脏区。
 void repaint(HWND handle, WindowState* state) {
   if (state == nullptr || state->window == nullptr) return;
+  // 就绪之前不画：见 `WindowState::ready`。这里只把脏区销掉，否则那一帧
+  // 会一直挂着，等 `markReady` 之后被系统再触发一次。
+  if (!state->ready) {
+    ValidateRect(handle, nullptr);
+    return;
+  }
   presentOffscreen(state->offscreen, handle, state->window);
   ValidateRect(handle, nullptr);
 }
@@ -660,6 +732,18 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
 
     case WM_DPICHANGED: {
       // 拖到另一块不同缩放的屏幕上：按系统给的新矩形重设，再重排。
+      //
+      // ── 必须先把新 DPI 传下去 ──
+      //
+      // `WM_DPICHANGED` 的 wparam 低 16 位就是新 DPI。不读它的话，窗口尺寸
+      // 会按新比例变（`SetWindowPos` 用系统建议的矩形），而所有设计值仍按
+      // 旧比例换算——症状是「窗口换到 150% 屏幕上变大了，字还是原来的大小」。
+      // 比整窗拉伸更糟：大小对不上了，内容却没跟上。
+      //
+      // 顺序也有讲究：先更新 DPI、再 `SetWindowPos`。那条调用会同步发一次
+      // `WM_SIZE`，而 `WM_SIZE` 里要重建离屏位图并按新尺寸重排——那时 DPI
+      // 必须已经是新值，否则这一次重排用的是旧比例，要等下一次重画才修正。
+      window->dispatchDpi(static_cast<int>(LOWORD(wparam)));
       const RECT* suggested = reinterpret_cast<const RECT*>(lparam);
       SetWindowPos(handle, nullptr, suggested->left, suggested->top,
                    suggested->right - suggested->left,
@@ -1063,7 +1147,13 @@ bool createWindow(Window* window) {
 
   const DWORD style = windowStyle(window);
 
-  RECT rect{0, 0, px(window->initialWidth, 96), px(window->initialHeight, 96)};
+  // 初始尺寸按**当前显示器**的 DPI 换算。
+  //
+  // 早先这里写死 96，等于 `px()` 恒等——窗口永远是 96 DPI 那个大小，在 150%
+  // 的屏幕上开出来只有预期的三分之二，而之后布局按真实 DPI 排，内容就被
+  // 挤在窗口左上角。
+  const int dpi = creationDpi();
+  RECT rect{0, 0, px(window->initialWidth, dpi), px(window->initialHeight, dpi)};
   AdjustWindowRectEx(&rect, style, FALSE, 0);
   const int width = rect.right - rect.left;
   const int height = rect.bottom - rect.top;
@@ -1097,12 +1187,29 @@ bool createWindow(Window* window) {
   // 我们这张，看得出闪。
   if (window->icon) setWindowIcon(handle, window->icon->platformHandle());
 
-  // 先显示：一个建好但看不见的窗口没办法验证布局对不对。show() 与 create()
-  // 都走这里，差别只在要不要进消息循环。
-  ShowWindow(handle, SW_SHOW);
-  UpdateWindow(handle);
-  repaint(handle, state);
+  // ── 这里**不**显示窗口，也不画 ──
+  //
+  // 早先这里 `ShowWindow` + `UpdateWindow` + `repaint`，结果是：`UpdateWindow`
+  // 同步触发一次 `WM_PAINT`，而此刻 `Window::create()` 还没读到真实 DPI，
+  // `impl_->dpi` 仍是 96。那一帧按 96 DPI 排版绘制，紧接着 `create()` 读到
+  // 144 又整窗重排重画——用户看到「文字先小、刷一下变大」。
+  //
+  // 现在把「显示 + 首帧」交给宿主的 `markReady()`：它会在拿到尺寸与 DPI、
+  // 完成排版之后才显示。外界实际看到的第一个像素因此就是最终形态。
   return true;
+}
+
+void markReady(void* handle) {
+  WindowState* state = stateOf(static_cast<HWND>(handle));
+  if (state == nullptr) return;
+  if (state->ready) return;
+  state->ready = true;
+  // 顺序：先显示（此时已排版好，内容正确），再画首帧。
+  //
+  // `ShowWindow` 本身会让系统挂一个 WM_PAINT；紧跟这里的 `repaint` 把它
+  // 画完并销掉脏区，所以不会出现「显示出来还是空白」的中间态。
+  ShowWindow(static_cast<HWND>(handle), SW_SHOW);
+  repaint(static_cast<HWND>(handle), state);
 }
 
 int runLoop(void* handle) {
@@ -1200,13 +1307,28 @@ void clientSize(void* handle, int* width, int* height, int* dpi) {
   if (width != nullptr) *width = client.right - client.left;
   if (height != nullptr) *height = client.bottom - client.top;
   if (dpi != nullptr) {
-    // GetDpiForWindow 只有 Win10 1607+ 的 SDK 才有。用 GetDeviceCaps 兜底比
-    // #if 更简单，而且行为一致。
+    // ── 优先问窗口自己，`GetDeviceCaps` 只在老系统上兜底 ──
+    //
+    // `GetDeviceCaps(hdc, LOGPIXELSY)` 返回的是**系统** DPI，而不是这个窗口
+    // 所在显示器的 DPI。感知进程在多显示器、不同缩放的机器上，两者会不一致：
+    // 窗口在 150% 的副屏上，这里读出 96，于是所有设计值按 100% 换算——
+    // 内容比窗口小一圈。
+    //
+    // `GetDpiForWindow` 才是「这个窗口现在该按多少缩放」的答案。它只有
+    // Win10 1607+ 才有，所以用 `GetProcAddress` 探测，老系统退回系统 DPI。
     UINT value = 96;
-    HDC screen = GetDC(window);
-    if (screen != nullptr) {
-      value = static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY));
-      ReleaseDC(window, screen);
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static const GetDpiForWindowFn getDpi = reinterpret_cast<GetDpiForWindowFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (getDpi != nullptr) {
+      value = getDpi(window);
+    }
+    if (value == 0) {
+      HDC screen = GetDC(window);
+      if (screen != nullptr) {
+        value = static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY));
+        ReleaseDC(window, screen);
+      }
     }
     *dpi = static_cast<int>(value > 0 ? value : 96);
   }
@@ -1484,6 +1606,7 @@ namespace ui {
 namespace native {
 
 bool createWindow(Window*) { return false; }
+void markReady(void*) {}
 int runLoop(void*) { return 1; }
 void closeWindow(void*) {}
 void applyFrame(void*, Window*) {}

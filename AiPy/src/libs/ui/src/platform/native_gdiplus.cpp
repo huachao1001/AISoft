@@ -191,13 +191,23 @@ InkBox measureInk(wchar_t glyph) {
   return box;
 }
 
-// 像素字号 → GDI+ 的磅值。
+// 字号：所有入口收到的是**物理像素**，直接按 `UnitPixel` 建字体。
 //
-// 这是个经典错位：GDI+ 的 Font 用磅（1/72 英寸），而设计值给的是 96 DPI 下的
-// 像素。直接拿像素当磅会让字看着小 25%。
-Gdiplus::REAL pointsFor(int pixelSize) {
-  return static_cast<Gdiplus::REAL>(pixelSize) * 72.0f / 96.0f;
-}
+// ── 为什么不能换算成磅再用 `UnitPoint` ──
+//
+// 早先这里是 `pixelSize * 72 / 96` + `UnitPoint`，理由是「GDI+ 用磅」。那个
+// 写法在 DPI 不感知（或 96 DPI）的进程里正确：GDI+ 拿设备 96 DPI 把磅换回
+// 像素，正好还原。
+//
+// 声明 DPI 感知之后它就不成立了：`UnitPoint` 是按**设备 DPI** 换算的，144
+// DPI 的屏幕上同样一个磅值被放大 1.5 倍。而上游 `View::scale` 已经把设计值
+// 乘过 `dpi/96`——两层缩放叠在一起，14px 的字被画成 21px。
+//
+// 症状极具欺骗性：插入点表是 144 比例（0/12/29/41），而 `win.dpi()` 读回来
+// 是 96，于是看起来像「DPI 没生效」，实际是字号自己多放大了一次。
+//
+// `UnitPixel` 把「字号」直接定义成像素高，与 DPI 无关——那正是我们要的语义:
+// 上游传的是物理像素，这里不该再乘任何系数。
 
 // ── 编辑类文本的排版格式 ──
 //
@@ -286,9 +296,9 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
   }
 
   auto* font = new Gdiplus::Font(
-      pickFamily(), pointsFor(pixelSize),
+      pickFamily(), static_cast<Gdiplus::REAL>(pixelSize),
       bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-      Gdiplus::UnitPoint);
+      Gdiplus::UnitPixel);
   if (font == nullptr) return nullptr;
   if (!font->IsAvailable()) {
     delete font;
@@ -625,8 +635,8 @@ class GdiplusCanvas : public Canvas {
     const int fontSize =
         std::max(1, static_cast<int>(static_cast<float>(side) / ratio + 0.5f));
 
-    Gdiplus::Font font(family, pointsFor(fontSize), Gdiplus::FontStyleRegular,
-                       Gdiplus::UnitPoint);
+    Gdiplus::Font font(family, static_cast<Gdiplus::REAL>(fontSize),
+                       Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     if (!font.IsAvailable()) return false;
 
     Gdiplus::SolidBrush brush(toGdi(color));

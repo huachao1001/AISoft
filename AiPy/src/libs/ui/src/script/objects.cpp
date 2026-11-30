@@ -893,6 +893,21 @@ Value windowToggleMaximize(const Value& self, const Value*, int) {
   return Value();
 }
 
+// `win.dpi()` → 96 / 120 / 144 …
+//
+// 为什么脚本需要这个：所有设计值（`width = 300`、`font_size = 14`）都是
+// 96 DPI 下的数，实际像素是它乘 `dpi/96`。所以「这个控件有几像素宽」这类
+// 断言**必须**按这个比例换算，否则只在 100% 缩放的机器上成立。
+//
+// 暴露它而不是让测试去量别的东西：DPI 是唯一能解释「同一份代码在 150%
+// 屏幕上大了 1.5 倍」的那个数。没有它，测试只能把期望值钉死在某个缩放上
+// ——而那正是这条测试红过一次的原因。
+Value windowDpi(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(static_cast<long long>(96));
+  return Value(static_cast<long long>(window->dpi()));
+}
+
 const MethodEntry kWindowMethods[] = {
     {"set_content", &windowSetContent},
     {"find", &windowFind},
@@ -911,6 +926,8 @@ const MethodEntry kWindowMethods[] = {
     // 测试才能断言「点了最大化之后图标真的换了」。
     {"maximized", &windowMaximized},
     {"toggle_maximize", &windowToggleMaximize},
+    // 当前缩放（96 / 120 / 144 …）。设计值到物理像素的换算比例，测断言用。
+    {"dpi", &windowDpi},
     {"layout", &windowLayout},
     // 事件注入：自动化与无障碍工具走这里（平台层用的是同一批函数）。
     {"mouse_down", &windowMouseDown},

@@ -308,8 +308,15 @@ void Window::dispatchResize(int width, int height) {
   invalidate();
 }
 
-// ── 系统按钮 ──
+void Window::dispatchDpi(int dpi) {
+  if (dpi <= 0) return;
+  if (impl_->dpi == dpi) return;
+  impl_->dpi = dpi;
+  // 设计值的换算比例变了：所有已缓存的排版（字号、行高、图标边长）都得作废。
+  requestLayout();
+}
 
+// ── 系统按钮 ──
 void Window::performRole(const std::string& role) {
   // 三个动作都走平台层：这里不认识「按下再松开才算点击」这类平台习惯，
   // 那属于 native_win32.cpp。
@@ -467,6 +474,12 @@ bool Window::create() {
   // 焦点可能在 `create` 之前就设过了（脚本先 `mouse_down` 再 `show`），
   // 那时没有 HWND 可挂定时器。这里补一次，否则光标要等下一次点击才开始闪。
   updateCaretBlink();
+  // 尺寸、DPI 与布局都就绪了，现在才让窗口出现并画第一帧。
+  //
+  // 顺序不能反：`createWindow` 内部不显示窗口，就是为了等这几行。早先在那里
+  // 直接 `ShowWindow` + `UpdateWindow`，首帧按 96 DPI 排版，第二帧才用真实
+  // DPI——用户看到「文字先小、刷一下变大」。
+  native::markReady(handle_);
   return true;
 }
 

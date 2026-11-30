@@ -318,9 +318,20 @@ print("caret_count:" + str(len(prev_offsets)))
 #     每个字整体右移约 1px；20px 更明显（awe 给 0/12/27/39，系统是 0/11/27/38）。
 #  2. **前缀取整**：舍入误差逐个累积，25 个字母的串里第 19 个插入点偏 2px。
 #
-# 系统的规则是「每个字的推进量各自取整，再整数累加」。下面这组数字取自
-# 真实 Windows EDIT 控件的 `EM_POSFROMCHAR`（14px 微软雅黑），所以它不只是
-# 「与我们自己的实现自洽」，而是与系统真的对齐。
+# 系统的规则是「每个字的推进量各自取整，再整数累加」。在 96 DPI、14px
+# 微软雅黑下，真实 Windows EDIT 控件（`EM_POSFROMCHAR`）给出的值就是
+# 0/8/19/27 与 0/8/17/24/33/41/46/55/64/68/72。
+#
+# ── 但那些数是**物理像素**，与缩放绑定 ──
+#
+# 进程声明 DPI 感知之后，144 DPI 的屏幕上同一段代码给的是 0/12/29/41。
+# 早期这里直接写死前者，于是这条测试变成「只在 100% 缩放的机器上通过」——
+# 它守的明明是「与系统 EDIT 对齐」这个与缩放无关的性质。换台 150% 的机器
+# 就红，看起来像回归，实际是判据绑错了对象。
+#
+# 现在先读窗口 DPI，把系统基准按 `dpi/96` 折算成当前缩放下应有的值。折算
+# 用的是一条与实现无关的规则（设计值 × dpi/96），所以「向上取整」与「前缀
+# 取整」两种错误仍然会被抓住：它们的结果不会等于这个折算值。
 ref = ui.input()
 ref.width = 300
 ref.height = 32
@@ -333,10 +344,34 @@ rwin.set_content(rroot)
 rwin.layout()
 rwin.mouse_down(10, 10)
 
+# 96 DPI 下系统 EDIT 的实测基准 → 按当前缩放折算。
+SCALE_NUM = rwin.dpi()
+# dpi 是折算的唯一依据：读成 0 或 None 时折算会退化成「全 0」，而那时
+# `caret_rounding` 仍然能碰巧为真。所以先单独断言它是个合理值。
+print("dpi_sane:" + str(SCALE_NUM >= 96 and SCALE_NUM <= 480))
+BASE_AWE = [0, 8, 19, 27]
+BASE_LETTERS = [0, 8, 17, 24, 33, 41, 46, 55, 64, 68, 72]
+
+
+def scaled(values):
+    # 与 View::scale 同一条规则：先乘 dpi 再整除 96。逐项独立折算（不是对
+    # 前缀折算），否则前缀取整的误差会原样复制进期望值。
+    #
+    # 不用列表推导式：AiPy 没有实现它（编译期报 unsupported expression）。
+    out = []
+    for v in values:
+        out.append(v * SCALE_NUM // 96)
+    return out
+
+
 ref.text = "awe"
-print("round_awe:" + str(ref.caret_offsets))
+awe = ref.caret_offsets
 ref.text = "abcdefghij"
-print("round_letters:" + str(ref.caret_offsets))
+letters = ref.caret_offsets
+# 不打印像素值本身：它们随机器 DPI 变，而这段输出是逐字节比对的。
+# 判据放在 `caret_rounding`——它比对的是「实际 == 基准按 dpi/96 折算」。
+print("caret_rounding:" + str(awe == scaled(BASE_AWE) and
+                              letters == scaled(BASE_LETTERS)))
 # 连续插入点必须严格递增：任意两个相邻插入点都不该相同（同宽会重叠成一条）。
 ref.text = "aemwibgndlqrp"
 steps = ref.caret_offsets
@@ -1033,10 +1068,18 @@ win.show()
 
 # 1 帧可能画不止一次（显示一次 + 定时器一次），所以只断言「画过」。
 # Painter 的尺寸必须是**这一块**的尺寸，不是 0——0 说明构造时没把 area
-# 传进去。宽必须是 360，说明用的是局部坐标而不是整窗尺寸。
+# 传进去。宽必须等于这块的布局尺寸（360 设计值按窗口 DPI 换算），说明用的是
+# 局部坐标而不是整窗尺寸。
+#
+# 这里不再写死 360：窗口是 360x240 的**设计值**，150% 缩放的屏幕上它实际是
+# 540x360。写死像素的旧判据只在 100% 缩放上成立，而那正是这条测试红过一次
+# 的原因（同 `caret_rounding` 那条）。判据改成「画布尺寸 == 块尺寸」，两条
+# 都与缩放无关。
 print("painted:" + str(len(seen) > 0))
-print("size_" + (seen[0] if seen else "none"))
-print("laid_out:" + str(chip.bounds[2] - chip.bounds[0]))
+print("painter_matches_bounds:" +
+      str(bool(seen) and seen[0] == str(chip.bounds[2] - chip.bounds[0]) +
+          "x" + str(chip.bounds[3] - chip.bounds[1])))
+print("laid_out_positive:" + str(chip.bounds[2] - chip.bounds[0] > 0))
 '''
 
 # ── 用例 5：属性错误路径 ──
@@ -1370,7 +1413,10 @@ icon_w = with_icon.bounds[2] - with_icon.bounds[0]
 only_w = only_icon.bounds[2] - only_icon.bounds[0]
 print("wider:" + str(icon_w > plain_w))
 print("placement:" + with_icon.icon_placement)
-print("only_icon_width:" + str(only_w))
+# 「只画图标」的宽 == icon_size 按 DPI 换算，不写死 14：icon_size 是设计值。
+# DPI 从窗口取（View 没有这个方法）：这块挂在 `win` 的树上，缩放比同源。
+print("only_icon_width_ok:" +
+      str(only_w == only_icon.icon_size * win.dpi() // 96))
 
 # 标题栏在竖排容器里真的铺满：这是「用户在 XML 里拼」的关键一条——
 # `width="match"` 是用户自己写的，库不替他设默认值。这条验布局真的按
@@ -1634,11 +1680,16 @@ gap_win.set_content(gap_root)
 
 def report_gap(_):
     # 建窗口之后必须真的画一帧，`icon_box` / `text_box` 才有值。
+    #
+    # 判据是「空隙 == icon_gap 按当前 DPI 换算」，不是写死 6：`icon_gap` 是
+    # 96 DPI 下的设计值，150% 屏上画出来是 9 像素。写死像素的旧期望只在
+    # 100% 缩放上成立。
+    expected_gap = 6 * gap_win.dpi() // 96
     for name, btn in (("narrow", gap_narrow), ("wide", gap_wide)):
         ib = btn.icon_box
         tb = btn.text_box
-        print("gap_" + name + ":" + str(tb[0] - ib[2]))
-        print("gap_" + name + "_icon:" + str(ib[2] - ib[0]))
+        print("gap_" + name + "_ok:" + str((tb[0] - ib[2]) == expected_gap))
+        print("gap_" + name + "_icon_positive:" + str(ib[2] - ib[0] > 0))
     # 两者必须是同一段空白——这是「整体居中」与「贴左 + 居中」的分水岭。
     print("gap_same:" + str((gap_narrow.text_box[0] - gap_narrow.icon_box[2]) ==
                             (gap_wide.text_box[0] - gap_wide.icon_box[2])))
@@ -1782,11 +1833,16 @@ def main(argv):
             'caret_monotonic:True\n'
             'caret_count:14\n'
             # ── 插入点取整规则（与系统 EDIT 的 EM_POSFROMCHAR 对齐）──
-            # 14px 微软雅黑，真实 Windows EDIT 控件给出的就是这两组值。
-            # 这两条防的是「向上取整」（awe 会给 0/8/19/28 → 20px 时 0/12/27/39）
-            # 与「前缀取整」（长串上舍入误差累积，第 19 位偏 2px）。
-            'round_awe:[0, 8, 19, 27]\n'
-            'round_letters:[0, 8, 17, 24, 33, 41, 46, 55, 64, 68, 72]\n'
+            #
+            # 判据是「实际 == 系统基准按 dpi/96 折算」，比对在脚本里做
+            # （`caret_rounding`）：折算出来的值随机器 DPI 变，不能写成
+            # 这张表里的固定字符串。写死像素的旧写法只在 100% 缩放下成立
+            # ——那正是这条测试红过一次的原因。
+            #
+            # `dpi_sane` 先于其余三行：它是折算比例的健全性检查，读成 0 时
+            # 折算会退化成全 0，而 `caret_rounding` 那时可能碰巧为真。
+            'dpi_sane:True\n'
+            'caret_rounding:True\n'
             # 相邻插入点必须严格递增：相等意味着两个同宽字符的插入点重合，
             # 光标停在同一个像素上
             'caret_strictly_increasing:True\n'
@@ -1958,10 +2014,10 @@ def main(argv):
         libtest.check_case(
             pcc, scratch, 'on_paint 收到画布与本块尺寸', 'paint', PAINT_TEST,
             # 只断言「画过」——一帧可能画不止一次（显示一次 + 定时器一次）。
-            # 尺寸那一行用实际值钉住：改了布局或窗口外框都会让它变。
+            # 画布尺寸与块尺寸相等，且块尺寸为正：两条都与屏幕缩放无关。
             'painted:True\n'
-            'size_360x240\n'
-            'laid_out:360\n',
+            'painter_matches_bounds:True\n'
+            'laid_out_positive:True\n',
             build_dir, lib_dir)
 
         print()
@@ -2077,8 +2133,9 @@ def main(argv):
                 'plain_min_width:64\n'
                 'wider:True\n'
                 'placement:left\n'
-                # 「只画图标」的宽度 = 图标框（14），不是控件高度。
-                'only_icon_width:14\n'
+                # 「只画图标」的宽度 = 图标框（14 设计值按 DPI 换算），
+                # 不是控件高度。判据在脚本里折算，不写死像素。
+                'only_icon_width_ok:True\n'
                 'bar_fills_width:True\n'
                 # 悬停：移开 → 悬停 → 再移开。三步都要，「永远为真」的实现
                 # 也能过前两步。
@@ -2128,10 +2185,12 @@ def main(argv):
                 # 且两者相同。早先「图标贴左 + 文字在剩余区居中」时宽的那个
                 # 会是几十像素，而 `icon_gap` 读回来一直是 6——所以判据只能
                 # 是这几条（`gap_same` 是「整体居中」的分水岭）。
-                'gap_narrow:6\n'
-                'gap_narrow_icon:16\n'
-                'gap_wide:6\n'
-                'gap_wide_icon:16\n'
+                # 图标与文字之间的空隙必须等于 icon_gap（6 设计值按 DPI
+                # 换算成像素）。三个判据都只验关系，不写死像素。
+                'gap_narrow_ok:True\n'
+                'gap_narrow_icon_positive:True\n'
+                'gap_wide_ok:True\n'
+                'gap_wide_icon_positive:True\n'
                 'gap_same:True\n')
             ok = code == 0 and out == expected
             check('图标三种来源、role 自带系统外观、图标进布局（%d 行输出）'

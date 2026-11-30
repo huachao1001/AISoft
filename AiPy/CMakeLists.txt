@@ -172,7 +172,9 @@ target_link_libraries(aipy_run PRIVATE aipy)
 #
 # 刻意不是 GUI 子系统：控制台程序的 stdout 能直接重定向到文件，而
 # `subsystem:windows` 的产物要额外 attach 到父控制台才看得见输出。
-add_library(aipy_app_entry OBJECT tools/aipy_app/main.cpp)
+add_library(aipy_app_entry OBJECT
+  tools/aipy_app/main.cpp
+  tools/aipy_app/dpi_awareness.cpp)
 target_link_libraries(aipy_app_entry PRIVATE aipy)
 target_include_directories(aipy_app_entry PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -890,8 +892,15 @@ add_custom_target(aipy_core_pylib ALL DEPENDS ${AIPY_CORE_ARCHIVE})
 # `view.cpp` 21:45 就更新了，`dashboard.exe` 还停在 21:20。
 #
 # 变量在这里才定义（归档块在上面），所以这个循环也必须在归档块之后。
+#
+# 产物目录可配置：默认落在构建目录的 `examples/` 子目录里，构建目录保持
+# 「一眼看出哪些是 CMake 自己的东西」。设成构建目录本身就是另一种合理用法
+# （`-DAIPY_EXAMPLE_DIR=<build>`）：一个目录进去就是一堆可双击的 exe，
+# 不用再往下一层找。两种都由使用者选，不在这里替人决定。
+set(AIPY_EXAMPLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/examples"
+    CACHE PATH "examples 产物输出目录")
+
 if(AIPY_PYTHON)
-  set(AIPY_EXAMPLE_DIR ${CMAKE_CURRENT_BINARY_DIR}/examples)
   set(AIPY_EXAMPLE_EXES)
 
   # 语言示例：examples/*.py

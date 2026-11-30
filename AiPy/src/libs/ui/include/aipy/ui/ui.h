@@ -2087,6 +2087,13 @@ class Window : public std::enable_shared_from_this<Window> {
   bool isMaximized() const;
   void dispatchClose();
   void dispatchResize(int width, int height);
+  // DPI 变了（拖到另一块不同缩放的显示器）。平台层在 `WM_DPICHANGED` 里叫。
+  //
+  // 必须与 `dispatchResize` 分开：那条只改客户区尺寸，而 DPI 变了之后所有
+  // 设计值到物理像素的换算（`View::scale`、`px()`、行高、图标边长）都要按新
+  // 比例重算。少了这一步，窗口换到 150% 的屏幕上是「尺寸对了、字还按 100%
+  // 画」——比整窗拉伸更糟，因为大小对不上了但内容没跟上。
+  void dispatchDpi(int dpi);
   // 到点的定时器；平台层在 WM_TIMER 里调
   void timerFired(unsigned id);
   // 排帧定时器到点（平台层在 `kFrameTickMessage` 里调）。
