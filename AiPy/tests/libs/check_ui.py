@@ -2923,9 +2923,20 @@ print("ok")
                                  'tree_live_small:True',
                                  # 树造自己的项视图（不是列表那个 Label 复用
                                  # 同一份绘制），所以缩进与箭头不会画两遍。
-                                 'tree_row_kind:label',
+                                 # 树用的是 XML 项模板，不是库造的 Label。
+                                 'tree_row_kind:group',
                                  'tree_expanded:15|15|True',
                                  'tree_folded:1|True',
+                                 # ── 系统外壳图标 ──
+                                 #
+                                 # `bitmap` 说明图标来自位图（shell 的
+                                 # `SHGetFileInfoW`），而不是退回单色字形：
+                                 # 资源管理器那个黄色文件夹是多色的，图标字体
+                                 # 做不出来。退回字形时这里是 `glyph`，而画面
+                                 # 上只是「灰线条」，脚本侧看不出来。
+                                 'tree_icon_source:bitmap',
+                                 # 末行是文件（`README.md`），同样走 shell。
+                                 'tree_file_icon:bitmap',
                                  'cards_orientation:horizontal',
                                  'plain_orientation:vertical',
                                  # 横向真的溢出了；纵向不该溢出（项铺满视口）。

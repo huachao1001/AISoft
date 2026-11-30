@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `list_recycle.py` 的资源之一：**树的项模板**。
+
+  与 `row.xml`（横向列表的卡片）是同一个角色，但服务于树：
+
+    * 左边是一个 `ImageView`，图标在绑定回调里按「有没有子节点」换——
+      目录用 `folder`、文件用 `document`，两个都是系统图标字体里的字形
+      （`ui.icon("folder")` → Segoe MDL2 / Fluent 的码点 0xE8B7）；
+    * 右边是标签。折叠箭头与层级缩进**不在这里**：它们是树的骨架，由
+      `TreeView::drawSelf` 画在行视图左侧，行视图整体从 `rowLead()` 处开始。
+
+  ── 为什么缩进与箭头不写进模板 ──
+  缩进量是「第几层」的函数，而模板只描述「一项长什么样」，它拿不到层级。
+  放进模板就等于要求每个使用者自己算缩进，而算错的表现是「某几层对不齐」。
+  所以骨架归树、内容归模板，这条分工与列表一致（列表管位置、模板管长相）。
+
+  ── 为什么图标宽度留 18 ──
+  它必须与树的 `rowLead` 里那段 `iconSize` 对齐，否则文字起点会跟着图标
+  宽度漂移。这里直接写死一个与 `rowHeight` 协调的值，比让使用者去猜
+  `icon_size` 更好——树的行高是 28，18 的图标留 10 给上下留白。
+-->
+<LinearLayout orientation="horizontal" width="match" height="match"
+              gap="6" align="center">
+
+  <ImageView id="icon" width="18" height="18" fit="contain"
+             foreground="#6B7280"/>
+
+  <TextView id="label" width="match" textSize="13" ellipsis="true"/>
+</LinearLayout>

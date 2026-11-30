@@ -35,8 +35,13 @@
 #include <wrl/client.h>
 // SHCreateMemStream：把一段内存包成 IStream 给 WIC。它在 shlwapi.h 里。
 #include <shlwapi.h>
+// SHGetFileInfoW 与 SHFILEINFOW：系统外壳图标（黄色文件夹、按扩展名关联的
+// 文件图标）。它们在 shellapi.h 里；shlobj.h 不带它们（`WIN32_LEAN_AND_MEAN`
+// 下尤其如此）。
+#include <shellapi.h>
 
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "shell32.lib")
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -1111,6 +1116,89 @@ Size imageSize(const Image* image) {
   return Size{image->width, image->height};
 }
 
+// HICON → Image。图标带 alpha（文件夹那种彩色图标每像素都有透明度），
+// `Bitmap::FromHICON` 对只有 AND mask 的旧式图标会把透明区画成黑色，所以
+// 走「先画到 32bpp 位图上」这条路——与 AiUI 的 `bitmapFromIcon` 同一个理由。
+std::shared_ptr<Image> imageFromIcon(HICON icon) {
+  if (icon == nullptr) return nullptr;
+  std::shared_ptr<Image> image(new (std::nothrow) Image(),
+                              [](Image* victim) {
+                                if (victim == nullptr) return;
+                                delete victim->bitmap;
+                                delete victim;
+                              });
+  if (!image) {
+    ::DestroyIcon(icon);
+    return nullptr;
+  }
+  Gdiplus::Bitmap source(icon);
+  if (source.GetLastStatus() != Gdiplus::Ok) {
+    ::DestroyIcon(icon);
+    return nullptr;
+  }
+  const int width = static_cast<int>(source.GetWidth());
+  const int height = static_cast<int>(source.GetHeight());
+  image->bitmap = new Gdiplus::Bitmap(width, height, PixelFormat32bppPARGB);
+  if (image->bitmap == nullptr ||
+      image->bitmap->GetLastStatus() != Gdiplus::Ok) {
+    delete image->bitmap;
+    image->bitmap = nullptr;
+    ::DestroyIcon(icon);
+    return nullptr;
+  }
+  {
+    Gdiplus::Graphics graphics(image->bitmap);
+    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    graphics.DrawImage(&source, 0, 0, width, height);
+  }
+  image->width = width;
+  image->height = height;
+  ::DestroyIcon(icon);
+  return image;
+}
+
+// ── 系统外壳图标 ──
+//
+// 为什么必须问 shell 而不是画字形：资源管理器那个黄色文件夹是**多色的**，
+// 而图标字体里只有单色字形。用户一眼认出「这是文件夹」靠的正是那个形状
+// 与颜色，换成灰色线条反而更难分辨。
+//
+// `kind` 只有三种形态：
+//   "folder"        目录（黄色文件夹）
+//   "file"          泛化的文件
+//   "file:.py"      按扩展名关联的图标（`.py` 与 `.svg` 长得不一样）
+//
+// 用 `SHGFI_USEFILEATTRIBUTES` 是因为这里**没有真实文件**：示例里的树是
+// 虚拟结构（`源码/main.py` 并不在磁盘上）。不加这个标志时 shell 找不到路径、
+// 返回一个默认的空白图标。
+std::shared_ptr<Image> loadShellIcon(const std::string& kind, int size) {
+  if (!ensureRuntime()) return nullptr;
+  const int side = size > 0 ? size : 16;
+  // shell 只提供 16 / 32 两档；要更大的只能力大档再缩，问它 48 也是它自己
+  // 放大出来的。所以按「大于 16 就用大图标」选档。
+  const UINT flags = SHGFI_ICON | SHGFI_USEFILEATTRIBUTES |
+                     (side > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+
+  SHFILEINFOW info{};
+  if (kind == "folder") {
+    ::SHGetFileInfoW(L"dir", FILE_ATTRIBUTE_DIRECTORY, &info, sizeof(info), flags);
+  } else if (kind == "file") {
+    ::SHGetFileInfoW(L"x", FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), flags);
+  } else if (kind.size() > 5 && kind.compare(0, 5, "file:") == 0) {
+    // 扩展名前面要有一个占位文件名：shell 只看后缀。
+    const std::wstring extension = toWide(kind.substr(5));
+    const std::wstring placeholder = L"x" + extension;
+    ::SHGetFileInfoW(placeholder.c_str(), FILE_ATTRIBUTE_NORMAL, &info,
+                     sizeof(info), flags);
+  } else {
+    // 不认识的 kind 明确失败，不退回「普通文件」：退回时画面上是一个空白
+    // 文档图标，看起来与「文件」完全一样，而真正的错误（kind 拼错）被吞掉。
+    return nullptr;
+  }
+  if (info.hIcon == nullptr) return nullptr;
+  return imageFromIcon(info.hIcon);
+}
+
 void* platformIcon(const Image& image) {
   if (image.bitmap == nullptr) return nullptr;
   HICON icon = nullptr;
@@ -1197,6 +1285,7 @@ std::vector<int> runOffsets(const std::string&, int, bool) {
   return std::vector<int>();
 }
 std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }
+std::shared_ptr<Image> loadShellIcon(const std::string&, int) { return nullptr; }
 Size imageSize(const Image*) { return Size{}; }
 void* platformIcon(const Image&) { return nullptr; }
 void* rasterizeIcon(const Icon&) { return nullptr; }

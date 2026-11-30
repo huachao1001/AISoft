@@ -159,6 +159,17 @@ int advanceText(const std::string& utf8, int pixelSize, bool bold);
 std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size);
 Size imageSize(const Image* image);
 
+// ── 系统外壳图标 ──
+//
+// `folder` 是资源管理器里那个**黄色文件夹**，`file` / `file:<ext>` 是按扩展名
+// 关联的文件类型图标（`.py` 与 `.svg` 长得不一样）。它们只能问 shell 要
+// （`SHGetFileInfoW`），拿回来是一张位图——字形做不出黄色文件夹，而那种
+// 图标恰恰是用户一眼就认得的形状。
+//
+// `size` 是请求的边长（像素）。shell 只提供 16 / 32 两档再大的档位是它自己
+// 放大出来的，所以调用方给一个够大的值、由绘制时再缩。
+std::shared_ptr<Image> loadShellIcon(const std::string& kind, int size);
+
 // 位图 → 平台图标句柄（Win32 是 HICON）。失败返回 nullptr。
 void* platformIcon(const Image& image);
 // 任意图标（字形 / 矢量 / 位图）→ 平台图标句柄。内部先渲成一张位图，

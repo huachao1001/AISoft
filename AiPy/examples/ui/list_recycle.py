@@ -158,6 +158,12 @@ class RecyclePage:
         # 右边那棵树：数据是带缩进的字符串（两个空格一级），与列表同一套
         # 回收池。`expanded` 打开时按 selected 展开到那一行。
         self.tree.items = self.build_tree_rows()
+        # 项模板走 XML：左边一个 ImageView、右边一句标签。图标在绑定回调里
+        # 按「是不是目录」换——两个都是系统图标字体里的字形（`folder` /
+        # `document`），所以随 DPI 缩放、与系统里其它程序一致。
+        self.tree.row_factory = lambda index: ui.load("tree_row")
+        self.tree.on_bind = lambda view, index, item: self.bind_tree_row(
+            view, index, item)
         self.tree.on_select = lambda index: self.on_tree_pick(index)
 
         # 同样要包闭包（见文件头那段）。
@@ -176,21 +182,49 @@ class RecyclePage:
     def build_tree_rows(self):
         # 树的层级就是「两个空格一级」的缩进字符串：不另设 depth 表，也不
         # 要求脚本先造节点对象（本语言里没有可实例化的树节点类型）。
-        return ["项目",
-                "  源码",
+        #
+        # 目录在末尾带一个 `/`：这是**数据里唯一的分类标记**。为什么不靠
+        # 「下一行更深」推断——那对空目录不成立（`build/demo` 是最后一行、
+        # 下面没有更深的东西，推断出来就是文件）。而图标错一个位置，
+        # 画面看着只是「这个图标选得怪」，很难联想到判定规则。
+        return ["项目/",
+                "  源码/",
                 "    main.py",
                 "    ui.py",
-                "    widgets",
+                "    widgets/",
                 "      list.cpp",
                 "      treeview.cpp",
-                "  资源",
+                "  资源/",
                 "    logo.svg",
                 "    row.xml",
-                "  构建",
-                "    build",
-                "      demo",
-                "  文档",
+                "  构建/",
+                "    build/",
+                "      demo/",
+                "  文档/",
                 "    README.md"]
+
+    def row_depth(self, text):
+        # 两个空格一级；制表符也算一级（与 `TreeView::depthOf` 同一条规则）。
+        depth = 0
+        for ch in text:
+            if ch == " ":
+                depth = depth + 1
+            elif ch == "\t":
+                depth = depth + 2
+            else:
+                break
+        return depth // 2
+
+    def bind_tree_row(self, view, index, text):
+        # `text` 是这一行的标签（树已经把缩进去掉了）。分类只看数据里那个
+        # 尾斜杠——不猜层级、也不查另一张表。
+        is_dir = text[len(text) - 1:] == "/"
+        label = text
+        if is_dir:
+            label = text[:len(text) - 1]
+        view.find("label").text = label
+        icon_name = "folder" if is_dir else "document"
+        view.find("icon").icon = ui.icon(icon_name)
 
     # ── 交互 ──
 
@@ -265,8 +299,7 @@ def run():
     #     树与原列表唯一的语义差别；
     #   * `tree_live` 远小于可见行数：回收池在树里同样生效，不是「树就整棵
     #     建出来」；
-    #   * `tree_row_kind` 是 label：没有自定义工厂时树造自己的项视图，不走
-    #     列表那个（否则缩进与箭头会画两遍）。
+    #   * `tree_row_kind` 是 group：树用的是 XML 项模板，不是库造的 Label。
     print("tree_count:" + str(page.tree.count) + "|" +
           str(page.tree.visible_count))
     print("tree_live_small:" + str(page.tree.live_rows < 20))
@@ -286,6 +319,30 @@ def run():
           str(page.tree.visible_count < page.tree.count))
     # 让窗口开起来时树是展开的，观众一眼能看见层级。
     page.tree.expanded = True
+    page.layout()
+
+    # ── 目录与文件的图标 ──
+    #
+    # 判据是「图标来源是 bitmap」：资源管理器那个黄色文件夹是多色的，图标
+    # 字体做不出来，只能问 shell 要一张位图。`source` 为 `glyph` 时说明
+    # 退回了单色字形——那种情况下画面上是灰线条，而脚本侧完全看不出区别。
+    #
+    # 这一段必须在树**展开之后**：折叠时只有根节点可见，末行查不到。
+    tree_row0 = page.tree.row_view(0)
+    print("tree_icon_source:" + tree_row0.find("icon").icon.source)
+
+    # 最后一行是 `README.md`（文件），它的图标必须是文件而不是文件夹。
+    #
+    # 下标用 `visible_count - 1` 而不是 `count - 1`：`row_view` 查的是
+    # **可见行号**，折叠时两者不是一回事。
+    page.tree.scroll = 1000000000
+    page.layout()
+    last = page.tree.row_view(page.tree.visible_count - 1)
+    if last:
+        print("tree_file_icon:" + last.find("icon").icon.source)
+    else:
+        print("tree_file_icon:none")
+    page.tree.scroll = 0
     page.layout()
 
     # ── 横向与纵向是同一套实现 ──

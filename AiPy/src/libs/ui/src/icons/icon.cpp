@@ -392,8 +392,25 @@ IconPtr Icon::fromResource(const std::string& name, std::string* error) {
 // `ui.icon("close.png")` 必须是两个明确的意图——前者是系统符号，后者是
 // 用户自己提供的图。先查内置会让「assets/ 里有个 close.png 却没生效」这种
 // 情况无声发生。
+//
+// ── 三个「外壳图标」优先问系统 ──
+//
+// `folder` / `document` / `file:<ext>` 走 shell 的关联图标（资源管理器里那个
+// 黄色文件夹）。它们是**多色**的，图标字体做不出来；而用户一眼认出「这是
+// 文件夹」靠的正是那个形状与颜色。取不到时（精简系统、shell 没初始化）
+// 自动退回单色字形——所以 `ui.icon("folder")` 在任何机器上都有东西可画。
 IconPtr Icon::create(const std::string& name, std::string* error) {
   if (hasImageSuffix(name)) return loadIconResource(name, error);
+
+  if (name == "folder" || name == "document" ||
+      (name.size() > 5 && name.compare(0, 5, "file:") == 0)) {
+    const std::string kind = name == "document" ? "file" : name;
+    if (IconPtr shell = Icon::fromImage(native::loadShellIcon(kind, 32))) {
+      shell->name_ = name;
+      return shell;
+    }
+  }
+
   IconPtr icon = builtin(name);
   if (!icon) {
     *error = "不认识的图标 '" + name + "'（内置的：" + joinNames(iconNames()) +

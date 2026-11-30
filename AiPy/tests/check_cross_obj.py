@@ -171,6 +171,13 @@ LOCAL_OK = {
         '每次文本布局一次（不是每个字）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::imageSize':
         '造图标时一次（取位图内在尺寸）',
+    # 外壳图标（`folder` / `file:<ext>`）只在 `Icon::create` 里被问一次，而
+    # 那张位图随 Icon 一起缓存——不是逐行调用。留在绘制层是刻意的：它要用
+    # `SHGetFileInfoW` + `Gdiplus::Bitmap`，而图标层不允许认识图形 API。
+    'src/libs/ui/src/platform/native_gdiplus.cpp::loadShellIcon':
+        'ui.icon("folder") 造一次（结果随 Icon 缓存，不是逐行）',
+    'src/libs/ui/src/platform/native_gdiplus.cpp::imageFromIcon':
+        'loadShellIcon 内部一次（HICON → 位图）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::platformIcon':
         '设置窗口图标时一次（换图标时）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::rasterizeIcon':
