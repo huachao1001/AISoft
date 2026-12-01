@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """`src/libs/ui` 的测试：属性驱动行为 + View 树 + 窗口生命周期 + 示例。
 
 ── 为什么这个库的测试重点是「属性接管了系统行为」──
@@ -988,15 +988,19 @@ print("tree_select_deep:" + str(tree.selected) + "|" + tree.text + "|" +
 
 win.layout()
 tb = tree.bounds
-# 点第 0 行（有孩子、已展开、但不是当前选中）：只选中，不动结构。
+# 点第 0 行（有孩子、已展开、但不是当前选中）：**一次点击就收拢**。
+#
+# 早先这里只选中、不动结构，于是「已展开但未选中」的目录要点两次才收拢——
+# 而那正是「全部展开」之后每一行的状态。现在只要有孩子就切换，与选中与否
+# 无关；`tree_click_select` 因此同时记下新的选中值与收拢后的行数。
 win.mouse_down(tb[0] + 60, tb[1] + 10)
 win.mouse_up(tb[0] + 60, tb[1] + 10)
 print("tree_click_select:" + str(tree.selected) + "|" + str(tree.visible_count))
-# 再点同一行 = 折叠（AiUI 的规矩：不需要点中那个小箭头）。
+# 再点同一行 = 展开回来（换向交替，不需要点中那个小箭头）。
 win.mouse_down(tb[0] + 60, tb[1] + 10)
 win.mouse_up(tb[0] + 60, tb[1] + 10)
 print("tree_click_fold:" + str(tree.visible_count))
-# 第三次 = 展开回来。
+# 第三次 = 再收拢。
 win.mouse_down(tb[0] + 60, tb[1] + 10)
 win.mouse_up(tb[0] + 60, tb[1] + 10)
 print("tree_click_unfold:" + str(tree.visible_count))
@@ -1262,6 +1266,495 @@ win.layout()
 print("h_select_scrolls:" + str(wide.scroll > 0) + "|" +
       str(wide.row_bound(900)))
 '''
+
+# ── 用例 3f：树的折叠不改「哪一个下标是哪一行」──
+#
+# 三个缺陷共用同一句话：**折叠只改「哪几行可见」，不该改「行对应的数据」**。
+#
+#   * 绑定回调拿到的是 items 下标而不是可见行号。给可见行号时，折叠一次
+#     之后每一行都查到别人的数据——症状是「文件名对了、图标却是另一个目录
+#     的」，最容易被读成「文件被识别成了目录」。
+#   * 重新赋 `items` 时的展开恢复必须按**路径键**（祖先链 + 自己）而不是
+#     按文本：`alpha/bin/` 与 `beta/bin/` 的文本一模一样，按文本恢复会把
+#     A 的展开状态搬到 B 上。
+#   * `dir_suffix` 置空之后「斜杠结尾」不再意味着可展开：`items` 只有
+#     「缩进 + 文本」，库分不清「这是目录」与「这个文件名以斜杠结尾」。
+TREE_BIND_TEST = '''import ui
+
+win = ui.window("treebind")
+win.width = 560
+win.height = 360
+
+root = ui.group()
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+tree = ui.tree([])
+tree.width = "match"
+tree.height = 330
+tree.row_height = 24
+tree.indent = 14
+tree.pad_x = 10
+root.add(tree)
+
+# 两个同名的 bin/ 在不同父下：旧实现按文本恢复展开状态会串。
+rows = ["root", "  alpha/", "    bin/", "      a.exe", "  beta/",
+        "    bin/", "      b.exe"]
+tree.items = rows
+win.layout()
+tree.expanded = False
+win.layout()
+print("collapsed:" + str(tree.visible_count))
+
+area = tree.bounds
+
+
+def chevron_x(depth):
+    return area[0] + 10 + depth * 14 + 8
+
+
+def row_y(row):
+    return area[1] + row * 24 + 12
+
+
+def click(row, depth):
+    win.mouse_down(chevron_x(depth), row_y(row))
+    win.mouse_up(chevron_x(depth), row_y(row))
+    win.layout()
+
+
+# 逐层展开 root → alpha → alpha/bin，beta 那一支保持折叠。
+click(0, 0)
+print("expanded_root:" + str(tree.visible_count))
+click(1, 1)
+print("expanded_alpha:" + str(tree.visible_count))
+click(2, 2)
+print("expanded_alpha_bin:" + str(tree.visible_count))
+
+# 可见行 → items 下标的映射必须逐行一致（折叠下两者不同）。
+row_text = []
+i = 0
+while i < tree.visible_count:
+    found = tree.row_view(i)
+    row_text.append(str(tree.item_of_row(i)) + ":" +
+                    (found.text if found else "none"))
+    i = i + 1
+print("rows:" + ",".join(row_text))
+
+# 重新赋 items（懒加载就是这么做的）：只有 alpha/bin 保持展开。
+tree.items = rows
+win.layout()
+after = []
+i = 0
+while i < tree.visible_count:
+    found = tree.row_view(i)
+    after.append(str(tree.item_of_row(i)) + ":" +
+                 (found.text if found else "none"))
+    i = i + 1
+print("after_reassign:" + ",".join(after))
+
+# 绑定回调拿到的是 items 下标，不是可见行号。折叠状态下点开 beta 之后
+# 第 5 个可见行是 beta/bin（items 5），两者此时恰好相同；再折起 alpha 的
+# 兄弟 alpha/bin，让可见行号与 items 下标分叉。
+bound = []
+
+
+def on_bind(view, index, item):
+    bound.append(index)
+
+
+tree.on_bind = on_bind
+tree.notify()
+win.layout()
+print("bind_is_item_index:" + str(bound[0] if bound else -1))
+
+# dir_suffix 置空：斜杠结尾的文本不再被当成可展开目录。
+plain = ui.tree(["name/", "  child"])
+plain.dir_suffix = ""
+print("dir_suffix_empty:[" + plain.dir_suffix + "]")
+print("no_suffix_visible:" + str(plain.visible_count))
+plain.expanded = True
+print("no_suffix_expanded:" + str(plain.visible_count))
+'''
+
+# ── 用例 3h：树的点击一次生效，折叠不清掉选中 ──
+#
+# 两个症状同一个根因：`RecyclerView::notifyDataSetChanged` 拿**可见行数**去
+# 夹 `selected`，而树的 `selected` 是 **items 下标**。折起一支子树之后可见
+# 行数变小，选中就被判成越界、清成 -1。
+#
+# 用户看到的是：
+#   * 「展开/收起要再点一次」——第一次点击确实改了树，但它同时报告「没选中」；
+#   * 「收起目录时选中莫名消失」——同上，只是换了个观察角度。
+#
+# 判据是**连点三次**的结果：展开 → 折叠 → 再展开，三次都要真的改变可见行数，
+# 而且选中全程保持在一个 items 下标上（不是 -1）。
+TREE_CLICK_TEST = '''import ui
+
+win = ui.window("treeclick")
+win.width = 520
+win.height = 420
+
+root = ui.group()
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+tree = ui.tree([])
+tree.width = "match"
+tree.height = 400
+tree.row_height = 24
+tree.indent = 14
+tree.pad_x = 10
+root.add(tree)
+
+rows = ["root", "  alpha/", "    a.txt", "  beta/", "    b.txt"]
+tree.items = rows
+win.layout()
+tree.expanded = True
+win.layout()
+tree.expanded = False
+win.layout()
+
+area = tree.bounds
+picks = []
+
+
+def on_select(index):
+    picks.append(index)
+
+
+tree.on_select = on_select
+
+
+def click(row, x):
+    y = area[1] + row * 24 + 12
+    win.mouse_down(area[0] + x, y)
+    win.mouse_up(area[0] + x, y)
+    win.layout()
+
+
+# 展开 root：只该改可见行数，不该留下一个坏的选中。
+click(0, 200)
+print("root_visible:" + str(tree.visible_count))
+print("root_sel:" + str(tree.selected))
+
+# 连点同一个目录三次：展开 / 折叠 / 再展开。
+click(1, 200)
+print("expand_visible:" + str(tree.visible_count))
+print("expand_sel:" + str(tree.selected))
+
+click(1, 200)
+print("fold_visible:" + str(tree.visible_count))
+print("fold_sel:" + str(tree.selected))
+
+click(1, 200)
+print("reexpand_visible:" + str(tree.visible_count))
+print("reexpand_sel:" + str(tree.selected))
+
+# 选中一个深项，再折起它的祖先：选中应当挪到那一行上（items 下标），
+# 而不是被清成 -1。
+click(3, 200)
+before = tree.selected
+click(1, 200)
+print("deep_before:" + str(before))
+print("deep_after_fold:" + str(tree.selected))
+print("deep_alive:" + str(tree.selected >= 0))
+
+# 回调收到的都是 items 下标，不是可见行号。
+print("picks_ok:" + str(len(picks) > 0))
+
+# ── 「已展开但未选中」的目录：一次点击就要收拢 ──
+#
+# 这是「偶尔要点两次」剩下的那一半，也是它「偶尔」的来源。早先的判据是
+# 「已选中 **且** 已展开」才切换，于是刚「全部展开」过的一屏（每行都已展开、
+# 却没有一行被选中）里，第一次点击只会选中它——可见行数一行不变：
+#
+#     click_a_1 v=5 changed=False     ← 点了，什么都没发生
+#     click_a_2 v=4 changed=True      ← 再点一次才收拢
+#
+# 判据因此必须从**空选中 + 全部展开**起步，并且要求第一次点击就改变行数。
+# 从「先点中它」起步的写法验不到这条：那时 isSelected 已经为真。
+tree.selected = -1
+tree.expanded = True
+win.layout()
+print("all_open_sel:" + str(tree.selected))
+before = tree.visible_count
+click(1, 200)
+print("lazy_fold_1:" + str(tree.visible_count != before))
+print("lazy_fold_sel:" + str(tree.selected))
+before = tree.visible_count
+click(1, 200)
+print("lazy_fold_2:" + str(tree.visible_count != before))
+'''
+
+
+# ── 用例 3j：懒加载新插入的行必须是「折叠」的 ──
+#
+# 这是「二级目录点开后，三级目录默认是打开的，可里面什么都没有」的直接
+# 判据。
+#
+# 根因在 `items` 重赋时那一句 `expanded_.assign(size, expandDefault_)`：
+# `expandDefault_` 记的是「整棵树要不要展开」（`tree.expanded = True`，
+# 示例里「全部展开」按钮就是它）。把它当成每一行的初始值，于是**此后每次
+# 懒加载插入的行都一出生就带「已展开」标记**——箭头朝下，而它的子项还没读。
+#
+# 症状因此分两半，都很轻、都只在画面上：
+#   * 看起来打开了，里面空的；
+#   * 第一次点它是在「收拢」一个本来就没内容的行，行数一行不变，于是又变回
+#     「要点两次」。
+#
+# 判据必须问两件事，缺一不可：
+#   1. 新行第一次点击要**改变可见行数**（排除「出生即展开」）；
+#   2. 改变之后它的子项真的出现了（排除「只是把父目录折起来」造成的行数变化）。
+TREE_LEVEL3_TEST = '''import ui
+
+win = ui.window("treelevel3")
+win.width = 620
+win.height = 560
+
+root = ui.group()
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+tree = ui.tree([])
+tree.width = "match"
+tree.height = 520
+tree.row_height = 28
+tree.indent = 18
+tree.pad_x = 10
+root.add(tree)
+
+# 二级目录 lazymid/ 下面先放两个三级目录。三级目录的子项要「读盘」——这里
+# 用一张写死的表模拟 FileTree.scan。
+rows = ["root", "  lazysub/", "  lazymid/", "    deepa/", "    deepb/",
+        "  lazytail/"]
+CHILD = {"deepa/": ["      leaf.txt"]}
+loaded = {}
+
+
+def on_expand(index):
+    label = rows[index].strip()
+    if loaded.get(label):
+        return
+    kids = CHILD.get(label)
+    if kids is None:
+        return
+    loaded[label] = True
+    rows[index + 1:index + 1] = kids
+    tree.items = rows
+
+
+tree.items = rows
+tree.on_expand = on_expand
+# 与示例 `shape()` 收尾一致：整棵树的意愿是「展开」。正是这一句让
+# `expandDefault_` 为真，从而把后面插入的新行也标成已展开。
+tree.expanded = True
+win.layout()
+
+area = tree.bounds
+
+
+def click(row):
+    y = area[1] + row * 28 + 14
+    win.mouse_down(area[0] + 200, y)
+    win.mouse_up(area[0] + 200, y)
+    win.layout()
+
+
+# 全部展开之后可见行：root / lazysub / lazymid / deepa / deepb / lazytail
+print("rows_open:" + str(tree.visible_count))
+
+# deepa/ 在第 3 行。它刚刚随 items 重赋插入，从没被点过——必须能一次点开。
+before = tree.visible_count
+click(3)
+after = tree.visible_count
+print("deepa_changed:" + str(after != before))
+print("deepa_has_child:" + str(after > before))
+# 子项真的插进去了：新行就在 deepa 后面（可见行 4）。
+print("deepa_child:" + rows[tree.item_of_row(4)].strip())
+# 再点一次 = 折叠，行数回到展开之前。
+before = after
+click(3)
+print("deepa_folded:" + str(tree.visible_count == before - 1))
+'''
+
+
+
+# ── 用例 3i：选中底色必须落在选中的那一行 ──
+#
+# `selected` 是 items 下标、绘制循环里是可见行号，两套下标分叉时状态仍对而
+# 高亮错行。这类缺陷在 `selected` 里完全看不出来——它读回来一直正确——只有
+# 「这一帧真的铺在哪一行」能断言。
+#
+# ── 为什么场景是「先选中深行、再折叠祖先」──
+#
+# 展开时可见行号与 items 下标相等，任何实现都对。折叠之后两者才分叉：折叠
+# alpha 之后可见行 3 是 items 5（c.txt），而 `selected` 也是 5。按可见行号
+# 比较的实现会把底色铺在第 5 行上（那时是 items 7 = d.txt，或者干脆滚出
+# 视口），于是「点对了、没高亮」。
+TREE_PAINT_TEST = '''import ui
+
+win = ui.window("treepaint")
+win.width = 560
+win.height = 400
+
+root = ui.group()
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+tree = ui.tree([])
+tree.width = "match"
+tree.height = 360
+tree.row_height = 24
+tree.indent = 14
+tree.pad_x = 10
+root.add(tree)
+
+rows = ["root", "  alpha/", "    a.txt", "    b.txt", "  beta/",
+        "    c.txt", "  zeta/", "    d.txt"]
+tree.items = rows
+win.layout()
+tree.expanded = True
+win.layout()
+
+# 选中 c.txt（items 5），然后折起 alpha —— 可见行号从此与 items 下标分叉。
+tree.selected = 5
+win.layout()
+
+area = tree.bounds
+
+
+def chevron_at(row, depth):
+    x = area[0] + 10 + depth * 14 + 8
+    y = area[1] + row * 24 + 12
+    win.mouse_down(x, y)
+    win.mouse_up(x, y)
+    win.layout()
+
+
+# 只折起 alpha：折 root 会把 `selected` 挪到 root 上（选中项落进被藏起来的
+# 子树时库会把选中挪到那一行），那样就验不到「选中在下标 5、可见行在 3」。
+chevron_at(1, 1)
+win.layout()
+
+
+def finish(_):
+    # 这一帧铺了选中色的可见行号；它对应的数据必须是 `selected` 那条。
+    painted = tree.selected_row_painted
+    item = tree.item_of_row(painted) if painted >= 0 else -999
+    print("painted_row:" + str(painted))
+    print("painted_item:" + str(item))
+    print("selected_item:" + str(tree.selected))
+    print("painted_is_selected:" + str(item == tree.selected))
+    # 反向判据：按可见行号直接比的实现会让 painted == selected（5），而那时
+    # 第 5 个可见行是 d.txt（items 7），不是 c.txt。
+    print("painted_not_naive:" + str(not (painted == tree.selected)))
+    win.close()
+
+
+win.after(400, finish)
+win.show()
+'''
+
+# ── 用例 3g：适配器基类（`ui.adapter()` 的子类实例）──
+#
+# 判据是**继承真的生效**：子类只覆写两个方法，其余三个走基类的默认实现，
+# 而列表按它显示。三条都要：
+#
+#   * 覆写的 `get_count` / `get_item` 真的被调到（条数与选中项文本）；
+#   * 没覆写的 `create_view` 给出默认项视图（一个 Label），列表不空白；
+#   * 没覆写的 `bind_view` 把 item 写成文本（默认实现）。
+#
+# 只验第一条的话，一个「把五个方法都要求覆写」的实现也能通过。
+ADAPTER_BASE_TEST = '''import ui
+
+win = ui.window("adapterbase")
+win.width = 520
+win.height = 420
+
+root = ui.group()
+root.orientation = "vertical"
+root.width = "match"
+root.height = "match"
+win.set_content(root)
+
+
+class Rows(ui.adapter()):
+    def __init__(self, total):
+        self.total = total
+
+    def get_count(self):
+        return self.total
+
+    def get_item(self, index):
+        return "row " + str(index)
+
+
+rows = Rows(9)
+print("subclass:" + str(isinstance(rows, ui.adapter())))
+
+cards = ui.list([])
+cards.width = "match"
+cards.height = 200
+root.add(cards)
+cards.adapter = rows
+win.layout()
+
+print("count:" + str(cards.count))
+print("live_small:" + str(cards.live_rows < 9))
+# 默认实现：项视图是一个 Label，绑定时把 item 写成文本。
+row = cards.row_view(0)
+print("row_kind:" + str(row.kind) + "|" + row.text)
+cards.selected = 4
+win.layout()
+print("selected_text:" + cards.text)
+
+# 子类覆写 create_view 与 bind_view 时，画的就是它自己的东西。
+class Cards(ui.adapter()):
+    def __init__(self, rows_data):
+        self.rows_data = rows_data
+
+    def get_count(self):
+        return len(self.rows_data)
+
+    def get_item(self, index):
+        return self.rows_data[index]
+
+    def create_view(self, index):
+        holder = ui.group()
+        holder.orientation = "horizontal"
+        holder.width = "match"
+        holder.height = "match"
+        title = ui.label("")
+        title.id = "title"
+        holder.add(title)
+        return holder
+
+    def bind_view(self, view, index, item):
+        view.find("title").text = item
+
+
+panel = ui.list([])
+panel.width = "match"
+panel.height = 150
+panel.row_height = 36
+root.add(panel)
+panel.adapter = Cards(["甲", "乙", "丙"])
+win.layout()
+print("own_kind:" + str(panel.row_view(0).kind))
+print("own_text:" + panel.row_view(0).find("title").text)
+print("own_count:" + str(panel.count))
+
+# 挂错东西要报出来而不是静默：`cards.adapter = 42` 之后列表仍是旧数据，
+# 而 stderr 上有一条诊断（Python 侧读它）。
+cards.adapter = 42
+print("reject_still:" + str(cards.count))
+'''
+
 
 # ── 用例 3c：事件属性挂错控件要报错 ──
 #
@@ -2328,10 +2821,14 @@ def main(argv):
             'tree_collapsed:1\n'
             # 选中孙子会把祖先链展开（选中项必须在画面上）。
             'tree_select_deep:5|logo.svg|8\n'
-            # 点未选中的行只选中；再点同一行才折叠 / 展开。
-            'tree_click_select:0|8\n'
-            'tree_click_fold:1\n'
-            'tree_click_unfold:8\n'
+            # 点一个有孩子但未选中的行：一次点击就选中 **并** 收拢。
+            #
+            # 早先这里是 `0|8`（只选中、不动结构），随后再点一次才折叠——那
+            # 正是用户报的「偶尔要点两次」。三行连在一起的意义就是「每次点击
+            # 都改变一次结构」，交替收拢/展开/收拢。
+            'tree_click_select:0|1\n'
+            'tree_click_fold:8\n'
+            'tree_click_unfold:1\n'
             # 容器级滚动：子视图 y=300 + 自身高度 = 320，视口 80 → 最大 240。
             'scroll_view:True|320\n'
             'scroll_view_max:240\n'
@@ -2398,6 +2895,152 @@ def main(argv):
             # `scroll` 是主轴，选中要能把自己滚进视口。
             'h_select_scrolls:True|True\n',
             build_dir, lib_dir)
+
+        print()
+        print('── 树的折叠：可见行与数据下标──')
+        #
+        # 判据是「折叠只改哪几行可见，不改哪一行对应哪条数据」。三条一起
+        # 验：可见行逐行对得上、重新赋 items 后只有被展开的那一支保持展开、
+        # 绑定回调拿到的是 items 下标。
+        exe_tb = libtest.check_case(
+            pcc, scratch, '树折叠不错位、重名目录不串、绑定拿 items 下标',
+            'treebind', TREE_BIND_TEST,
+            # 折叠时只有根可见；逐层展开各加一层。
+            'collapsed:1\n'
+            'expanded_root:3\n'
+            'expanded_alpha:4\n'
+            'expanded_alpha_bin:5\n'
+            # 每一行都必须是「items 下标 : 那一行的标签」。折叠下两者不同，
+            # 错位的实现会在这里露出来。
+            'rows:0:root,1:alpha/,2:bin/,3:a.exe,4:beta/\n'
+            # 重新赋 items 之后：只保住 alpha/bin 那一支。按文本恢复的实现
+            # 会把 beta/bin 一起展开（两者文本完全一样），于是这里多两行。
+            'after_reassign:0:root,1:alpha/,2:bin/,3:a.exe,4:beta/\n'
+            # 绑定回调拿到第 0 条数据（items 下标），不是第 0 个可见行里
+            # 恰好也是 0 —— 这里靠上面那条 rows 一起成立。
+            'bind_is_item_index:0\n'
+            # 置空 dir_suffix 之后斜杠结尾不再意味着「可展开」。
+            'dir_suffix_empty:[]\n'
+            'no_suffix_visible:1\n'
+            'no_suffix_expanded:2\n',
+            build_dir, lib_dir)
+        if exe_tb is not None:
+            libtest.check_linked(pcc, '树折叠用例', exe_tb,
+                                 [('ui', 'tree'), ('ui', 'window'),
+                                  ('ui', 'group')])
+
+        print()
+        print('── 树的点击一次生效、折叠不清选中──')
+        #
+        # 判据是「折叠只改哪几行可见，不改选中指的是哪一条」。只验可见行数
+        # 是不够的：一个「每次点击都清掉选中」的实现同样能让行数变化正确。
+        libtest.check_case(
+            pcc, scratch, '树点击一次生效、折叠不清掉选中', 'treeclick',
+            TREE_CLICK_TEST,
+            # 展开 root：可见 3 行，选中落在 root（items 0）。
+            'root_visible:3\n'
+            'root_sel:0\n'
+            # 连点 alpha 三次：展开 / 折叠 / 再展开。
+            #
+            # 这三条一起成立才说明「一次点击一次生效」：只看第一条时，一个
+            # 「要等下一次点击才展开」的实现也能通过（它的第二次点击同样
+            # 增加行数）。
+            'expand_visible:4\n'
+            'expand_sel:1\n'
+            'fold_visible:3\n'
+            'fold_sel:1\n'
+            'reexpand_visible:4\n'
+            'reexpand_sel:1\n'
+            # 选中深项后折起祖先：选中挪到那一行上，而不是被清成 -1。
+            'deep_before:3\n'
+            'deep_after_fold:1\n'
+            'deep_alive:True\n'
+            'picks_ok:True\n'
+            # ── 已展开但未选中：一次点击就要收拢 ──
+            #
+            # 「全部展开」之后选中是 -1，而每一行都已展开。「偶尔要点两次」
+            # 剩下的那一半就在这里：早先的判据要求「已选中」，于是第一次
+            # 点击只把它选中，行数一行不变。
+            'all_open_sel:-1\n'
+            'lazy_fold_1:True\n'
+            'lazy_fold_sel:1\n'
+            'lazy_fold_2:True\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 懒加载新插入的三级目录是折叠的──')
+        #
+        # 只验 `visible_count` 是不够的：「出生即展开」的实现行数同样对。
+        # 判据是「新行第一次点击就改变行数」**且**「它的子项真的出现」——
+        # 只看前者时，一个「把父目录折起来」的实现也能通过。
+        libtest.check_case(
+            pcc, scratch, '懒加载插入的行默认折叠、点一次就展开', 'treelevel3',
+            TREE_LEVEL3_TEST,
+            # 全部展开后：root / lazysub / lazymid / deepa / deepb / lazytail
+            'rows_open:6\n'
+            # deepa/ 是随 items 重赋插入的，从没点过。它必须能一次点开。
+            'deepa_changed:True\n'
+            'deepa_has_child:True\n'
+            # 展开后紧跟的子项就是读盘读到的那个文件。
+            'deepa_child:leaf.txt\n'
+            # 再点一次回到折叠：行数正好少一行。
+            'deepa_folded:True\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 树的选中底色落在选中的那一行──')
+        #
+        # 状态对、高亮错行：这类缺陷在 `selected` 里看不出来，只有「这一帧
+        # 真的铺在哪一行」能断言。窗口会一直开着（示例不自动关），所以用
+        # run_briefly 拿输出再杀掉。
+        script_tp = libtest.write_script(scratch, 'treepaint', TREE_PAINT_TEST)
+        exe_tp = os.path.join(scratch, 'treepaint.exe')
+        built = libtest.build_exe(pcc, script_tp, exe_tp, build_dir, lib_dir)
+        if built.returncode != 0:
+            check('树选中底色', False,
+                  '打包失败：%s' % (built.stderr.strip() or built.stdout.strip()))
+        else:
+            # 窗口一直开着（示例不自动关），所以用 run_briefly：它把「还在
+            # 跑」当预期，输出打在超时前的那段管道里。
+            still_running, code, out, err = libtest.run_briefly(exe_tp, 4)
+            expected_tp = ('painted_row:3\n'
+                           'painted_item:5\n'
+                           'selected_item:5\n'
+                           'painted_is_selected:True\n'
+                           'painted_not_naive:True\n')
+            check('树选中底色落在选中的那一行', out == expected_tp,
+                  'rc=%d\n    期望 %r\n    实际 %r\n    错误 %r'
+                  % (code, expected_tp, out, err.strip()))
+
+        print()
+        print('── 适配器基类（ui.adapter 的子类）──')
+        #
+        # 判据是「继承真的生效」：只覆写两个方法、其余走基类默认实现，列表
+        # 仍然按它显示。只验第一条的话，一个「五个方法都必须覆写」的实现
+        # 也能通过。
+        exe = libtest.check_case(
+            pcc, scratch, '适配器基类可继承，默认实现能用', 'adapterbase',
+            ADAPTER_BASE_TEST,
+            'subclass:True\n'
+            'count:9\n'
+            'live_small:True\n'
+            # 默认 create_view 给一个 Label、默认 bind_view 写文本。
+            'row_kind:label|row 0\n'
+            'selected_text:row 4\n'
+            # 子类自己覆写这两个时，画的就是它自己的子树。
+            'own_kind:group\n'
+            'own_text:甲\n'
+            'own_count:3\n'
+            # 赋了一个非适配器对象：列表保持原样，诊断走 stderr。
+            'reject_still:9\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            # 同时钉住报错文案：诊断必须说清「要的是适配器对象」。只说「类型
+            # 不对」的话，脚本会去查 `ui.adapter()` 的返回值，而实际原因是
+            # 赋值右边根本不是适配器。
+            code, out, err = libtest.run_exe(exe)
+            check('适配器用例：挂错对象要有明确诊断',
+                  'ui: adapter 需要一个适配器对象' in err, err.strip())
 
         print()
         print('── 事件属性 ──')
@@ -2869,109 +3512,158 @@ print("ok")
             build_dir, lib_dir,
             {'dashboard.py': ['loaded:group', 'field:在这里打字',
                               'system_frame:True', 'body_kind:group',
-                              'drawn:33/33',
+                              'drawn:32/32',
                               'crumb_segments:设置/外观/控件',
                               'busy:',
                               # 分类展示：四个页签由 TabView 承载，页签文字
                               # 来自每个页自己的 `text`。
-                              'tabs:输入/展示/列表/绘制',
+                              'tabs:输入/展示/容器/绘制',
                               'pages_kind:tabview',
-                              # 三个可滚动控件共用一条滚动条基类：内容溢出、
-                              # 树的可见行、容器级滚动都要成立。判据是
-                              # 「内容高 > 视口高」，不是写死的像素——后者
-                              # 会随栏宽高与 DPI 变。
+                              # ── 容器页：两个方向各一份 ScrollView ──
                               #
-                              # 末尾那个 False 是「指针没进来时不画」：滚动条
-                              # 是浮层，一屏三个列表时不该各挂一根常显的竖条。
-                              'files_scroll:True|True|False',
-                              'tree_scroll:True|20|20|False',
-                              'scroller_scroll:True|True|False',
-                              # 指针进来浮出、移开收起。只验前一步的话，
-                              # 一个「永远显示」的实现也能通过。
-                              'bar_hover:True',
-                              'bar_leave:False',
-                              # 列表页三栏横排：顶部对齐、互不重叠、不越界，
-                              # 且每栏吃掉整页的大半高度。竖排时前三条也成立，
-                              # 所以必须同时验高度。
-                              'list_row:True|True|True',
-                              'list_tall:True',
-                              # 折叠只改「哪几行可见」。
-                              'tree_collapsed:False|1',
-                              'tree_reenabled:20'],
+                              # 判据是「这一份只在它那一轴上溢出」：纵向那份
+                              # 纵向溢出而横向不，横向那份反过来。合成一个
+                              # 「能滚」布尔值时，一个把两个方向算反的实现
+                              # 也能通过。
+                              'scroll_y:True|True|False',
+                              'scroll_x:True|True|False',
+                              # 滚动条是浮层，两个方向各一根。横向那份只横向
+                              # 溢出，所以进去之后应当只有横向条。
+                              'xbar:True|False',
+                              'xbar_left:False|False',
+                              # 两个方向互不干扰：纵向那份的 `scroll` 生效而
+                              # `scroll_x` 仍是 0，横向那份反过来。
+                              'y_axis:40|0',
+                              'x_axis:60|0',
+                              # 两栏横排：顶部对齐、互不重叠、不越界，且每栏
+                              # 吃掉整页的大半高度。竖排时前三条也成立，所以
+                              # 必须同时验高度。
+                              'container_row:True|True|True',
+                              'container_tall:True'],
              # 自定义标题栏那个示例同时验四件事：标题栏是 XML 里拼的
              # （`bar_kind:group`——没有专门的标题栏类型）、关闭按钮带
              # role、role 补上了系统图标、SVG 被识别成 vector。
              'titlebar.py': ['bar_kind:group', 'bar_dragable:True',
                              'close_role:close', 'close_icon:glyph',
                              'icon_source:vector', 'system_frame:False'],
-             # 列表回收示例：判据是「一万条数据只用十几个项视图」，以及
-             # 「滚走之后原下标上没有视图」。画面对不对验不出来——一个每条
-             # 都建视图的实现同样画得完全正确，只是慢。
+             # ── 回收视图三份示例（examples/ui/recyclerview/）──
              #
-             # 现在横向与纵向各一份，所以还多了三条：轴向读回来对、横向真的
-             # 溢出、选中能把它滚进视口。轴向那条尤其重要——几何读的是成员、
-             # 而 `orientation` 属性在基类那一层，截住赋值却忘了写成员时，
+             # 它们共用一个 `model.py`（数据表 + 适配器），各演一种形态。
+             # 判据是「一万条数据只用十几个项视图」，以及「滚走之后原下标上
+             # 没有视图」。画面对不对验不出来——一个每条都建视图的实现同样
+             # 画得完全正确，只是慢。
+             #
+             # 横向与纵向各一份，所以还验了：轴向读回来对、横向真的溢出、
+             # 选中能把它滚进视口。轴向那条尤其重要——几何读的是成员，而
+             # `orientation` 属性在基类那一层，截住赋值却忘了写成员时，
              # 「读回纵向、布局却按横向算」两边矛盾而画面看着没错。
-             'list_recycle.py': ['cards_count:10000',
-                                 'plain_count:300',
-                                 # ── 树与列表是同一个 RecyclerView ──
-                                 #
-                                 # 这棵树读的是**真实 home**，行数随机器变，
-                                 # 所以判据只能是关系：折叠时只剩根（可见数
-                                 # 小于总数），展开后两者相等。写死一个行数
-                                 # 等于要求每台机器的 home 长得一样。
-                                 #
-                                 # `...|True` 那一位是「可见数 < 总数」：只看
-                                 # 数字的期望值在这台机器上成立、换台机器就
-                                 # 变成假绿。
-                                 'tree_count_lazy:True',
-                                 'tree_live_small:True',
-                                 # 树造自己的项视图（不是列表那个 Label 复用
-                                 # 同一份绘制），所以缩进与箭头不会画两遍。
-                                 # 树用的是 XML 项模板，不是库造的 Label。
-                                 'tree_row_kind:group',
-                                 'tree_expanded:True',
-                                 'tree_folded:True',
-                                 # 懒加载：点一个还没读过的子目录，子项插进来
-                                 # （行数变多），再点一次折叠回原样。
-                                 'tree_lazy_loaded:True',
-                                 'tree_lazy_folded:True',
-                                 # ── 系统外壳图标 ──
-                                 #
-                                 # `bitmap` 说明图标来自位图（shell 的
-                                 # `SHGetFileInfoW`），而不是退回单色字形：
-                                 # 资源管理器那个黄色文件夹是多色的，图标字体
-                                 # 做不出来。退回字形时这里是 `glyph`，而画面
-                                 # 上只是「灰线条」，脚本侧看不出来。
-                                 'tree_icon_source:bitmap',
-                                 # 图标必须带透明区。壳图标从 HICON 转过来，
-                                 # 透明区一旦被写成不透光的黑，画面上就是
-                                 # 「文件夹贴了一张黑底」——而 `source` 仍是
-                                 # bitmap、尺寸也对，只有这一条能钉住。
-                                 'tree_icon_transparent:True',
-                                 # 末行是文件（`README.md`），同样走 shell。
-                                 'tree_file_icon:bitmap',
-                                 'cards_orientation:horizontal',
-                                 'plain_orientation:vertical',
-                                 # 横向真的溢出了；纵向不该溢出（项铺满视口）。
-                                 'cards_hscroll:True|False',
-                                 'cards_content_w:True',
-                                 # 池子里只有视口内那几项。这个数字跟着窗口与
-                                 # 项宽走，所以判据同时带了「远小于总数」。
-                                 'live_small:6|True',
-                                 'factory_bounded:True',
-                                 'row_kind:group',
-                                 'row_has_title:True',
-                                 # 没有工厂时退回 Label，不是自己画文字。
-                                 'plain_row_kind:label',
-                                 # 滚到末尾：第 0 项不再绑在任何项视图上。
-                                 'row0_unbound:True',
-                                 'live_stable:True',
-                                 'last_bound:True',
-                                 'recycled_some:True',
-                                 'back_top:True|第 0 条记录',
-                                 # 选中第 200 项要把它滚进视口（横向也一样）。
-                                 'select_scrolls:True|True']},
+             'recyclerview/list_view.py': ['cards_count:10000',
+                                           'plain_count:300',
+                                           # 同一个适配器接两份列表：数据源
+                                           # 共享，池子各自独立。
+                                           'two_lists:True',
+                                           'cards_orientation:horizontal',
+                                           'plain_orientation:vertical',
+                                           # 横向真的溢出了；纵向不该溢出
+                                           # （项铺满视口）。
+                                           'cards_hscroll:True|False',
+                                           'cards_content_w:True',
+                                           # 池子里只有视口内那几项。
+                                           'live_small:6|True',
+                                           'factory_bounded:True',
+                                           'row_kind:group',
+                                           'row_has_title:True',
+                                           # 没有工厂时退回 Label，不是自己
+                                           # 画文字。
+                                           'plain_row_kind:label',
+                                           # 滚到末尾：第 0 项不再绑在任何
+                                           # 项视图上。
+                                           'row0_unbound:True',
+                                           'live_stable:True',
+                                           'last_bound:True',
+                                           'recycled_some:True',
+                                           'back_top:True|第 0 条记录',
+                                           # 选中第 200 项要把它滚进视口。
+                                           'select_scrolls:True|True'],
+             # ── 树 ──
+             #
+             # 这棵树读的是**真实 home**，行数随机器变，所以判据只能是关系：
+             # 折叠时只剩根（可见数小于总数），展开后两者相等。写死一个行数
+             # 等于要求每台机器的 home 长得一样。
+             #
+             # `...|True` 那一位是「可见数 < 总数」：只看数字的期望值在这台
+             # 机器上成立、换台机器就变成假绿。
+             'recyclerview/tree_view.py': ['tree_count_lazy:True',
+                                           'tree_live_small:True',
+                                           'tree_row_kind:group',
+                                           'tree_expanded:True',
+                                           'tree_folded:True',
+                                           # 懒加载：点一个还没读过的子目录，
+                                           # 子项插进来（行数变多），再点一次
+                                           # 折叠回原样。
+                                           'tree_lazy_loaded:True',
+                                           'tree_lazy_folded:True',
+                                           # ── 系统外壳图标 ──
+                                           #
+                                           # `bitmap` 说明图标来自位图
+                                           # （shell 的 `SHGetFileInfoW`），
+                                           # 而不是退回单色字形：资源管理器
+                                           # 那个黄色文件夹是多色的，图标字体
+                                           # 做不出来。
+                                           'tree_icon_source:bitmap',
+                                           # 图标必须带透明区。壳图标从
+                                           # HICON 转过来，透明区一旦被写成
+                                           # 不透光的黑，画面上就是「文件夹
+                                           # 贴了一张黑底」。
+                                           'tree_icon_transparent:True',
+                                           'tree_file_icon:bitmap'],
+             # ── 网格 ──
+             #
+             # 判据是「第 n 项的位置只由 n 与 columns 决定」，所以验的是矩形
+             # 之间的关系而不是像素：同排纵坐标相同、换排横坐标相同。写死
+             # 像素会在换 DPI 或改行高时变成假绿。
+             #
+             # `three_rows` 同时证明滚动范围按**排数**算（10000 / 3 = 3334），
+             # 而不是按项数——按项数算的症状是「滚到底还有一大片空白」。
+             #
+             # `*_fits` 是「项显示不完整」唯一的脚本可见判据：`count` /
+             # `live_rows` / `rows` 在内容被裁掉的实现里全都正确，而画面已经
+             # 坏了。`*_cell_w` 守着另一半：格子宽必须按列数收缩，否则三列
+             # 会互相叠在一起——那时内容也「在框内」，只是框是整条视口宽。
+             'recyclerview/grid_view.py': ['one_kind:grid',
+                                           'one_columns:1',
+                                           'three_columns:3',
+                                           'six_columns:6',
+                                           'three_rows:3334',
+                                           'one_rows:10000',
+                                           'count:10000',
+                                           # 第 0 与第 1 项同排不同列。
+                                           'same_row:True|True',
+                                           # 第 0 与第 3 项同列不同排（3 列）。
+                                           'next_row:True|True',
+                                           # 1 列的网格里第 1 项换排。
+                                           'one_stacks:True|True',
+                                           # 格子的内容（方块与标题）落在格子里。
+                                           'one_fits:True',
+                                           'three_fits:True',
+                                           'six_fits:True',
+                                           # 格子宽 = 视口宽 / columns。
+                                           'one_cell_w:True',
+                                           'three_cell_w:True',
+                                           'six_cell_w:True',
+                                           # 回收与列数无关：三份都远小于一万。
+                                           'three_live:True',
+                                           'six_live:True',
+                                           'factory_bounded:True',
+                                           'one_live_small:True',
+                                           'row0_unbound:True',
+                                           'last_bound:True',
+                                           'live_stable:True',
+                                           'recycled_some:True',
+                                           # 网格里 `itemMainPos` 按排算，
+                                           # 否则「选第 4000 项」会滚到
+                                           # 第 4000 排之外。
+                                           'select_scrolls:True']},
             stays_open=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

@@ -69,6 +69,17 @@ int RecyclerView::itemExtentHint(int index) const {
   return scale(rowHeight);
 }
 
+// 交叉轴上每项占多长：列表是整条，网格是 `crossExtent / columns`。
+//
+// 这是网格与列表**唯一**的几何差别——主轴仍是「一排接一排」地排队，只是
+// 一排里装得下几项。所以没有第二个池子、没有第二套轴向代码：`columns()`
+// 为 1 时下面每一处都和加网格之前逐字节相同。
+int RecyclerView::cellExtent() const {
+  const int cols = std::max(1, columns());
+  const int total = crossExtent();
+  return cols <= 1 ? total : total / cols;
+}
+
 int RecyclerView::mainViewport() const {
   return horizontal() ? viewportWidth() : viewportHeight();
 }
@@ -85,7 +96,10 @@ int RecyclerView::itemMainPos(int index) const {
   // 否则拖到一半项会跳）。子类若要有更高的项，覆写 `itemExtentHint` 只能
   // 改变窗口的取整，不影响主轴排布——那是有意的取舍：变高会让「第 n 项在
   // 哪里」变成一次前缀和，而滚动条需要一个闭式解。
-  return index * itemPitch();
+  //
+  // 网格里「第 n 项」的主轴位置由它所在的**排**决定：一排 `columns` 项共用
+  // 同一个主轴起点。多出来的那个除法就是网格的全部代价，闭式解仍然成立。
+  return (index / std::max(1, columns())) * itemPitch();
 }
 
 int RecyclerView::mainCoordOf(int windowX, int windowY) const {
@@ -117,8 +131,13 @@ void RecyclerView::recycleRowView(const ViewPtr& view, int index) {
 
 // 内容的**主轴长度**。纵向是高度、横向是宽度——`ScrollView` 的两个方向
 // 各问一个函数，所以这里按轴向分发一次。
+//
+// 网格里主轴长度按**排数**算，不是按项数：一排 `columns` 项只占一行高。
+// 用项数算的症状是「最后几排滚不到」——滚动范围比内容长出一截，滚到底
+// 还有一大片空白。
 int RecyclerView::contentHeight() const {
-  const int total = rowCountImpl() * itemPitch();
+  const int rows = rowsCount();
+  const int total = rows * itemPitch();
   // 横向列表的纵向内容就是视口高：项铺满了交叉轴，纵向没有东西可滚。
   if (horizontal()) return viewportHeight();
   return total;
@@ -126,9 +145,16 @@ int RecyclerView::contentHeight() const {
 
 int RecyclerView::contentWidth() const {
   // 纵向：内容宽度就是视口宽（横向滚动没有意义，项本来就铺满）；横向：
-  // 主轴是宽度，内容长度等于 itemPitch × 条数。
+  // 主轴是宽度，内容长度等于 itemPitch × 排数。
   if (!horizontal()) return viewportWidth();
-  return rowCountImpl() * itemPitch();
+  return rowsCount() * itemPitch();
+}
+
+int RecyclerView::rowsCount() const {
+  const int count = rowCountImpl();
+  const int cols = std::max(1, columns());
+  if (count <= 0) return 0;
+  return (count + cols - 1) / cols;
 }
 
 int RecyclerView::wheelStep() const {
@@ -149,17 +175,25 @@ Rect RecyclerView::rowRect(int index) const {
   // 项从**视口**左上角起算：列表的 `padding` 是内缩，项不该压在上面。
   //
   // 交叉轴：纵向列表里项铺满视口宽（滚动条是浮层，不让位）；横向列表里项
-  // 铺满视口高。主轴：起点减滚动量，长度是 `rowHeight`（不含 gap）。
+  // 铺满视口高。网格里则按 `columns` 均分交叉轴——每项的交叉轴长度是
+  // `cellExtent()`，它在排内的位置由 `index % columns` 决定。
+  //
+  // 主轴：起点减滚动量，长度是 `rowHeight`（不含 gap）；网格里同一排的所有
+  // 项共用这个起点（`itemMainPos` 已经按排算好）。
   const Rect area = viewportRect();
-  const int pitch = itemPitch();
+  const int cols = std::max(1, columns());
   const int extent = scale(std::max(1, rowHeight));
-  const int start = index * pitch - mainOffset();
+  const int start = itemMainPos(index) - mainOffset();
+  const int cross = cellExtent();
+  const int slot = index % cols;
   if (horizontal()) {
+    const int top = area.top + cross * slot;
     const int left = area.left + start;
-    return Rect{left, area.top, left + extent, area.bottom};
+    return Rect{left, top, left + extent, top + cross};
   }
+  const int left = area.left + cross * slot;
   const int top = area.top + start;
-  return Rect{area.left, top, area.right, top + extent};
+  return Rect{left, top, left + cross, top + extent};
 }
 
 int RecyclerView::rowAt(int windowX, int windowY) const {
@@ -174,11 +208,16 @@ int RecyclerView::rowAt(int windowX, int windowY) const {
   if (cross >= crossExtent()) return -1;
   const int pitch = itemPitch();
   if (pitch <= 0) return -1;
-  const int index = (main + mainOffset()) / pitch;
+  const int cols = std::max(1, columns());
+  const int row = (main + mainOffset()) / pitch;
+  if (row < 0) return -1;
+  const int index = row * cols + cross / std::max(1, cellExtent());
   if (index < 0 || index >= rowCountImpl()) return -1;
   // 落在 gap 里不算命中：否则点两项之间的空隙也会选中。
   const int within = (main + mainOffset()) % pitch;
   if (within >= scale(std::max(1, rowHeight))) return -1;
+  // 交叉轴上落在格子的留白里（`cellExtent` 除不尽时最后一格会短一点）不算。
+  if (cross / std::max(1, cellExtent()) >= cols) return -1;
   return index;
 }
 
@@ -200,7 +239,10 @@ void RecyclerView::ensureSelectedVisible() {
     setMainOffset(0);
     return;
   }
-  const int start = selected * itemPitch();
+  // 用 `itemMainPos` 而不是 `selected * itemPitch`：网格里同一排的项共用
+  // 一个主轴起点，乘下标会把第 2 项算到第二排上去，于是「选中第 2 项却滚到
+  // 第 2 排」——画面里能看到它，但它不在应有的位置。
+  const int start = itemMainPos(selected);
   const int end = start + extent;
   int target = mainOffset();
   if (start < target) {
@@ -227,7 +269,8 @@ ViewPtr RecyclerView::buildRow(int index) {
     if (!view) return ViewPtr();
     View::add(view);
   }
-  // 项视图的主轴长度由列表决定：项长是列表的属性，一个项视图不该能改变它。
+  // 项视图的位置与主轴长度由列表决定：项长是列表的属性（它要算滚多远、
+  // 滑块多长），一个项视图不该能改变它。
   view->x = 0;
   view->y = 0;
   view->marginLeft = 0;
@@ -235,22 +278,34 @@ ViewPtr RecyclerView::buildRow(int index) {
   view->marginTop = 0;
   view->marginBottom = 0;
   if (horizontal()) {
-    // 横向：宽度是项长、高度铺满交叉轴。
+    // 横向：宽度是项长；高度是交叉轴上一格的长度（列表里那是整个视口高）。
     view->width = rowHeight;
-    view->height = kMatchSize;
+    view->height = columns() > 1 ? cellExtent() : kMatchSize;
   } else {
-    view->width = kMatchSize;
+    // 纵向：高度是项长；宽度是交叉轴上一格的宽度。列表里一格就是整条。
+    view->width = columns() > 1 ? cellExtent() : kMatchSize;
     view->height = rowHeight;
   }
+  // ── 交叉轴尺寸必须是「确定值」，不能留给模板自己 ──
+  //
+  // 网格里每一格的宽 = `cellExtent()`，而模板常常写 `width="match"`
+  // （`row.xml` 就是这样，它本来是给 200px 宽的横向列表用的）。`match` 在
+  // 网格里会继续向父容器要宽度，测出来的是整条视口宽，于是三列的内容互相
+  // 叠在一起——用户看到的是「项都挤在一起、显示不完整」。
+  //
+  // 为什么在 `bindRow` 之后再定一次而不是这里一次到位：`bindRowView` 会把
+  // 树的行视图 `x`/`width` 改掉（缩进是树的骨架），那是**有意的**覆写。所以
+  // 这里只记下「这一项应有的交叉轴长度」，布局时再按子类的说法夹一次。
   return view;
 }
 
 void RecyclerView::bindRow(const ViewPtr& view, int index) {
   if (!view) return;
+  const int payload = binderIndex(index);
   boundRows_[view.get()] = index;
   const Value item = itemImpl(index);
   bindRowView(view, index, item);
-  if (rowBinder) rowBinder(view, index, item);
+  if (rowBinder) rowBinder(view, payload, item);
   // 下标换了，项视图里的内容也换了：让它的测量作废。
   view->requestLayout();
 }
@@ -259,8 +314,9 @@ void RecyclerView::releaseRow(const ViewPtr& view) {
   if (!view) return;
   const auto at = boundRows_.find(view.get());
   if (at != boundRows_.end()) {
+    const int payload = binderIndex(at->second);
     recycleRowView(view, at->second);
-    if (rowRecycler) rowRecycler(view, at->second);
+    if (rowRecycler) rowRecycler(view, payload);
     boundRows_.erase(at);
   }
   View::remove(view);
@@ -280,8 +336,14 @@ void RecyclerView::syncRows() {
   }
 
   const int area = mainViewport();
-  const int first = std::max(0, mainOffset() / pitch - 1);
-  const int last = std::min(count - 1, (mainOffset() + area) / pitch + 1);
+  // 视口对应的**排**范围（-1/+1 是两端各一个缓冲）。网格里一排装 `columns`
+  // 项，所以排范围要再乘回 `columns` 才是 item 下标范围——直接用排号当下标
+  // 的症状是「网格只显示了第一列」。
+  const int cols = std::max(1, columns());
+  const int firstRow = std::max(0, mainOffset() / pitch - 1);
+  const int lastRow = std::min(rowsCount() - 1, (mainOffset() + area) / pitch + 1);
+  const int first = firstRow * cols;
+  const int last = std::min(count - 1, (lastRow + 1) * cols - 1);
   // `first` 必须不大于 `last`：内容长度为 0（还没排布过）时 `last` 可能是
   // -1，而 `first` 是 0。位图的跨度按 `last - first + 1` 分配，负数就是
   // 一次越界写——症状是「窗口开着的某一帧突然消失」。
@@ -335,7 +397,14 @@ ViewPtr RecyclerView::rowViewAt(int index) const {
 }
 
 void RecyclerView::notifyDataSetChanged() {
-  if (selected >= rowCountImpl()) selected = -1;
+  // 越界检查必须让子类自己回答，不能直接比 `rowCountImpl()`。
+  //
+  // 列表里两者相同，树里不同：`rowCountImpl()` 是**可见行数**（折叠会变小），
+  // 而 `selected` 是 **items 下标**（数据里有多少条就多大）。用可见行数去夹
+  // items 下标时，只要折起一支子树、可见行数掉到选中下标之下，选中项就会被
+  // 判成越界、当场清成 -1——症状正是「点开/收起目录要再点一次」：第一次点击
+  // 展开了子树、同时也把选中清了，脚本的回调看到「没选中」于是不动。
+  if (selected >= 0 && !selectionStillValid()) selected = -1;
   // 条数或内容变了：项视图要重绑，所以先全部回收再排一次。
   //
   // 不做「只重绑可见那几个」的增量：脚本改的是自己的数据，库这边完全判断
@@ -376,8 +445,10 @@ void RecyclerView::layoutChildren(const Rect& content) {
 }
 
 Size RecyclerView::measureSelf(const Size& available) {
-  const int count = rowCountImpl();
-  const int total = count > 0 ? count * itemPitch() : itemPitch();
+  // 主轴长度按**排**算（网格里一排装 `columns` 项），不是按项数：用项数
+  // 量出来的网格会比画出来的高 `columns` 倍。
+  const int rows = rowsCount();
+  const int total = rows > 0 ? rows * itemPitch() : itemPitch();
   // 横向列表的「自然尺寸」在主轴上，纵向在高度上：`wrap` 时量出来的应当
   // 是「这些项排下来有多长」，否则放进横排容器里会塌成 0。
   if (horizontal()) {
@@ -396,6 +467,9 @@ void RecyclerView::drawSelf(Canvas& canvas) {
   const Theme& t = theme();
   const int extent = scale(std::max(1, rowHeight));
   if (extent <= 0) return;
+  // 每帧重算：没有选中项（或选中项滚出视口）时必须是 -1，而不是留着上一帧
+  // 那个行号。
+  selectedRowPainted_ = -1;
 
   // 选中 / 悬停底色画在项视图**下面**：项视图是使用者定义的，它自己的底色
   // 优先（一个不透明的卡片会盖住选中色，那是使用者说的）。
@@ -408,7 +482,19 @@ void RecyclerView::drawSelf(Canvas& canvas) {
     if (at == boundRows_.end()) continue;
     const int row = at->second;
     const Rect box = rowRect(row);
-    if (row == selected) {
+    // 选中状态的比较必须走 `binderIndex`（行号 → 数据下标）。
+    //
+    // 列表里两者相同，树里不同：`selected` 对树存的是 **items 下标**，而
+    // 这里的 `row` 是可见行号。折叠一次之后两套下标就分叉，于是高亮落在
+    // 错误的那一行上——用户报的「点对了行、选中的底色却在别的行」。状态
+    // 一直是对的（点击走的是 items 下标），错的只是「这一行该不该高亮」。
+    //
+    // `hoverRow_` 反过来是**可见行号**（`rowAt` 的结果），所以它直接比。
+    if (binderIndex(row) == selected) {
+      // 记下这一帧真正铺了选中色的行。脚本层没有截图能力，而「selected
+      // 是对的、底色画在别处」这种缺陷在状态里完全看不出来——只有「这一帧
+      // 落在哪」能断言。与 `icon_box` / `text_box` 是同一条思路。
+      selectedRowPainted_ = row;
       canvas.fillRect(box, t.selBg);
     } else if (row == hoverRow_) {
       const int along = scale(horizontal() ? kHoverInsetCross : kHoverInsetMain);
@@ -474,6 +560,35 @@ bool RecyclerView::dispatchMouseUp(int windowX, int windowY) {
   }
   invalidate();
   return handled || wasPressed >= 0;
+}
+
+// 双击 = 「再点一次同一项」。
+//
+// ── 为什么列表要覆写，而 `View` 的默认实现不够 ──
+//
+// 窗口类注册了 `CS_DBLCLKS`（双击标题栏最大化要用它），于是系统会把**第二次
+// 点击**改判成 `WM_LBUTTONDBLCLK`，**不再发 `WM_LBUTTONDOWN`**。`View` 的默认
+// 实现把 DBLCLK 当成一次完整点击（按下 + 松开），那对「点击 = 松开时判定」的
+// 控件（按钮、复选框）已经够了。
+//
+// 列表不够：它的动作在**按下**那一半（`onRowPressed`），松开那半只是个确认。
+// 走默认实现时 `dispatchMouseUp` 会按可见行号去选中，而树的 `selected` 是
+// items 下标——折叠之后两者错位，双击就会选中错的那一项。所以这里自己派发，
+// 并且语义写成「再点一次同一行」，与 `onRowReleased` 里「再点一次 = 激活」
+// 是同一条约定；树那边落到它的 `onRowPressed`（点已展开的节点 = 折叠）。
+bool RecyclerView::dispatchDoubleClick(int windowX, int windowY) {
+  if (!visible || !enabled) return false;
+  if (!absoluteBounds().contains(windowX, windowY)) return false;
+  if (scrollBarMouseDown(windowX, windowY)) return true;
+  const int row = rowAt(windowX, windowY);
+  if (row < 0) return false;
+  // 当成一次完整点击派发。`pressedRow_` 保持 -1：紧随其后的那条
+  // `WM_LBUTTONUP` 不该再算一次「按下与松开落在同一项」。
+  pressedRow_ = -1;
+  onRowPressed(row, windowX, windowY);
+  onRowReleased(row, windowX, windowY);
+  invalidate();
+  return true;
 }
 
 // ── 键盘 ──
@@ -645,6 +760,73 @@ Value RecyclerView::getProperty(const std::string& name) const {
     return item.isNone() ? Value("") : Value(item.toString());
   }
   return ScrollView::getProperty(name);
+}
+
+// ── GridView ──
+//
+// 全部内容就是「交叉轴上一排装几项」。其余（池子、轴向、选中、滚动、适配器）
+// 都在 `RecyclerView` 里——网格不是第二个控件，是列表的一个几何参数。
+
+GridView::GridView() {
+  // 网格的格通常比一行文字高：默认 90 高、6 的间距，视觉上才是「格子」而不是
+  // 「一列被切成了三份」。
+  rowHeight = 90;
+  rowGap = 6;
+  listPadX = 0;
+}
+
+Size GridView::measureSelf(const Size& available) {
+  // 没有数据时也别塌成 0：网格的「自然尺寸」是「一排格子有多高」，写成 0 会让
+  // 放进竖排容器里的空网格整块消失（与列表同一个理由）。
+  const int pitch = itemPitch();
+  if (horizontal()) {
+    const int rows = rowsCount();
+    return Size{rows > 0 ? rows * pitch : pitch,
+                available.height > 0 ? available.height : scale(rowHeight)};
+  }
+  const int rows = rowsCount();
+  return Size{available.width > 0 ? available.width : 160,
+              rows > 0 ? rows * pitch : pitch};
+}
+
+ViewPtr GridView::createRowView(int index) {
+  (void)index;
+  auto label = std::make_shared<Label>();
+  label->ellipsis = true;
+  // 格子里文字居中：方格四周留白一样多，靠左会在每格堆出一条参差的左边。
+  label->textAlign = 1;
+  label->paddingLeft = 6;
+  label->paddingRight = 6;
+  return label;
+}
+
+void GridView::bindRowView(const ViewPtr& view, int index, const Value& item) {
+  (void)index;
+  if (!view) return;
+  view->text = item.isNone() ? std::string() : item.toString();
+}
+
+bool GridView::setProperty(const std::string& name, const Value& value) {
+  if (name == "columns") {
+    // 列数变了，交叉轴上的格子数跟着变：整池回收重建（项的宽高都变了）。
+    const int next = static_cast<int>(value.toInt());
+    const int clamped = next > 0 ? next : 1;
+    if (clamped != columnCount) {
+      columnCount = clamped;
+      notifyDataSetChanged();
+      requestLayoutInternal();
+    }
+    return true;
+  }
+  return RecyclerView::setProperty(name, value);
+}
+
+Value GridView::getProperty(const std::string& name) const {
+  if (name == "columns") return Value(static_cast<long long>(columnCount));
+  // 主轴上的排数（= ceil(count / columns)）。它与 `count` 不同，而滚动范围
+  // 是按它算的——脚本断言「滚到底能看到最后一项」时需要的正是这个数。
+  if (name == "rows") return Value(static_cast<long long>(rowsCount()));
+  return RecyclerView::getProperty(name);
 }
 
 // ── ListView ──

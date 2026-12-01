@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `list_view.py` 的主布局：**纵向**与**横向**两种列表形态。
+
+  ── 这一份演示什么 ──
+
+  `RecyclerView` 的适配器 + 项视图回收，两份形态同屏：
+
+    * **数据**由脚本给（适配器只回答「有几条、第 n 条是什么」），列表不持有
+      整张表;
+    * **项视图**由脚本给（`row_factory` → `assets/row.xml`），列表只负责
+      「哪一项显示哪条数据」;
+    * **填数据**由脚本给（`bind_view`）。
+
+  所以「一万条」与「十条」在内存与绘制上是同一件事：页面上永远只有视口里
+  那几个项视图，滚出去的被回收换绑。
+
+  ── 为什么左边还有一份「只要文字」的列表 ──
+
+  它一个回调都没写（`items` 直接给文本，库自己造 `Label` 当项视图）。把它和
+  右边那份**并排**，是为了说明「最简用法」与「自定义项视图」共用同一个池子：
+  两边的滚动、选中、悬停、回收行为完全一致，差别只在项视图长什么样。
+
+  ── 轴向 ──
+
+  下半那份是横向列表——`orientation` 只是属性，与上面那份纵向列表走的是同一
+  个 `RecyclerView`。`rowHeight` 在横向上是每项的**宽度**，`rowGap` 是项之间
+  的间距：同一个属性名在两轴上是同一件事（沿主轴的项长）。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7" padding="14" gap="10">
+
+  <LinearLayout orientation="horizontal" width="match" gap="8" align="center">
+    <TextView id="heading" textSize="16" text="ListView：适配器与项视图回收"/>
+    <Tag id="counter" text=""/>
+  </LinearLayout>
+
+  <TextView id="status" width="match" textSize="12" foreground="#2563EB"
+            text="滚轮 / 拖动滚动条，看项号在变而项视图数不变"/>
+
+  <Separator/>
+
+  <!--
+    上半并排两份：左「只要文字」（items，不写工厂），右「横向 XML 行模板」。
+
+    并排是为了让「同一套回收池」这句话在画面上成立：两边的滚动条粗细、
+    悬停药丸、选中底色、项视图数完全一致。
+  -->
+  <LinearLayout orientation="horizontal" width="match" weight="1" gap="12">
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="纵向：items（只需文字）" textSize="12" foreground="#666666"/>
+      <ListView id="plain" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="30"/>
+    </LinearLayout>
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="纵向：XML 行模板 + 适配器" textSize="12"
+                foreground="#666666"/>
+      <ListView id="cards_v" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="72" pad_x="0"/>
+    </LinearLayout>
+
+  </LinearLayout>
+
+  <!--
+    横向：同一个列表，只换了 `orientation`。`rowHeight` 在这里是项宽。
+  -->
+  <LinearLayout orientation="vertical" width="match" gap="6">
+    <TextView text="横向：同一套实现（rowHeight 是项宽）" textSize="12"
+              foreground="#666666"/>
+    <ListView id="cards" width="match" height="104" orientation="horizontal"
+              background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+              borderRadius="6" rowHeight="200" rowGap="10" pad_x="12"/>
+  </LinearLayout>
+
+  <ButtonBar id="actions" width="match" centered="true">
+    <Button id="more" text="追加 500 条" width="140" height="32"/>
+    <Button id="jump" text="跳到第 9000 条" width="150" height="32"/>
+    <Button id="shrink" text="缩到 50 条" width="130" height="32"/>
+  </ButtonBar>
+
+</LinearLayout>

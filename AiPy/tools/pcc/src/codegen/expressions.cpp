@@ -57,6 +57,19 @@ std::string dottedName(const Node& node) {
 }  // namespace
 
 bool CodeGen::nameRead(const std::string& name, const Node& node) {
+  // 本地模块导入的短名：`from shop.model import Money` 之后 `Money` 指的是
+  // 依赖模块里的那个全局槽。导入本身不产生字节码，绑定发生在这里。
+  //
+  // 放在最前面：它比「同名变量」「内建」「脚本函数」都优先，因为
+  // `from m import len` 的意图明确就是 m 里的那个 len。
+  {
+    const auto it = aliasToGlobal_.find(name);
+    if (it != aliasToGlobal_.end()) {
+      emit("LOAD_GLOBAL", node);
+      emitU16(globalSlot(it->second));
+      return true;
+    }
+  }
   // 闭包单元优先：这个名字在父函数里是 cell，在本函数里是捕获的自由变量，
   // 两种都存着单元素列表，读它要取 `[0]`。
   if (loadsCell(name)) {
@@ -124,6 +137,26 @@ bool CodeGen::expr(const Node& node) {
     case Kind::Attribute: {
       // 方法体里的 `self.x` 读成模块级名字 x。
       if (isSelfName(node)) return nameRead(node.text, node);
+      // ── 本地模块的模块级常量：`import shop.util` 之后 `shop.util.DISCOUNT` ──
+      //
+      // 属性链整体是 `模块名 + "." + 变量名`，它对应的就是那个模块里同名的
+      // 全局槽。作为表达式读走这条，不需要运行期有「模块对象」这个东西——
+      // 这也是本地模块不需要 VM 改动的全部原因。
+      {
+        const std::string chain = dottedName(node);
+        const std::size_t dot = chain.rfind('.');
+        if (dot != std::string::npos) {
+          const std::string owner = chain.substr(0, dot);
+          if (modules_.count(owner) != 0) {
+            emit("LOAD_GLOBAL", node);
+            emitU16(globalSlot(chain));
+            return true;
+          }
+          // `from m import X` 之后 `X.attr`？X 是实例时走下面的通用路径；
+          // 但若 X 是别名指向的类，`X.CONST` 也能这样取到类属性，交给
+          // 下面的通用 GET_ATTR。
+        }
+      }
       // 其它情况是真正的属性读：接收者求值后 GET_ATTR。
       // 编译期不知道接收者是实例、类还是 pylib 对象，一律按名字查——
       // 与 `a.b` 在 CPython 里「先看对象有没有这个属性」一致。
@@ -725,6 +758,62 @@ bool CodeGen::call(const Node& node) {
   const Node& func = *node.children[0];
   const std::size_t total = node.children.size() - 1;
 
+  // ── 本地模块导出的名字被调用 ──
+  //
+  // `from shop.model import make` 之后 `make(1)` 调的是依赖模块里的函数。
+  // 编译成 CALL + 那个函数的表号（表名带模块前缀）；不是 CALL_EXT，因为
+  // 它不是 pylib 能力，是同一份字节码里的另一段代码。
+  // 放在内建判断之前：`from m import print` 的意图明确是 m 的 print。
+  if (func.kind == Kind::Name) {
+    // pylib 的 from-import：`from os.fileassoc import register` 之后
+    // `register(...)` 要编成 `os.fileassoc.register` 的 CALL_EXT。
+    // 不查这张表就会退化成裸名，打包时报「不是内建、也没有库声明它」。
+    const auto extensionAlias = aliasToExtension_.find(func.text);
+    if (extensionAlias != aliasToExtension_.end()) {
+      if (total != node.argsCount) {
+        return failAt(diag::keywordArguments(), node);
+      }
+      for (std::size_t i = 0; i < total; ++i) {
+        if (!expr(*node.children[1 + i])) return false;
+      }
+      emit("CALL_EXT", node);
+      emitU16(extensionIndex(extensionAlias->second));
+      emitU8(static_cast<int>(total));
+      return true;
+    }
+    const auto alias = aliasToGlobal_.find(func.text);
+    if (alias != aliasToGlobal_.end()) {
+      // 类是 LOAD_GLOBAL + INSTANTIATE，不是 CALL。走错分支的症状是
+      // 运行期报「扩展函数 Point 没有链接进来」。
+      if (aliasClasses_.count(func.text) != 0) {
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
+        emit("LOAD_GLOBAL", node);
+        emitU16(globalSlot(alias->second));
+        for (std::size_t i = 0; i < total; ++i) {
+          if (!expr(*node.children[1 + i])) return false;
+        }
+        emit("INSTANTIATE", node);
+        emitU8(static_cast<int>(total));
+        return true;
+      }
+      const int index = rawFunctionIndex(alias->second);
+      if (index >= 0) {
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
+        for (std::size_t i = 0; i < total; ++i) {
+          if (!expr(*node.children[1 + i])) return false;
+        }
+        emit("CALL", node);
+        emitU16(index);
+        emitU8(static_cast<int>(total));
+        return true;
+      }
+    }
+  }
+
   // 方法体里的 `self.g()` 与 `g()` 是同一件事：Python 版在编译前把
   // `self.g` 改写成了 `g`，于是它走「脚本内函数」那条分支。不这样处理
   // 会退化成 CALL_METHOD（按名字查表），而脚本函数从来不在方法表里。
@@ -856,6 +945,45 @@ bool CodeGen::call(const Node& node) {
     // 第 2 条是 CPython 的真实行为：`import os` 之后 `os.path` 就可用，
     // 不需要单独 import 子模块。
     const std::string receiverName = dottedName(receiver);
+    // ── 本地模块：`import shop.model` 之后 `shop.model.make(1)` ──
+    //
+    // 与下面 pylib 那条长得一样，但走的是 CALL（表号）而不是 CALL_EXT：
+    // 本地模块的代码就在同一份字节码里。
+    if (!receiverName.empty() && modules_.count(receiverName) != 0) {
+      const std::string qualified = receiverName + "." + func.text;
+      // 类走 INSTANTIATE。
+      const ModuleDecl& declaration = modules_[receiverName];
+      bool isClass = false;
+      for (const std::string& name : declaration.classes) {
+        if (name == func.text) isClass = true;
+      }
+      if (isClass) {
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
+        emit("LOAD_GLOBAL", node);
+        emitU16(globalSlot(qualified));
+        for (std::size_t i = 0; i < total; ++i) {
+          if (!expr(*node.children[1 + i])) return false;
+        }
+        emit("INSTANTIATE", node);
+        emitU8(static_cast<int>(total));
+        return true;
+      }
+      const int index = rawFunctionIndex(qualified);
+      if (index >= 0) {
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
+        for (std::size_t i = 0; i < total; ++i) {
+          if (!expr(*node.children[1 + i])) return false;
+        }
+        emit("CALL", node);
+        emitU16(index);
+        emitU8(static_cast<int>(total));
+        return true;
+      }
+    }
     if (!receiverName.empty()) {
       bool isModule = false;
       for (const std::string& module : imported_) {

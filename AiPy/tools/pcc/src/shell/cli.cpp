@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,58 +32,250 @@
 namespace pcc {
 namespace {
 
-// 编译一步到位：源码 → Program。错误带位置。
-bool compileSource(const std::string& source, const std::string& filename,
-                   const std::string& moduleName, Program* program,
-                   std::string* error) {
-  Lexer lexer(source, filename);
-  if (!lexer.tokenize()) {
-    const LexError& failure = lexer.error();
-    *error = filename + ":" + std::to_string(failure.line) + ":" +
-             std::to_string(failure.col + 1) + ": error: " + failure.message;
-    return false;
-  }
-
-  Parser parser(lexer.tokens(), filename);
-  NodePtr module = parser.parseModule();
-  if (!module) {
-    const ParseError& failure = parser.error();
-    *error = filename + ":" + std::to_string(failure.line) + ":" +
-             std::to_string(failure.col + 1) + ": error: " + failure.message;
-    return false;
-  }
-
-  CodeGen codegen(filename, moduleName);
-  if (!codegen.compile(*module)) {
-    const CompileError& failure = codegen.error();
-    *error = filename + ":" + std::to_string(failure.line) + ":" +
-             std::to_string(failure.col) + ": error: " + failure.message;
-    return false;
-  }
-  *program = codegen.program();
-  return true;
-}
-
 // 模块名默认取文件名（不带扩展名），与 compile_file 一致。
 std::string moduleNameOf(const std::string& path) {
   return baseName(stripExtension(path));
 }
 
-bool compileFile(const std::string& path, Program* program,
-                 std::string* error) {
+// ── 本地模块解析 ──
+//
+// `import shop.model` 在 `main.py` 里指的是 `main.py` 旁边的
+// `shop/model.py`——**点分名就是路径**，与 Python 一样（只是不收包目录：
+// AiPy 的模块没有包级初始化概念，一个文件就是一个模块）。
+//
+// ── 为什么必须在编译期解析 ──
+//
+// 产物是一个 exe + 一份字节码，拿到它的人机器上既没有解释器也没有源码树。
+// 「运行期按 import 再去磁盘找模块」在交付形态下根本不可能成立。所以这
+// 一步是编译期的事：解析、读源码、按依赖顺序编进同一份字节码。
+//
+// ── 环 ──
+//
+// 报错而不是尽力而为。Python 里循环 import 能「碰巧工作」是因为它在执行
+// 到 import 那一刻才去找模块，部分初始化的模块对象是可见的；AiPy 是静态
+// 拼接，没有半初始化状态可言，支持它就得引入一个真正别扭的模型。
+std::string modulePathOf(const std::string& baseDir, const std::string& module) {
+  const std::string separator = pathSeparator();
+  std::string relative;
+  for (const char ch : module) {
+    if (ch == '.') {
+      relative += separator;
+    } else {
+      relative.push_back(ch);
+    }
+  }
+  return joinPath(baseDir, relative + ".py");
+}
+
+struct ModuleSource {
+  std::string name;
+  std::string path;
+  NodePtr tree;
+  std::vector<std::string> exports;
+  std::vector<std::string> classes;
+};
+
+// 收集一个模块的顶层导出名：def / class / 模块级赋值。
+//
+// 这份清单只用于两件事：`from m import X` 的校验，和 `import *` 的展开。
+// 它**不**决定编译：真正的编译仍然走完整的 AST。
+void collectExports(const Node& module, std::vector<std::string>* out,
+                    std::vector<std::string>* classes) {
+  auto add = [out](const std::string& name) {
+    if (name.empty()) return;
+    for (const std::string& existing : *out) {
+      if (existing == name) return;
+    }
+    out->push_back(name);
+  };
+  for (const auto& child : module.children) {
+    if (child->kind == Kind::FunctionDef ||
+        child->kind == Kind::AsyncFunctionDef) {
+      add(child->text);
+      continue;
+    }
+    if (child->kind == Kind::ClassDef) {
+      add(child->text);
+      // 类要单独记：调用点上 INSTANTIATE 与 CALL 是两条编法。
+      if (classes != nullptr) classes->push_back(child->text);
+      continue;
+    }
+    // 模块级赋值也算导出：`PI = 3` 之后 `from m import PI` 是合法的。
+    if (child->kind == Kind::Assign || child->kind == Kind::AnnAssign) {
+      if (!child->children.empty() && child->children[0]->kind == Kind::Name) {
+        add(child->children[0]->text);
+      }
+    }
+  }
+}
+
+bool parseFileTree(const std::string& path, NodePtr* out, std::string* error) {
   std::string source;
   if (!readFileText(path, &source)) {
     *error = diag::fileNotFound(path);
     return false;
   }
-  // 去 BOM：Windows 编辑器的「UTF-8 with BOM」会写 EF BB BF，
-  // 带上它会让词法把首字符当成标识符字符。
   if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
       static_cast<unsigned char>(source[1]) == 0xBB &&
       static_cast<unsigned char>(source[2]) == 0xBF) {
     source = source.substr(3);
   }
-  return compileSource(source, path, moduleNameOf(path), program, error);
+  Lexer lexer(source, path);
+  if (!lexer.tokenize()) {
+    const LexError& failure = lexer.error();
+    *error = path + ":" + std::to_string(failure.line) + ":" +
+             std::to_string(failure.col + 1) + ": error: " + failure.message;
+    return false;
+  }
+  Parser parser(lexer.tokens(), path);
+  NodePtr module = parser.parseModule();
+  if (!module) {
+    const ParseError& failure = parser.error();
+    *error = path + ":" + std::to_string(failure.line) + ":" +
+             std::to_string(failure.col + 1) + ": error: " + failure.message;
+    return false;
+  }
+  *out = std::move(module);
+  return true;
+}
+
+// 被 `import` 提到的、且能在磁盘上找到的模块名。
+//
+// 判据是「文件存在」而不是「它长得像模块名」：`import os` / `import json`
+// 这些是 pylib，磁盘上没有 os.py，自然不会被当成本地模块。这条规则让
+// 「本地模块」与「系统库」共存而不需要白名单——放一个 os.py 到脚本旁边
+// 就覆盖系统的 os，与 Python 的行为一致，也与 pylib 的查找顺序一致。
+void collectLocalModuleNames(const Node& module, const std::string& baseDir,
+                             std::vector<std::string>* found) {
+  auto add = [found](const std::string& name) {
+    if (name.empty()) return;
+    for (const std::string& existing : *found) {
+      if (existing == name) return;
+    }
+    found->push_back(name);
+  };
+
+  std::deque<const Node*> queue;
+  queue.push_back(&module);
+  while (!queue.empty()) {
+    const Node* current = queue.front();
+    queue.pop_front();
+    if (current->kind == Kind::Import) {
+      for (const auto& alias : current->children) {
+        if (fileExists(modulePathOf(baseDir, alias->text))) add(alias->text);
+      }
+    } else if (current->kind == Kind::ImportFrom && !current->text.empty()) {
+      if (fileExists(modulePathOf(baseDir, current->text))) add(current->text);
+    }
+    for (const auto& child : current->children) {
+      if (child) queue.push_back(child.get());
+    }
+  }
+}
+
+// 按依赖顺序收集所有本地模块（依赖在前）。
+// `visiting` 是当前 DFS 路径，用来报环；`ordered` 是已收进结果的。
+//
+// 出错时把说明写进 `importError` 而不是立刻打印：这一层不知道调用方是
+// `pcc app.py out.bc` 还是 `pcc --exe`，打印的格式由那一层决定。
+bool collectLocalModules(const Node& module, const std::string& baseDir,
+                         std::vector<std::string>* visiting,
+                         std::vector<ModuleSource>* ordered,
+                         std::string* importError) {
+  std::vector<std::string> direct;
+  collectLocalModuleNames(module, baseDir, &direct);
+  for (const std::string& name : direct) {
+    bool already = false;
+    for (const ModuleSource& existing : *ordered) {
+      if (existing.name == name) already = true;
+    }
+    if (already) continue;
+
+    for (std::size_t i = 0; i < visiting->size(); ++i) {
+      if ((*visiting)[i] != name) continue;
+      // 只留环上那一段，把 DFS 进入环之前的部分切掉。
+      std::vector<std::string> chain(
+          visiting->begin() + static_cast<std::ptrdiff_t>(i), visiting->end());
+      chain.push_back(name);
+      *importError = diag::importCycle(chain);
+      return false;
+    }
+
+    ModuleSource entry;
+    entry.name = name;
+    entry.path = modulePathOf(baseDir, name);
+    if (!parseFileTree(entry.path, &entry.tree, importError)) {
+      // 上一句已经确认文件存在；这里失败是语法错误，报错带模块文件的
+      // 真实路径与行号。
+      return false;
+    }
+    collectExports(*entry.tree, &entry.exports, &entry.classes);
+
+    visiting->push_back(name);
+    if (!collectLocalModules(*entry.tree, baseDir, visiting, ordered,
+                             importError)) {
+      return false;
+    }
+    visiting->pop_back();
+
+    ordered->push_back(std::move(entry));
+  }
+  return true;
+}
+
+
+bool compileFile(const std::string& path, Program* program,
+                 std::string* error) {
+  NodePtr module;
+  if (!parseFileTree(path, &module, error)) return false;
+
+  // ── 本地模块：先收集、按依赖顺序编进同一份字节码 ──
+  //
+  // 只有在源码树里确实存在同名 .py 时才算本地模块（见 collectLocalModuleNames），
+  // 所以 `import os` 这类 pylib 导入完全不受影响。没有本地模块时这条路径
+  // 一条指令都不多做——单文件脚本的产物与加这个功能之前逐字节相同。
+  const std::string baseDir = path.empty() ? std::string() : dirName(path);
+  std::vector<ModuleSource> localModules;
+  {
+    std::vector<std::string> visiting;
+    std::string importError;
+    if (!collectLocalModules(*module, baseDir, &visiting, &localModules,
+                             &importError)) {
+      *error = importError;
+      return false;
+    }
+  }
+
+  CodeGen codegen(path, moduleNameOf(path));
+  // 先声明**全部**本地模块再编译：一个模块可以 import 另一个模块，
+  // 声明表要一次给全，否则先编的模块看不到后编的模块的导出名。
+  for (const ModuleSource& entry : localModules) {
+    ModuleDecl declaration;
+    declaration.name = entry.name;
+    declaration.exports = entry.exports;
+    declaration.classes = entry.classes;
+    codegen.declareModule(declaration);
+  }
+
+  // 依赖在前、主模块在最后：与「先执行 import 的模块、再执行本模块」等价。
+  for (const ModuleSource& entry : localModules) {
+    codegen.setModulePrefix(entry.name + ".");
+    if (!codegen.compileImportedModule(*entry.tree, entry.name)) {
+      const CompileError& failure = codegen.error();
+      *error = entry.path + ":" + std::to_string(failure.line) + ":" +
+               std::to_string(failure.col) + ": error: " + failure.message;
+      return false;
+    }
+  }
+  codegen.setModulePrefix(std::string());
+  if (!codegen.compile(*module)) {
+    const CompileError& failure = codegen.error();
+    *error = path + ":" + std::to_string(failure.line) + ":" +
+             std::to_string(failure.col) + ": error: " + failure.message;
+    return false;
+  }
+  *program = codegen.program();
+  return true;
 }
 
 // 从扩展表里取出模块名，去重、保持首次出现顺序。

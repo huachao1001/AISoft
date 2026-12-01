@@ -1,4 +1,4 @@
-// `ui` pylib 的对外契约：一棵 View 树 + 一个原生窗口 + 属性驱动的系统行为。
+﻿// `ui` pylib 的对外契约：一棵 View 树 + 一个原生窗口 + 属性驱动的系统行为。
 //
 // ── 为什么这里可以有 View / Window，而别处不行 ──
 //
@@ -1627,6 +1627,25 @@ class ScrollView : public View {
 // 差别只有一处：Android 的 ViewHolder 包着项视图，这里项视图本身就是那个
 // holder——它已经带齐「一个 View 的全部能力」，再包一层只是多一层间接。
 //
+// ── 基类 `ui.adapter()` 是「一个类」，不是五个回调 ──
+//
+// 五个字段都留着（它们是底层，XML 与简单脚本直接用），但把它们收进一个
+// 可继承的类值：`ui.adapter()` 返回 `ui.Adapter`，脚本写
+//
+//     class Mine(ui.Adapter):
+//         def get_count(self): return len(self.rows)
+//         def get_item(self, i): return self.rows[i]
+//
+//     lst.adapter = Mine()
+//
+// 就把五根线收成了一条。少写一个方法是**编译期看不到、运行期有默认值**的
+// 情形，所以默认实现都必须是「无害」的：零条数据、绑定时写文本、回收时
+// 什么也不做。见 `src/libs/ui/src/script/fn/fn_adapter.cpp`。
+//
+// 为什么这个类由 C++ 定义：它属于库，而脚本定义的基类只存在于写了它的
+// 那份脚本里。为此语言层补了原生函数值——C++ 的一段代码也能当类成员表里的
+// 方法，继承与绑定因此走脚本方法那条现成的路。
+//
 // ── 名字为什么还带 row ──
 //
 // `rowCount` / `rowRect` / `live_rows` 这些名字在 `ListView` 上已经是公开
@@ -1650,6 +1669,9 @@ class RecyclerView : public ScrollView {
   Value getProperty(const std::string& name) const override;
   bool dispatchMouseDown(int windowX, int windowY) override;
   bool dispatchMouseUp(int windowX, int windowY) override;
+  // 双击 = 「再点一次同一项」。必须覆写：窗口类带 `CS_DBLCLKS`，系统会把
+  // 第二次点击改判成 DBLCLK 并**吞掉 DOWN**，不覆写的话那一次点击完全丢失。
+  bool dispatchDoubleClick(int windowX, int windowY) override;
   void dispatchMouseMove(int windowX, int windowY) override;
   void dispatchMouseLeave() override;
   bool dispatchKey(const std::string& key) override;
@@ -1712,11 +1734,16 @@ class RecyclerView : public ScrollView {
   Value itemAt(int index) const;
   // 此刻真正存在的项视图数（= 视口内可见项 + 两端各一个缓冲）。
   int liveRowViews() const { return static_cast<int>(holders_.size()); }
+  // 这一帧真正铺了选中色的**可见行号**；没有选中项时为 -1。
+  //
+  // 为什么需要它：`selected` 是对的、但底色画在别的行上，这种缺陷在状态里
+  // 完全看不出来（`selected` 读回来一直正确），只有「这一帧落在哪」能断言。
+  // 与 `icon_box` / `text_box` 同一条思路。
+  int selectedRowPainted() const { return selectedRowPainted_; }
   // 第 index 条数据此刻绑在哪个项视图上；没绑返回空。
   ViewPtr rowViewAt(int index) const;
   // 数据变了：条数可能变、内容可能需要重绑。
   void notifyDataSetChanged();
-
  protected:
   // ── 轴向几何 ──
   //
@@ -1724,6 +1751,16 @@ class RecyclerView : public ScrollView {
   // `if (horizontal)` 散落在十几处的话，加第三种轴向（网格）时每一处都要
   // 重新看一遍。
   bool horizontal() const { return orientation == Orientation::kHorizontal; }
+  // 交叉轴上一条（排）里装几项。列表恒为 1；`GridView` 覆写成它的 `columns`。
+  //
+  // 网格没有第二套池子、也没有第二套轴向代码：所有几何都乘/除这一个数，
+  // 它为 1 时与加网格之前逐字节相同。这就是「网格是列表的一个参数」而不是
+  // 「另一个控件」的全部含义。
+  virtual int columns() const { return 1; }
+  // 交叉轴上每项占多长（列表是整条、网格是 `crossExtent / columns`）。
+  int cellExtent() const;
+  // 主轴方向有几排（列表 = 条数、网格 = ceil(条数 / columns)）。
+  int rowsCount() const;
   // 视口在主轴上有多长（纵向是高度、横向是宽度）。
   int mainViewport() const;
   // 项在主轴上的长度（含 `rowGap`）。
@@ -1763,6 +1800,27 @@ class RecyclerView : public ScrollView {
   // 造出来的项视图在主轴上的长度（设计值）。默认给 `rowHeight`；子类要
   // 「一项更高」时覆写它，池子与内容长度都跟着走。
   virtual int itemExtentHint(int index) const;
+  // 调 `on_bind` / `on_recycle` 时给脚本的那个下标，**也是「这一行代表
+  // 哪一条数据」的唯一答案**。
+  //
+  // 默认就是可见行号（列表的行号与数据下标本来就是同一个）。树必须覆写成
+  // items 下标，因为它有两套下标系统：`selected` / `items` / `text` 用
+  // items 下标，`row_view` / `row_bound` 用可见行号。
+  //
+  // 三处必须一致地用它，否则症状各不相同但根因相同（两套下标串了）：
+  //   * 绑定回调拿到可见行号 → 折叠后脚本查到别人的数据；
+  //   * 选中底色比较可见行号 → 选中对、高亮错行；
+  //   * 回收回调拿到可见行号 → 清到的不是那一行的状态。
+  virtual int binderIndex(int row) const { return row; }
+  // `selected` 此刻还指向一条真实数据吗。
+  //
+  // 默认判据是「数据下标在条数范围内」——列表里就是这个意思。树必须覆写成
+  // 「它在 items 里就够了，不必可见」：树的 `selected` 是 items 下标，而
+  // `rowCountImpl()` 是可见行数，折叠会让后者变小。用可见行数去夹它，折起
+  // 一支子树就会把选中清掉，症状是「收起目录时选中莫名消失」。
+  virtual bool selectionStillValid() const {
+    return selected < rowCountImpl();
+  }
   // 点在某项上返回下标（窗口坐标）；-1 = 不在任何项上。
   int rowAt(int windowX, int windowY) const;
   // 「第 index 项在内容坐标系里的矩形」。
@@ -1811,12 +1869,45 @@ class RecyclerView : public ScrollView {
   int pressedRow_ = -1;
   // 指针所在项（悬停药丸用）。空池子里没有意义，所以只在有项时更新。
   int hoverRow_ = -1;
+  // 这一帧真正铺了选中色的可见行号（-1 = 没有）。见 `selectedRowPainted()`。
+  int selectedRowPainted_ = -1;
   // 项视图 → 它现在绑的是第几条数据。
   std::unordered_map<const View*, int> boundRows_;
   // 已经建出来、正在使用的项视图（同时也是 children_）。
   std::vector<ViewPtr> holders_;
   // 回收下来暂时没用的空视图。换绑时优先从这里取，避免反复建树。
   std::vector<ViewPtr> spare_;
+};
+
+// ── 网格：同一个回收池，一排装几项而已 ──
+//
+// `GridView` 的全部内容是「覆写 `columns()`」。池子、轴向、选中、滚动、适配器
+// 都是 `RecyclerView` 那一层的——加网格没有新增一份回收逻辑，因为网格与列表
+// 的差别只有「交叉轴上一排装得下几项」。
+//
+// 为什么不做成 `ui.list(columns=3)` 那样的一个参数：`kind()` 是脚本与 XML
+// 认的形态名。合成一个 kind 之后「这是网格」只能靠一个属性读回来，而 XML
+// 的标签本来就是形态——`<GridView>` 应当落到一个能回答 `kind() == "grid"`
+// 的类型上。
+class GridView : public RecyclerView {
+ public:
+  GridView();
+  const char* kind() const override { return "grid"; }
+  Size measureSelf(const Size& available) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  // 交叉轴上一排放几项。<= 0 会被夹成 1，而不是「按宽度自动算」：自动列数
+  // 要先知道「一项多宽」，而本库里项宽由列表给（`row_height`）——自动算会把
+  // 两个本该独立的属性绑在一起，改行高就换列数。
+  int columnCount = 3;
+
+ protected:
+  int columns() const override { return columnCount > 0 ? columnCount : 1; }
+  // 没有工厂时的默认项视图：一个居中的 `Label`。居中是确定的——网格的格
+  // 是方的，文字靠左会在每个格里堆出一条参差的左边。
+  ViewPtr createRowView(int index) override;
+  void bindRowView(const ViewPtr& view, int index, const Value& item) override;
 };
 
 // 列表：一列「由使用者定义的行」，可选中、可滚动，行视图循环复用。
@@ -1889,12 +1980,23 @@ class TreeView : public RecyclerView {
   // 各走各的（读 `tree.selected` 与列表内部那个不是同一个数）。
   int indent = 14;
   int treePadX = 10;
+  // 「还没加载的目录」这一行在文本末尾用什么标记（默认 `"/"`）。
+  //
+  // 为什么是可配置的：`items` 只有「缩进 + 文本」，库分不清「这一行是目录」
+  // 与「这个文件名恰以斜杠结尾」。写死成 `/` 会让 `README/` 这类文件名被画
+  // 上折叠箭头、点一下还去读盘——用户看到的就是「文件被识别成了目录」。
+  //
+  // 置空表示「这棵树没有懒加载标记」：有子节点完全靠「下一行更深」判断，
+  // 而「未加载的目录」在这套数据里本来就不存在。
+  std::string dirSuffix = "/";
 
   // 第 index 行的层级（0 = 根）、去掉缩进后的标签。
   int depthOf(int index) const;
   std::string labelOf(int index) const;
   // 该行是不是某个更深的「下一行」的父节点（只看相邻那行）。
   bool hasChildren(int index) const;
+  // 一行的路径键：根到它自己的标签链（恢复展开 / 选中用）。
+  std::string rowKey(int index) const;
   // 子项**已经在数据里**（不是「可能有、但还没读」）：`expandAll` 只摊开
   // 这些，否则一个未读过的目录会被标成已展开、箭头朝下而下面是空的。
   bool hasLoadedChildren(int index) const;
@@ -1918,6 +2020,14 @@ class TreeView : public RecyclerView {
   // 绑定回调据此能找到自己的数据。
   int rowCountImpl() const override;
   Value itemImpl(int index) const override;
+  // 绑定 / 回收回调拿到的是 **items 下标**，不是可见行号。
+  int binderIndex(int row) const override;
+  // 树的 `selected` 是 items 下标：只要它在 `items` 里就算数，**不必可见**。
+  //
+  // 覆写它的理由就是那个「点两次才展开」的缺陷：基类用可见行数夹选中，
+  // 而折叠会让可见行数掉到 items 下标之下——一次「点目录展开」会顺带把
+  // 选中清成 -1，脚本的 `on_select` 于是看到「什么都没选」。
+  bool selectionStillValid() const override;
   // 树的行视图：没有自定义工厂时造一个只有文字的 Label，但缩进与
   // 折叠箭头不画在行视图里（它们是树的骨架，画在 `drawSelf`）。
   ViewPtr createRowView(int index) override;

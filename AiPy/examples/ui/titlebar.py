@@ -26,44 +26,73 @@
 #
 # 不写 `after()` 自退出。用户关掉它之前它就该一直开着，所以测试用
 # 「跑一会儿仍在运行」来判断（`stays_open=True`）。
+#
+# ── 为什么窗口与控件都当字段 ──
+#
+# 这段脚本的四件事是**依次落到同一个窗口上**的：建窗口 → 装内容 → 打证据
+# → 进消息循环。把它们拆成方法之后，`self.win` / `self.root` 是那条「同一个
+# 窗口」的线索；每个方法只负责一个阶段，读的人不必在 69 行里找「哪几行是
+# 配置、哪一行才开始跑」。
+#
+# 证据必须打在 `show()` 之前：它阻塞在消息循环里，写在后面就永远看不到输出
+# ——而测试要判断的正是「窗口开着那一刻的状态」。
 import ui
 
-win = ui.window("自定义标题栏")
-win.width = 720
-win.height = 520
-# 只隐藏标题栏，不动边框。这一句可以在 show() 之前或之后写，效果一样——
-# 窗口已建好时它会重算样式并重发 WM_NCCALCSIZE。
-win.system_frame = False
 
-# 窗口图标（任务栏 / Alt+Tab）。SVG 也能当窗口图标：后端先把它渲成位图。
-win.icon = ui.icon("logo.svg")
+class TitlebarDemo:
+    def __init__(self, title):
+        self.win = None
+        self.root = None
+        self.bar = None
+        self.close = None
+        self.title = title
 
-root = ui.load("titlebar")
+    def build(self):
+        self.win = ui.window(self.title)
+        self.win.width = 720
+        self.win.height = 520
+        # 只隐藏标题栏，不动边框。这一句可以在 show() 之前或之后写，效果一样
+        # ——窗口已建好时它会重算样式并重发 WM_NCCALCSIZE。
+        self.win.system_frame = False
+        # 窗口图标（任务栏 / Alt+Tab）。SVG 也能当窗口图标：后端先把它渲成
+        # 位图。
+        self.win.icon = ui.icon("logo.svg")
 
-# 按 id 找回控件。XML 里塞不进函数，所以「哪个控件配哪个回调」在这一侧写。
-bar = root.find("bar")
-close = root.find("close")
+    def wire(self):
+        self.root = ui.load("titlebar")
+        # 按 id 找回控件。XML 里塞不进函数，所以「哪个控件配哪个回调」在
+        # 这一侧写。
+        self.bar = self.root.find("bar")
+        self.close = self.root.find("close")
 
-# 打印证据（必须在 show() 之前——show() 阻塞在消息循环里）。
-print("bar_dragable:" + str(bar.dragable))
-print("bar_kind:" + bar.kind)
-print("close_role:" + str(close.role))
-print("close_icon:" + close.icon.source)
-print("close_placement:" + close.icon_placement)
-# 关闭按钮**平时是透明的**：底色由 role 补成 kNoColor，只有鼠标移上去才会
-# 出现红底（#C42B1C）与白色图标。这条是「对齐系统」的判据——系统的关闭
-# 按钮也不会一直挂在红色上。
-#
-# 早先这里有两行 `close.background = "#E81123"`，为了演示「它就是个普通
-# 按钮」，代价是关闭按钮**永远红着**，与系统完全不一样。演示「属性驱动」
-# 不需要靠违反系统外观来做。
-print("close_bg:" + close.background)
-print("close_ink:" + close.ink)
-print("icon_source:" + ui.icon("logo.svg").source)
-print("glyph_source:" + ui.icon("close").source)
-print("icon_count:" + str(len(ui.icons())))
-print("system_frame:" + str(win.system_frame))
+    def evidence(self):
+        # 打印证据（必须在 show() 之前——show() 阻塞在消息循环里）。
+        print("bar_dragable:" + str(self.bar.dragable))
+        print("bar_kind:" + self.bar.kind)
+        print("close_role:" + str(self.close.role))
+        print("close_icon:" + self.close.icon.source)
+        print("close_placement:" + self.close.icon_placement)
+        # 关闭按钮**平时是透明的**：底色由 role 补成 kNoColor，只有鼠标移上去
+        # 才会出现红底（#C42B1C）与白色图标。这条是「对齐系统」的判据——系统
+        # 的关闭按钮也不会一直挂在红色上。
+        #
+        # 早先这里有两行 `close.background = "#E81123"`，为了演示「它就是个
+        # 普通按钮」，代价是关闭按钮**永远红着**，与系统完全不一样。演示
+        # 「属性驱动」不需要靠违反系统外观来做。
+        print("close_bg:" + self.close.background)
+        print("close_ink:" + self.close.ink)
+        print("icon_source:" + ui.icon("logo.svg").source)
+        print("glyph_source:" + ui.icon("close").source)
+        print("icon_count:" + str(len(ui.icons())))
+        print("system_frame:" + str(self.win.system_frame))
 
-win.set_content(root)
-print("show:" + str(win.show()))
-print("closed")
+    def run(self):
+        self.build()
+        self.wire()
+        self.evidence()
+        self.win.set_content(self.root)
+        print("show:" + str(self.win.show()))
+        print("closed")
+
+
+TitlebarDemo("自定义标题栏").run()

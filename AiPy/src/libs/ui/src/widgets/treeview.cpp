@@ -72,13 +72,32 @@ std::string TreeView::labelOf(int index) const {
 //
 // 两条判据缺一不可：
 //   * 下一行比我深 —— 子节点已经加载，扁平数组里紧跟在父节点之后；
-//   * 标签以 `/` 结尾 —— **还没加载**的目录。真实文件树是点开才读盘的，此时
-//     数据里根本还没有子行，只看深度会得出「这是文件」：连箭头都不画，于是
-//     永远点不开。
+//   * 标签以目录后缀结尾 —— **还没加载**的目录。真实文件树是点开才读盘的，
+//     此时数据里根本还没有子行，只看深度会得出「这是文件」：连箭头都不画，
+//     于是永远点不开。
+//
+// ── 为什么后缀是一个可配置项，而不是写死的 `/` ──
+//
+// 早先这条判据写死成 `label.back() == '/'`，于是**任何**以斜杠结尾的行都被
+// 当成可展开目录。而 `items` 只是「缩进 + 文本」，库根本无从分辨「这一行是
+// 目录」还是「这个文件名恰好以斜杠结尾」——数据侧用什么标记，只有数据侧
+// 知道。TreeView 不去猜，交给使用者声明：
+//
+//     tree.dir_suffix = "/"    # 默认：末尾斜杠是目录
+//     tree.dir_suffix = ""     # 关掉这条判据：有子节点完全靠下一行更深
+//
+// 置空之后「懒加载目录」自然不可用（数据里没有子行，也没有标记可依），
+// 那正是「这一层没有未加载的子节点」的诚实表达。
 bool TreeView::hasChildren(int index) const {
   if (index < 0 || index >= static_cast<int>(items.size())) return false;
-  const std::string label = labelOf(index);
-  if (!label.empty() && label.back() == '/') return true;
+  if (!dirSuffix.empty()) {
+    const std::string label = labelOf(index);
+    if (label.size() >= dirSuffix.size() &&
+        label.compare(label.size() - dirSuffix.size(), dirSuffix.size(),
+                      dirSuffix) == 0) {
+      return true;
+    }
+  }
   if (index + 1 >= static_cast<int>(items.size())) return false;
   return depthOf(index + 1) > depthOf(index);
 }
@@ -97,6 +116,37 @@ std::vector<int> TreeView::visibleRows() const { return visible_; }
 int TreeView::itemIndexOfRow(int row) const {
   if (row < 0 || row >= static_cast<int>(visible_.size())) return -1;
   return visible_[static_cast<std::size_t>(row)];
+}
+
+// 一行的**路径键**：根到它自己的标签串起来。
+//
+// 为什么需要它：`items` 只有「缩进 + 文本」，而同一个父目录下两行可以长得
+// 一模一样（`alpha/bin/` 与 `beta/bin/` 的文本都是 `"  bin/"`）。重新赋值
+// `items` 时如果要恢复展开 / 选中，按文本匹配会把 A 的状态搬到 B 上，症状
+// 是「展开一个目录，另一个跟着展开」。
+//
+// 键用「祖先链的标签」而不是祖先的下标：懒加载会在中间插行，下标全变。
+// 标签在同一个父下唯一（文件名唯一），这正是文件树本身的性质。
+//
+// 分隔符用 `\x1f`（单元分隔符）：标签里出现它的概率可以忽略，而用 `/` 会
+// 让 `a/b` 与 `a` 下面那个 `b` 撞成同一个键。
+std::string TreeView::rowKey(int index) const {
+  if (index < 0 || index >= static_cast<int>(items.size())) return std::string();
+  std::vector<std::string> chain;
+  const int depth = depthOf(index);
+  chain.push_back(labelOf(index));
+  int want = depth - 1;
+  for (int probe = index - 1; probe >= 0 && want >= 0; --probe) {
+    if (depthOf(probe) != want) continue;
+    chain.push_back(labelOf(probe));
+    --want;
+  }
+  std::string out;
+  for (std::size_t i = chain.size(); i > 0; --i) {
+    if (!out.empty()) out.push_back('\x1f');
+    out += chain[i - 1];
+  }
+  return out;
 }
 
 void TreeView::rebuildRows() {
@@ -206,6 +256,23 @@ int TreeView::rowCountImpl() const { return static_cast<int>(visible_.size()); }
 Value TreeView::itemImpl(int index) const {
   if (index < 0 || index >= static_cast<int>(visible_.size())) return Value();
   return Value(labelOf(visible_[static_cast<std::size_t>(index)]));
+}
+
+// 脚本回调要的是 items 下标：`selected` / `items` / `text` 全套都用它，
+// 而折叠让可见行号与它分叉。给可见行号的话，脚本按它查自己的数据表时
+// 折叠一次就整行错位——症状是「图标与文件名对不上」。
+int TreeView::binderIndex(int row) const {
+  return itemIndexOfRow(row);
+}
+
+// 树的选中是 **items 下标**，只要还在数据里就算数——不必可见。
+//
+// 基类那条判据（`selected < rowCountImpl()`）在这里是错的：`rowCountImpl()`
+// 是可见行数，折起一支子树它就变小，于是「展开/收起目录」这个动作会顺带把
+// 选中清成 -1。用户感受到的就是「点了没反应，要再点一次」——第一次点击确实
+// 改了树，但它同时报告了「没选中」。
+bool TreeView::selectionStillValid() const {
+  return selected < static_cast<int>(items.size());
 }
 
 ViewPtr TreeView::createRowView(int index) {
@@ -410,22 +477,28 @@ void TreeView::onRowPressed(int row, int windowX, int windowY) {
     return;
   }
 
-  // AiUI 的规矩：点**已选中且已展开**的节点 = 折叠，其余情况 = 选中并展开。
+  // 先选中，再看要不要切换展开——**一次点击恰好一个结果**。
   //
-  // 为什么「选中」与「展开」要绑在一起：只有一个左键动作，而树最常见的两个
-  // 意图（「我要这个」「我要看它下面」）在点一个有孩子的行时同时成立。拆成
-  // 「先点选中、再点展开」会让展开多一次点击。
-  const bool isSelected = index == selected;
-  if (isSelected && hasChildren(index) && isExpanded(index)) {
-    toggleRow(index);
-    return;
-  }
-  if (!isSelected) {
+  // ── 为什么不能把「已选中」当成切换的前提 ──
+  //
+  // 早先的条件是「已选中 **且** 已展开」才收拢，其余情况只选中再展开。于是
+  // 「已展开但没选中」的目录第一次点击只会选中它，可见行数一行都不变：
+  //
+  //     click_a_1 v=5 sel=1 changed=False     ← 点了，什么都没发生
+  //     click_a_2 v=4 sel=1 changed=True      ← 再点一次才收拢
+  //
+  // 而「已展开且没选中」是树里最常见的一屏——`tree.expanded = True`（示例
+  // 里的「全部展开」）之后每一行都是这个状态。用户看到的就是「偶尔要点两次
+  // 才能收拢」：偶尔指的正是「这一行此刻不是选中态」。
+  //
+  // 现在只要有孩子就切换，与选中与否无关。收拢一个尚未选中的目录同时也是
+  // 「我要这一项」，两个意图合并进同一次按下——与「选中并展开」对称。
+  if (index != selected) {
     selected = index;
     invalidate();
     if (onSelect) onSelect(Value(static_cast<long long>(selected)));
   }
-  if (hasChildren(index) && !isExpanded(index)) setExpanded(index, true);
+  if (hasChildren(index)) toggleRow(index);
 }
 
 // 松开时什么也不做：树的动作全在按下那一半。必须覆写——基类会按可见行号
@@ -501,23 +574,29 @@ bool TreeView::dispatchKey(const std::string& key) {
 // ── 属性 ──
 
 bool TreeView::setProperty(const std::string& name, const Value& value) {
+  if (name == "dir_suffix") {
+    dirSuffix = value.isNone() ? std::string() : value.toString();
+    rebuildRows();
+    return true;
+  }
   if (name == "items") {
-    // ── 先记下旧行的展开状态，按**文本**匹配到新列表 ──
+    // ── 先记下旧行的展开状态，按**路径键**匹配到新列表 ──
     //
     // 为什么不能按下标保留：懒加载就是在中间插行，插入点之后每一行的下标
-    // 都变了。按文本匹配才成立，而「同一棵树里两行的文本完全一样」在同一
-    // 个父目录下不会发生（文件名唯一）。
+    // 都变了。
     //
-    // 为什么必须保留：脚本「展开一个目录」的做法是往 `items` 里插子行再
-    // 重新赋值。不保留的话，这个赋值会把整棵树收起来——点开一个目录，
-    // 目录自己又合上了。
+    // 为什么不能只按文本：同一个父目录下两行可以长得完全一样——`bin/` 出现
+    // 在 `alpha/` 与 `beta/` 底下时，文本是同一个 `"  bin/"`。按文本恢复会
+    // 把 `alpha/bin` 的展开状态搬到 `beta/bin` 上，症状是「展开一个目录，
+    // 另一个目录跟着展开」。所以键是「祖先链上的标签 + 自己这一层的文本」。
+    // 祖先链用标签而不是下标：下标在插行之后同样会变。
     std::vector<std::string> wasExpanded;
     for (std::size_t i = 0; i < items.size() && i < expanded_.size(); ++i) {
-      if (expanded_[i]) wasExpanded.push_back(items[i]);
+      if (expanded_[i]) wasExpanded.push_back(rowKey(static_cast<int>(i)));
     }
     const std::string wasSelected =
         selected >= 0 && selected < static_cast<int>(items.size())
-            ? items[static_cast<std::size_t>(selected)]
+            ? rowKey(selected)
             : std::string();
 
     items.clear();
@@ -526,24 +605,48 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
     } else if (!value.isNone()) {
       items.push_back(value.toString());
     }
-    expanded_.assign(items.size(), expandDefault_);
+    // ── 新行默认「折叠」，不是「跟上 `expanded` 的意愿」 ──
+    //
+    // `expanded_` 说的是「**这一行**展开了」，而一行如果还没有子项在数据里，
+    // 标记成展开只会让箭头朝下、下面却空着——用户看到的是「三级目录默认
+    // 打开，打开里面什么都没有」。
+    //
+    // 所以「整棵树展开」这个意愿只作用于**子项已经加载**的行，与 `expandAll`
+    // 是同一条判据。懒加载插入的新行（三级目录）此时还没有子项，于是折叠；
+    // 点它一次才读盘、插入、再展开——一次点击一个结果。
+    //
+    // 早先这里是 `assign(items.size(), expandDefault_)`：只要调用过
+    // `tree.expanded = True`（示例的「全部展开」按钮就是它），此后每一次
+    // 懒加载插入的行都会一出生就带「已展开」标记，而下面的数据还没来得及
+    // 读。症状因此分两半：箭头朝下（看着是打开的），内容为空；且第一次
+    // 点击是在「收拢」一个本来就没有内容的行，行数一行不变——又变回「要点
+    // 两次」。
+    expanded_.assign(items.size(), false);
+    if (expandDefault_) {
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        expanded_[i] = hasLoadedChildren(static_cast<int>(i));
+      }
+    }
     // 首屏（`items` 第一次到达）没有「旧状态」可言，用 `expanded` 那份意愿
-    // 即可；之后每次重新赋值都是「数据变了」，要按文本恢复。
+    // 即可；之后每次重新赋值都是「数据变了」，要按路径键恢复。
     if (!wasExpanded.empty() || !wasSelected.empty()) {
       for (std::size_t i = 0; i < items.size(); ++i) {
-        if (std::find(wasExpanded.begin(), wasExpanded.end(), items[i]) !=
+        const std::string key = rowKey(static_cast<int>(i));
+        if (std::find(wasExpanded.begin(), wasExpanded.end(), key) !=
             wasExpanded.end()) {
           expanded_[i] = true;
         }
       }
     }
-    // 选中项同理：按下标记住、按文本找回来。找不到就退回「没选中」，而不是
-    // 留一个指向别的行的旧下标。
+    // 选中项同理：按下标记住、按路径键找回来。找不到就退回「没选中」，而
+    // 不是留一个指向别的行的旧下标。
     selected = -1;
     if (!wasSelected.empty()) {
-      const auto found = std::find(items.begin(), items.end(), wasSelected);
-      if (found != items.end()) {
-        selected = static_cast<int>(found - items.begin());
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        if (rowKey(static_cast<int>(i)) == wasSelected) {
+          selected = static_cast<int>(i);
+          break;
+        }
       }
     }
     rebuildRows();
@@ -623,6 +726,7 @@ Value TreeView::getProperty(const std::string& name) const {
   if (name == "expanded") return Value(!visible_.empty() && visible_.size() == items.size());
   if (name == "indent") return Value(static_cast<long long>(indent));
   if (name == "pad_x") return Value(static_cast<long long>(treePadX));
+  if (name == "dir_suffix") return Value(dirSuffix);
   // 可见行数：折叠之后它变小，这是「折叠真的生效」唯一的脚本可见证据。
   if (name == "visible_count") {
     return Value(static_cast<long long>(visible_.size()));

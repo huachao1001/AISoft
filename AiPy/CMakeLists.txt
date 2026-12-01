@@ -118,6 +118,12 @@ add_library(aipy STATIC
   src/builtins_help.cpp
   src/strings.cpp
   src/bytecode.cpp
+  # 从 C++ 反向调用脚本：`host::Env`（对齐 JNI 的 JNIEnv）。
+  #
+  # 它必须编进 aipy 而不是某个 pylib：反向调用的语义是**语言**的（类查找、
+  # 描述符、方法绑定），不是某种具体能力。放进 pylib 会让「脚本能不能被
+  # C++ 调用」取决于链接了哪些库。
+  src/host.cpp
   # pylib 注册：靠节合并发现「已链接进来的扩展模块」。这里只有机制，
   # 没有任何具体能力（见 include/aipy/pylib.h 头部）。
   src/pylib.cpp
@@ -436,6 +442,10 @@ set_target_properties(aipy_pylib_threading PROPERTIES OUTPUT_NAME "threading_pyl
 # 函数本就是一件事：「在脚本表示与平台表示之间换」。
 add_library(aipy_fsutil OBJECT
   src/fsutil.cpp
+  # 注册表读写是「平台表示 ↔ 脚本表示」的同一类事，而且 os.fileassoc 与
+  # os.shellmenu 都要它。放这里而不是各写一份：`RegDeleteTreeW` 不删键自己
+  # 那条坑修在一处、漏在另一处时，症状是「某个库卸载后留个空壳键」。
+  src/winreg.cpp
 )
 # PUBLIC 而不是 PRIVATE：每个用到路径的 pylib 都要能 include 它。
 target_include_directories(aipy_fsutil PUBLIC include)
@@ -534,7 +544,6 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_fileassoc/src/assoc_paths.cpp
   src/libs/os_fileassoc/src/assoc_write.cpp
   src/libs/os_fileassoc/src/assoc_query.cpp
-  src/libs/os_fileassoc/src/assoc_keys.cpp
   src/libs/os_fileassoc/src/fn_register.cpp
   src/libs/os_fileassoc/src/fn_unregister.cpp
   src/libs/os_fileassoc/src/fn_icon.cpp
@@ -551,6 +560,17 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_tray/src/fn_run.cpp
   src/libs/os_tray/src/fn_quit.cpp
   src/libs/os_tray/src/fn_notify.cpp
+  # os.shellmenu：给资源管理器的右键菜单加项（注册表静态动词，只有 Windows）
+  src/libs/os_shellmenu/src/module.cpp
+  src/libs/os_shellmenu/src/shellmenu_target.cpp
+  src/libs/os_shellmenu/src/shellmenu_add.cpp
+  src/libs/os_shellmenu/src/shellmenu_remove.cpp
+  src/libs/os_shellmenu/src/shellmenu_query.cpp
+  src/libs/os_shellmenu/src/fn_add.cpp
+  src/libs/os_shellmenu/src/fn_remove.cpp
+  src/libs/os_shellmenu/src/fn_has.cpp
+  src/libs/os_shellmenu/src/fn_label.cpp
+  src/libs/os_shellmenu/src/fn_entries.cpp
   # ui：属性驱动的自绘界面（View 树 + 原生窗口，GDI+ 后端）
   #
   # 分层按「谁改它」分，不按文件大小分：
@@ -606,6 +626,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/icon/fn_icons.cpp
   src/libs/ui/src/script/fn/resource/fn_load.cpp
   src/libs/ui/src/script/fn/fn_view.cpp
+  src/libs/ui/src/script/fn/fn_adapter.cpp
   src/libs/ui/src/script/fn/fn_group.cpp
   src/libs/ui/src/script/fn/fn_label.cpp
   src/libs/ui/src/script/fn/fn_button.cpp
@@ -614,6 +635,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_checkbox.cpp
   src/libs/ui/src/script/fn/fn_radio.cpp
   src/libs/ui/src/script/fn/fn_radio_group.cpp
+  src/libs/ui/src/script/fn/fn_grid.cpp
   src/libs/ui/src/script/fn/fn_progress.cpp
   src/libs/ui/src/script/fn/fn_slider.cpp
   src/libs/ui/src/script/fn/fn_combo.cpp
@@ -651,6 +673,7 @@ add_library(aipy_pylib_system STATIC ${AIPY_SYSTEM_LIBRARY_SOURCES})
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/os_tray/include src/libs/os_fileassoc/include
+         src/libs/os_shellmenu/include
          src/libs/threading/include src/libs/ui/include
   # ui 的源码分成 core/ widgets/ platform/ … 之后，内部头用
   # `#include "core/view_kit.h"` 这种从 src 起算的写法——一条相对路径
@@ -751,6 +774,7 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "sys:sys:"
   "os.fileassoc:os_fileassoc:"
   "os.tray:os_tray:gui"
+  "os.shellmenu:os_shellmenu:"
   "ui:ui:gui")
 
 set(AIPY_SYSTEM_SPEC_FLAGS)
@@ -933,12 +957,44 @@ if(AIPY_PYTHON)
   # CMake 里匹配不到任何东西（实测：一个目录都没进列表，而构建零报错）。
   file(GLOB AIPY_EXAMPLE_ENTRIES CONFIGURE_DEPENDS
        ${CMAKE_CURRENT_SOURCE_DIR}/examples/*)
+
+  # ── 被 import 的模块文件不是示例入口 ──
+  #
+  # `examples/shop/` 里那几份是 `04_tool.py` 用 `from shop.money import ...`
+  # 引入的模块，本身不是能独立运行的程序。把它们当主脚本打包会直接失败
+  # （`format_amount` 不是内建），而那不是缺陷，是判据放错了对象。
+  #
+  # 判据与 `tests/libs/libtest.py` 的 `check_examples` 是**同一条**：被别的
+  # 示例 import 过的文件不算入口。不用「在不在子目录里」判断——`examples/os/`
+  # 也在子目录里、却是独立示例；用 import 关系判断，新增模块时不必回来
+  # 登记任何清单（清单永远会漏）。
+  #
+  # ── 为什么按「文件名 + import 名」粗匹配而不是按完整路径 ──
+  #
+  # import 名是相对**导入方所在目录**的：`examples/ui/recyclerview/list_view.py`
+  # 里写的是 `from model import ...`，展开成 `model.py` 只要与本文件同目录。
+  # CMake 里做完整的路径展开会变成一个很小的算法；这里用「文件 stem 是否出现
+  # 在 ` import <stem> ` 里」这一条近似——它只会**多**跳过（把同名模块当模块），
+  # 而多跳一个文件在测试里立刻报「未登记」，不会静默。
+  file(GLOB_RECURSE AIPY_EXAMPLE_SOURCES CONFIGURE_DEPENDS
+       ${CMAKE_CURRENT_SOURCE_DIR}/examples/*.py)
+  set(AIPY_EXAMPLE_SOURCE_TEXT "")
+  foreach(source ${AIPY_EXAMPLE_SOURCES})
+    file(READ "${source}" source_body)
+    string(APPEND AIPY_EXAMPLE_SOURCE_TEXT "${source_body}\n")
+  endforeach()
+  string(REGEX REPLACE "[ \t\r\n]+" " " AIPY_EXAMPLE_SOURCE_TEXT
+         "${AIPY_EXAMPLE_SOURCE_TEXT}")
+
   foreach(dir ${AIPY_EXAMPLE_ENTRIES})
     if(NOT IS_DIRECTORY ${dir})
       continue()
     endif()
     get_filename_component(module ${dir} NAME)
-    file(GLOB lib_examples CONFIGURE_DEPENDS ${dir}/*.py)
+    # 递归：`examples/ui/recyclerview/` 这类把一组示例收进子目录的布局也要被
+    # 扫到。不递归时它们既不会被打包、也不会进 `aipy_example_linking`，而
+    # 那两处静默跳过看起来和通过一样。
+    file(GLOB_RECURSE lib_examples CONFIGURE_DEPENDS ${dir}/*.py)
     if(NOT lib_examples)
       continue()
     endif()
@@ -946,13 +1002,60 @@ if(AIPY_PYTHON)
     # 资源目录也要进依赖：`examples/ui/assets/main.xml` 改了却不重新打包，
     # 症状是「改了 XML 界面没变」——而人会怀疑是解析器缓存住了。
     file(GLOB_RECURSE lib_assets CONFIGURE_DEPENDS
-         ${dir}/assets/*)
+         ${dir}/assets/*
+         ${dir}/*/assets/*)
     foreach(script ${lib_examples})
+      # 这一份被别人 import 着，说明它是模块而不是示例入口。
+      #
+      # ── 判据必须与编译器一致：import 名相对**入口脚本所在目录** ──
+      #
+      # 编译器按入口那一层解析点分名（`shop/receipt.py` 里的
+      # `from shop.money import ...` 也去入口层的 `shop/money.py` 找），所以
+      # 这里对每个可能的名字，从本文件所在目录一路往上试到示例根目录。
+      # 只按「导入方自身目录」判断会漏掉 `shop.money`（它拼成
+      # `shop/shop/money.py`），症状是 `shop/money.py` 被当成入口去打包、
+      # 然后报错。
+      #
+      # 三种写法都要认：从示例根看（`shop.money`）、从 topic 根看
+      # （`recyclerview.model`）、同目录直接写（`model`）。
+      get_filename_component(script_dir ${script} DIRECTORY)
+      set(script_is_module FALSE)
+      set(probe_dir ${script_dir})
+      while(TRUE)
+        file(RELATIVE_PATH probe_rel "${probe_dir}" "${script}")
+        string(REGEX REPLACE "\\.py$" "" probe_dotted "${probe_rel}")
+        string(REPLACE "/" "." probe_dotted "${probe_dotted}")
+        string(REPLACE "." "\\." probe_dotted_re "${probe_dotted}")
+        if(AIPY_EXAMPLE_SOURCE_TEXT MATCHES " (import|from) ${probe_dotted_re} ")
+          set(script_is_module TRUE)
+          break()
+        endif()
+        get_filename_component(parent_dir ${probe_dir} DIRECTORY)
+        if(parent_dir STREQUAL probe_dir OR
+           NOT parent_dir MATCHES "^${CMAKE_CURRENT_SOURCE_DIR}/examples")
+          break()
+        endif()
+        set(probe_dir ${parent_dir})
+      endwhile()
+      if(script_is_module)
+        continue()
+      endif()
       get_filename_component(stem ${script} NAME_WE)
-      set(example_exe ${out_dir}/${stem}.exe)
+      # 产物保留子目录结构（`examples/ui/recyclerview/list_view.py` →
+      # `build/examples/ui/recyclerview/list_view.exe`）。摊平到一层会让
+      # 不同子目录里的同名脚本互相覆盖，而且产物目录看起来与源码目录不一致
+      # ——改哪个 exe 对应哪份脚本要多想一步。
+      file(RELATIVE_PATH script_sub ${dir} ${script})
+      get_filename_component(script_sub_dir ${script_sub} DIRECTORY)
+      if(script_sub_dir)
+        set(example_dir ${out_dir}/${script_sub_dir})
+      else()
+        set(example_dir ${out_dir})
+      endif()
+      set(example_exe ${example_dir}/${stem}.exe)
       add_custom_command(
         OUTPUT ${example_exe}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${out_dir}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${example_dir}
         COMMAND $<TARGET_FILE:pcc>
                 --exe ${script} ${example_exe}
                 --build-dir ${CMAKE_CURRENT_BINARY_DIR}
@@ -1082,6 +1185,18 @@ if(AIPY_BUILD_TESTS)
 
     add_test(NAME aipy_vm_tests COMMAND aipy_vm_tests ${AIPY_BYTECODE_DIR})
 
+    # ── 从 C++ 反向调用脚本（`host::Env`）──
+    #
+    # 单独一个可执行文件而不是并进 aipy_tests：那一条验的是「值层与内建的
+    # 语义」，一条用例一个断言，不需要编译器；这一条要真的加载字节码、跑
+    # 类与实例，是端到端的东西。混在一起会让「红了是值层偏了还是反向调用
+    # 坏了」分不清。
+    add_executable(aipy_host_tests tests/test_host.cpp)
+    target_link_libraries(aipy_host_tests PRIVATE aipy)
+    add_dependencies(aipy_host_tests aipy_bytecode)
+    add_test(NAME aipy_host
+             COMMAND aipy_host_tests ${AIPY_BYTECODE_DIR})
+
     # 编译器移植的验收：C++ 版与 Python 版必须产出**逐字节相同**的字节码，
     # 报错文案的语义也要一致（C++ 版是英文，所以比的是翻译后的一致性）。
     #
@@ -1146,7 +1261,8 @@ if(AIPY_BUILD_TESTS)
     # 失败时的判据仍然按模块分开——一份测试同时验九个库，红了分不清是
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
-        fs os os.path time json sys threading os.tray os.fileassoc custom ui)
+        fs os os.path time json sys threading os.tray os.fileassoc os.shellmenu
+        custom ui)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})
@@ -1182,7 +1298,29 @@ if(AIPY_BUILD_TESTS)
     endif()
 
 
-    # ── 两个「逐字节对拍」的补充判据 ──
+    # ── 本地模块 import ──
+  #
+  # 这一条单独出去，不并进 aipy_examples：那一条的判据是「语言示例与 CPython
+  # 输出一致」，而本地模块的语义**刻意**与 CPython 不同（编译期静态拼接，
+  # 没有运行期模块对象、循环 import 直接拒绝）。把两种判据混在一起，红了
+  # 分不清是语义偏了还是模块解析坏了。
+  #
+  # 它同时守着「不用这个功能的人不受影响」：最后两条用例编一份没有 import
+  # 的脚本，断言输出与 CPython 逐字节一致。这条容易退化的地方不是功能本身，
+  # 而是为它改动的公共路径（globalSlot / rawFunctionIndex）。
+  if(AIPY_PYTHON)
+    add_test(NAME aipy_import
+             COMMAND ${AIPY_PYTHON}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/libs/check_import.py
+                     $<TARGET_FILE:pcc>
+                     $<TARGET_FILE:aipy_run>)
+    # `aipy_run` 不链 pylib，但用例里有一条要把脚本打包成 exe 再跑，所以
+    # 依赖归档：没有它们 `--exe` 会因为找不到 core.pylib 失败。
+    set_tests_properties(aipy_import PROPERTIES
+                         DEPENDS "aipy_pylib;aipy_dist")
+  endif()
+
+  # ── 两个「逐字节对拍」的补充判据 ──
     #
     # 它们不属于上面那个循环：循环按模块一条，而这两个验的是**某个函数与
     # CPython 的细节一致性**，判据是「两边跑同一段逻辑，输出逐字节相同」。

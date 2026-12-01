@@ -1,4 +1,4 @@
-// 写关联：扩展名键、ProgID 的 open 命令、图标。
+﻿// 写关联：扩展名键、ProgID 的 open 命令、图标。
 //
 // ── 三层结构 ──
 //
@@ -21,14 +21,10 @@
 // 占用的扩展名，系统会弹「你要用什么打开」，用户选一次我们的程序就好。
 // 硬改 UserChoice 的后果是关联显示成「未知应用」——那比不做更糟。
 #include "aipy/os_fileassoc/fileassoc.h"
-#include "assoc_keys.h"
+
+#include "aipy/winreg.h"
 
 #include <string>
-
-#if defined(_WIN32)
-#include <windows.h>
-#include <shlobj.h>
-#endif
 
 namespace aipy {
 namespace os_fileassoc {
@@ -60,27 +56,23 @@ std::string registerExtension(const std::string& extension,
   const std::string id = progId.empty() ? defaultProgId(ext) : progId;
 
   // ── 1. 扩展名 → ProgID ──
-  std::string error = writeString(ext, std::string(), id);
+  std::string error = winreg::writeString(ext, std::string(), id);
   if (!error.empty()) return error;
 
   // ── 2. 启动命令 ──
-  error = writeString(id + "\\shell\\open\\command", std::string(),
-                      quote(exe) + " \"%1\"");
+  error = winreg::writeString(id + "\\shell\\open\\command", std::string(),
+                                quote(exe) + " \"%1\"");
   if (!error.empty()) return error;
 
   // ── 3. 图标（exe 的第 0 个图标资源）──
   // 已经有自定义图标的（用户调过 icon()）不覆盖：重装关联不该把图标改回去。
   const std::string iconKey = id + "\\DefaultIcon";
-  if (readString(iconKey, std::string()).empty()) {
-    error = writeString(iconKey, std::string(), quote(exe) + ",0");
+  if (winreg::readString(iconKey, std::string()).empty()) {
+    error = winreg::writeString(iconKey, std::string(), quote(exe) + ",0");
     if (!error.empty()) return error;
   }
 
-  // 让资源管理器立刻刷新关联缓存。不调的话「双击没反应」会持续到下次登录，
-  // 用户会以为没装成功。
-#if defined(_WIN32)
-  ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-#endif
+  winreg::notifyClassesChanged();
   return std::string();
 }
 
@@ -92,25 +84,23 @@ std::string unregisterExtension(const std::string& extension) {
   //
   // 扩展名现在指向别的 ProgID 时不动它：那可能是用户在「打开方式」里选的，
   // 也可能是另一个程序装的。卸载自己的应用不该顺手拆掉别人的关联。
-  const std::string current = readString(ext, std::string());
+  const std::string current = winreg::readString(ext, std::string());
   const std::string ours = defaultProgId(ext);
   const bool ownedByUs = current == ours ||
                          (current.size() > 4 &&
                           current.compare(0, 4, "AiPy") == 0);
   if (!ownedByUs) return std::string();
 
-  std::string error = deleteKey(ext);
+  std::string error = winreg::deleteKey(ext);
   if (!error.empty()) return error;
   // 只删我们自己那份 ProgID，`ours` 与 `current` 不同时说明是自定义名，
   // 由调用方自己管理。
   if (current == ours) {
-    error = deleteKey(ours);
+    error = winreg::deleteKey(ours);
     if (!error.empty()) return error;
   }
 
-#if defined(_WIN32)
-  ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-#endif
+  winreg::notifyClassesChanged();
   return std::string();
 }
 
@@ -118,19 +108,17 @@ std::string setIcon(const std::string& extension, const std::string& iconPath) {
   const std::string ext = normalizeExtension(extension);
   if (ext.empty()) return "invalid extension: '" + extension + "'";
 
-  const std::string progId = readString(ext, std::string());
+  const std::string progId = winreg::readString(ext, std::string());
   if (progId.empty()) return "extension " + ext + " is not registered";
 
   // 空路径 → 退回 exe 自带的图标。
   const std::string target =
       iconPath.empty() ? quote(executablePath()) + ",0" : quote(iconPath);
   const std::string error =
-      writeString(progId + "\\DefaultIcon", std::string(), target);
+      winreg::writeString(progId + "\\DefaultIcon", std::string(), target);
   if (!error.empty()) return error;
 
-#if defined(_WIN32)
-  ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
-#endif
+  winreg::notifyClassesChanged();
   return std::string();
 }
 

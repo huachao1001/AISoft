@@ -106,7 +106,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 **它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
 `src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
-现有十个：
+现有十一个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
@@ -119,6 +119,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/sys` | `sys` | `argv()` / `executable()` |
 | `src/libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
 | `src/libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
+| `src/libs/os_shellmenu` | `os.shellmenu` | 资源管理器右键菜单加项 |
 | `src/libs/ui` | `ui` | 属性驱动的自绘界面（View 树 + 原生窗口） |
 
 **路径/换行/错误描述的共用层不在这个目录里**，它在 `src/fsutil.cpp` +
@@ -146,7 +147,7 @@ pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块
 （含 ui）都不许 include 外部框架的头」变成无条件规则——放宽的是符号名，
 收紧的是依赖方向。
 
-**十个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
+**十一个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
 库里装几个模块」无关：`/INCLUDE` 点一个 `fn_*.obj` 仍然只抽一个。实测合并
 前后「只调 open」的产物 615,105 B → 615,105 B（+0）、「不用扩展」
 568,493 B → 568,493 B（+0），注册节仍是 `[('fs','open')]`。
@@ -188,6 +189,108 @@ writelines/seek/tell/flush/close` + `for line in f`），因为文件对象是�
 线程刻意只提供**按名字跑脚本函数**：AiPy 里函数不是值（`Value` 没有
 函数类型，`g = f` 编译不过），所以没有 `Thread(target=worker)` 这种写法
 可选，只能写 `Thread("worker", 参数...)`。这是语言事实，不是 API 取舍。
+
+### 本地模块：编译期拼接，运行期没有模块对象
+
+```python
+from shop.model import Money      # shop/model.py
+import shop.util                  # shop/util.py，之后写 shop.util.money(1)
+```
+
+**这不是 `import` 了 pylib，而是 `import` 了旁边的源文件。** 判据是「脚本
+旁边有没有同名 `.py`」：`pkg/mod.py` 存在就是本地模块，不存在才当作 pylib
+模块名。所以 `import os` 照旧找 `os` 那个库；在脚本旁边放一份 `os.py` 也会
+覆盖它——与 Python 的行为、与 pylib 的查找顺序都是同一条规则，不需要白名单。
+
+**解析发生在编译期，产物里没有「模块」这个概念。** `pcc` 递归读这些文件、
+按依赖顺序把它们的模块级代码**首尾相接**编进同一份字节码，然后才编主脚本。
+所以：
+
+* 没有 `.py` 随产物分发，没有运行期文件查找——交付形态就是一个 exe；
+* `import` 语句本身**不产生任何字节码**（与改动之前一样，它只回答
+  「这是不是本地模块」）；名字绑定在编译期就折成了全局槽下标；
+* **不需要改字节码格式、不需要加操作码、不需要改 VM**。整条链路只动了
+  `pcc`。这是这次能落地的前提：改 VM 意味着所有既有 `.pylib` 与 `.bc`
+  都要跟着升版本。
+
+**为什么必须共享一次编译。** 所有模块共用同一份全局槽表（VM 的 globals 是
+进程级的）。分开编再合并就要引入一层「槽号重定位」，而那一层正是最难验证
+的地方。所以依赖模块与主模块由**同一个 `CodeGen`** 分配槽号与常量池：
+`shop.model.total` 是个带点的全局名，主脚本里读它就是同一下标。
+
+**前缀化是唯一防止串扰的手段。** 两个模块都有 `count = 0` 时，不带前缀会
+落进同一个槽——症状是「`import` 之后主脚本的计数器被依赖模块悄悄改了」。
+函数表同理（两个模块各有 `helper`）：表名是 `<模块名>.<函数名>`。代价是
+`globalNames` 里出现带点的名字，脚本看不到（只有热加载与调试看得到）。
+主模块的前缀是空串，所以**单文件脚本的槽号与名字表一字不变**——
+`tests/libs/check_import.py` 有一条用例断言「没有 import 的产物与 CPython
+输出逐字节一致」，`check_compiler_parity` 则守住整份字节码不变。
+
+**类与函数是两条编法，别指望靠查表推断。** `from m import X` 之后 `X(...)`
+在 X 是类时走 `LOAD_GLOBAL + INSTANTIATE`，是函数时走 `CALL + 函数号`。
+靠「函数表里查得到吗」来猜会把类错编成扩展调用，症状是运行期报
+「扩展函数 X 没有链接进来」——那条错误会把排查引向按需链接。所以模块声明
+里 `exports` 与 `classes` 是两份清单。
+
+**环直接拒。** Python 的循环 import 能「碰巧工作」是因为它在执行到 import
+那一刻才去找模块，部分初始化的模块对象是可见的；这里是静态拼接，没有半
+初始化状态可言。支持它就得引入一个真正别扭的模型，所以报错并给出环上的
+路径（`cyc.a -> cyc.b -> cyc.a`）。
+
+**不支持 `__init__.py` 目录包。** 一个文件就是一个模块，点分名直接对应
+目录层级（`pkg.mod` → `pkg/mod.py`）。加上包级初始化就得回答「包对象是什么
+时候、由谁执行的」，而它在这套模型里没有对应物。
+
+### 绑定方法就是函数值：`obj.method` 可以直接当回调
+
+```python
+self.tree.on_bind = self.bind_row      # 不用套 lambda 转发
+win.after(16, self.animate)            # 定时器同理
+```
+
+**方法访问的结果本身就是一个可调用值**（函数号 + 接收者，`isBoundMethod`），
+`Machine::callValue` → `callCallable` 会先把接收者塞进位置参数再绑参。所以
+CPython 里 `f = obj.method; f()` 能跑，这里也能跑。
+
+**库层判断「是不是函数」必须用 `isCallable`，不是 `isFunction`。**
+`isFunction` 只看「脚本函数值」这一种表指针，绑定方法是另一种表。`ui` 早先
+写的正是 `isFunction(fn) || isBuiltinFunction(fn)`，于是：
+
+* `view.on_click = self.on_action` → `ui: on_click 需要一个函数`，**所有回调
+  静默不触发**；
+* `win.after(16, self.animate)` → `ui: after 的第二个参数不是函数`，动画不动。
+
+两条都没有崩、没有异常，只是不执行——排查时那句话会把人引向「你给的不是
+函数」，而实际原因是判定漏了一种可调用值。所以 `ui` 里凡是收回调的地方
+（`wrapHandler`、`AIPY_UI_HANDLER_PROP`、`windowAfter`、几个数据源包装）
+现在共用同一个 `isCallable`，加一种可调用类型只改它一处。
+
+`lambda` 转发仍然能用，但已经不需要：它只是把参数原样转回去，而多出来的
+一层让「这个回调是谁」要读两行。
+
+### 线程入口必须是模块级函数，不能是方法
+
+```python
+threading.Thread("worker", 0, 25)          # ✓ worker 是模块级函数
+threading.Thread("Worker.chunk", 0, 25)    # ✗ 参数个数对不上，start() 返回 False
+```
+
+`threading` 在子线程里按**名字**从函数表找人，然后只传脚本给的那几个参数。
+类方法在表里叫 `类.方法`、第一个参数是 `self`，而这里没有实例可传——`submitNamed`
+的参数个数校验通不过，任务不跑。
+
+**失败不报错**（返回值约定：失败给 `False` / `0`），所以症状是「程序跑完了、
+数字是 0」。想把逻辑收进类，就把类实例放模块级、再用一个薄的模块级函数转调：
+
+```python
+WORKER = Worker()
+def run_chunk(start, count):
+    return WORKER.add_chunk(start, count)
+threading.Thread("run_chunk", 0, 25)
+```
+
+`threading.start(...)`（AiPy 独有的「丢出去、收结果」）同一条约束。
+
 
 ### 带方法的对象（`kObject`）
 
@@ -852,8 +955,8 @@ C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂）�
 ### 示例要展示全部控件，不只是能跑
 
 `examples/ui/assets/dashboard.xml` 里 **每个控件类各出现一次**，按用途分进四个
-`TabView` 页签（输入 / 展示 / 列表 / 绘制）。`dashboard.py` **逐页选中**再逐个
-读出实际尺寸，打印 `drawn: 33/33`，那条计数是 `aipy_lib_ui` 的期望值之一。
+`TabView` 页签（输入 / 展示 / 容器 / 绘制）。`dashboard.py` **逐页选中**再逐个
+读出实际尺寸，打印 `drawn: 32/32`，那条计数是 `aipy_lib_ui` 的期望值之一。
 
 这条是被用户报上来的：「dashboard 没看到其他控件的演示展现」。当时那份示例
 只有容器 / 文本 / 输入框 / 按钮四样，剩下十六样控件在库里存在、在测试里能
@@ -868,6 +971,27 @@ C++（`layoutgen` / `layoutc` 生成 `new LinearLayout(...)` 再注册工厂）�
 
 **计数写死是有意的。** 加一个控件就该同时改示例与这个数；否则「示例完整」这条
 会在没人注意时退化回「能跑就行」。
+
+**「容器」那一页放两份 `ScrollView`，是这条规则唯一的例外。** 那一页要证明的
+是「两个方向各自独立」：纵向那份只在纵向溢出、横向那份只在横向溢出。只放一份
+时，一个把两个方向算反的实现也能通过——而两种方向本来就是两个独立的开关
+（`scrollable` 与 `scrollable_x`）。所以判据是两行而不是一行：
+
+```
+scroll_y:True|True|False      # 纵向溢出、横向不、指针没进来不画条
+scroll_x:True|True|False
+y_axis:40|0                   # 纵向那份的 scroll 生效，scroll_x 仍是 0
+x_axis:60|0                   # 横向那份反过来
+```
+
+`y_axis` / `x_axis` 这两条必须在**两份容器上各取一半**。只在一份上验时，
+「设了 `scroll_x = 30` 却没动」看不出是 bug 还是预期——纵向那份本来就没有横向
+可滚空间，夹回 0 是正确行为。
+
+原来这一页是三栏列表（`ListView` / `TreeView` / `ScrollView`）。改成容器页的
+理由：列表/Tree 的演示已经在 `examples/ui/recyclerview/` 那三份示例里各有
+一份专门讲透（含模型、适配器、回收），dashboard 再放一遍只是重复；而「两个
+方向都能自由滚的容器」在别处没有任何一处能看见。
 
 ### 可滚动控件统一继承 `ScrollView`，滚动条是浮层
 
@@ -895,6 +1019,7 @@ void onScrollChanged();      // 自己画内容的子类覆写成只 invalidate(
 ScrollView           滚动、滚动条、滚轮
   └ RecyclerView     回收池 + 适配器 + 轴向几何
       ├ ListView     默认项视图 = 一个 Label（「只需文字」的形态）
+      ├ GridView     一排装 `columns` 项（唯一差别）
       └ TreeView     缩进 + 折叠箭头，行数由可见行决定
 ```
 
@@ -926,7 +1051,161 @@ int  crossExtent()  const;   // 项在交叉轴上占多少（纵向视口宽、
 （`h_vertical_off:False|True`）：项在横向上会铺满交叉轴，纵向本来就没东西可滚；
 一个把主轴算反的实现会让两边同时为真。
 
-**滚动条是浮层，不占布局。** 它横向压在最右边那 10px 上（`ScrollBarStyle`
+### 网格：列表的一个几何参数，不是第二个控件
+
+`GridView` 的全部内容是覆写 `columns()` 与默认项视图（一个居中的 Label）。
+池子、轴向、选中、滚动、适配器、滚动条全在 `RecyclerView` 那一层——加网格
+**没有**新增一份回收逻辑。
+
+几何上只有一句话：**主轴按「排」划分，交叉轴按「格」划分**。
+
+```cpp
+int columns() const;                            // 列表恒 1，网格覆写成 columnCount
+int cellExtent() const;                         // crossExtent / columns
+int rowsCount() const;                          // ceil(count / columns)
+int itemMainPos(int i) const { return (i / columns()) * itemPitch(); }
+```
+
+`columns() == 1` 时这些式子与加网格之前**逐字节相同**，所以列表的行为没有
+任何变化。判据由 `recyclerview/grid_view.py` 的三条守着：同排两项纵坐标相同、
+换排两项横坐标相同、1 列的网格里第 1 项换排。**不要写死像素**——那会在换 DPI
+或改行高时变成假绿。
+
+两个容易漏掉的推导：
+
+* **内容长度按排数算，不是按项数**（`rowsCount() * itemPitch()`）。按项数算
+  的症状是「滚到底还有一大片空白」——滚动范围比内容长出一截。
+* **`ensureSelectedVisible` 必须用 `itemMainPos`**，不能写 `selected * pitch`：
+  同一排的项共用一个主轴起点，乘下标会把第 2 项算到第 2 排去，症状是「选中
+  第 2 项却滚到第 2 排」。
+
+`columns` 不走「按宽度自动算」：自动列数要先知道「一项多宽」，而本库里项宽由
+列表给（`row_height`）——自动算会把两个本该独立的属性绑在一起，改行高就换列数。
+
+**交叉轴尺寸由列表定死，模板必须按格子设计。** `buildRow` 里纵向网格写的是
+`width = cellExtent()`，横向写 `height = cellExtent()`——那是「一格多宽」的
+唯一答案。模板（`ui.load("cell")`）若按更大的容器设计（比如给横向列表用的
+200px 卡片），塞进 6 列的格子就会被裁掉一截，而 `count` / `live_rows` /
+`rows` 全部正确。判据只能是**子控件的矩形落在项框内**（`grid_view.py` 的
+`*_fits`），以及**格子宽 = 视口宽 / columns**（`*_cell_w`，守着「三列叠在
+一起」那种也「在框内」的假通过）。
+
+主轴长度（`row_height`）不能让模板撑开：列表要拿它算滚多远、滑块多长，
+逐项可变会让「第 n 项在哪」从闭式解变成前缀和。所以「格子装不下」不是库该
+自适应的事，而是模板与 `row_height` 要配对——这条分工与普通列表完全一致。
+
+### 两套下标：`binderIndex` 是唯一答案
+
+列表的行号与数据下标是同一个数，树不是：`selected` / `items` / `text` 用
+**items 下标**，`row_view` / `row_bound` 用**可见行号**，折叠一次两者就分叉。
+
+所以「这一行代表哪一条数据」只有一个答案：`binderIndex(row)`。三处必须一致地
+用它，否则症状各不相同但根因相同：
+
+| 用错的地方 | 症状 |
+|---|---|
+| 绑定 / 回收回调 | 折叠后脚本查到别人的数据（「文件名对了、图标却是另一个目录的」） |
+| **选中底色比较** | `selected` 读回来一直正确，**高亮却落在别的行** |
+| `on_bind` 传可见行号 | 脚本按它查数据表时整行错位 |
+
+最后一条是最难发现的一类：状态全对，只有画出来的那一笔错。所以
+`RecyclerView::drawSelf` 里那个比较写成 `binderIndex(row) == selected`，而
+`check_ui.py` 用 `selected_row_painted`（这一帧真的铺了选中色的**可见行号**）
+钉住它——`selected` 里看不出这种缺陷，只有「这一帧落在哪一行」能断言。
+
+注意 `hoverRow_` 反过来是**可见行号**（`rowAt` 的结果），它直接比，不要再走
+`binderIndex`。
+
+**`notifyDataSetChanged` 的越界检查也要让子类回答。** 基类写的是
+`selected < rowCountImpl()`——在列表里对，在树里错：`rowCountImpl()` 是
+**可见行数**，而树的 `selected` 是 **items 下标**。折起一支子树，可见行数
+掉到下标之下，选中当场被判成越界、清成 -1。症状是「展开/收起目录要再点
+一次」——第一次点击确实改了树，但它同时报告了「没选中」，脚本的回调于是
+不动。所以那条判据抽成 `selectionStillValid()`，树覆写成「在 `items` 范围
+内就算数，不必可见」。
+
+这条与上面那三条是同一条规则的第四次应用：**凡是拿 `selected` 与行号比
+的地方，都要先问「这两边是同一套下标吗」**。
+
+### 树的「点两次」有四个独立成因，别只修一个
+
+用户报的同一句症状（「展开/收拢偶尔要点两次」）实测下来是四条互不相关的
+缺陷叠在一起。每修好一条之后症状都还在，因为下一条会顶上：
+
+| 成因 | 症状的形状 |
+|---|---|
+| `notifyDataSetChanged` 拿可见行数夹 items 下标 | 折叠时选中被清成 -1 |
+| `CS_DBLCLKS` 把第二次点击改写成 DBLCLK、吞掉 DOWN | **点得快**才失效 |
+| 「已选中」被当成切换的前提 | 只在**这一行没有选中**时失效 |
+| `items` 重赋时把 `expandDefault_` 填进每一行 | 只在**懒加载新插入的行**上 |
+
+第二条：窗口类注册了 `CS_DBLCLKS`（双击标题栏最大化要用），系统于是把
+第二次点击改写成 `WM_LBUTTONDBLCLK`，**不再发 `WM_LBUTTONDOWN`**。
+`View::dispatchDoubleClick` 默认只往子视图转发，`RecyclerView` 没覆写，那
+一次点击就整个消失。修法是覆写成一次完整点击（按下 + 松开），语义即「再点
+一次同一项」。判据只能用真实消息：脚本的 `win.mouse_down/mouse_up` 直接调
+`Window::mouseDown`，永远不产生 DBLCLK——所以「脚本全绿」证明不了这条路。
+
+第三条：早先的判据是「已选中 **且** 已展开」才切换，其余情况只「选中并展
+开」。于是「已展开但没选中」的目录第一次点击只选中它，可见行数一行不变。
+而这个状态恰恰是最常见的一屏——`tree.expanded = True`（示例里的「全部展
+开」）之后每一行都是。现在只要有孩子就切换，与选中无关：收拢一个尚未选中
+的目录同时也是「我要这一项」，两个意图合并进同一次按下。
+
+第四条：「整棵树要不要展开」是一个**意愿**（`expandDefault_`），不是每一行
+的初始值。早先 `items` 重赋写的是 `expanded_.assign(size, expandDefault_)`，
+于是只要调用过 `tree.expanded = True`，此后**每次懒加载插入的行都一出生就
+带「已展开」标记**——箭头朝下，而它的子项还没读，画面上是「三级目录默认
+打开、里面什么都没有」。第一次点它还变成「收拢一个本来就没内容的行」，行数
+不变，于是症状与第三条一模一样。
+
+判据是两条一起：`expanded_` 的初值只能来自 `hasLoadedChildren`（与
+`expandAll` 同一条判据），并且**新行第一次点击要改变行数、改变后子项真的
+出现**。后者不能省——只看行数时，一个「把父目录折起来」的实现也能通过。
+
+判据因此也不能从「先点中它」起步（那时 `isSelected` 已为真，验不到第三条），
+必须从**空选中 + 全部展开**起步，要求第一次点击就改变行数。`check_ui.py` 的
+`all_open_sel:-1` / `lazy_fold_1:True` 守着第三条，`tree_click_select:0|1`
+守着「点一下既选中、也收拢」，`deepa_changed`/`deepa_child` 守着第四条。
+
+### `ui.adapter()`：C++ 定义的适配器基类，脚本 import 后继承
+
+```python
+class Rows(ui.adapter()):
+    def get_count(self): return len(self.titles)
+    def get_item(self, index): return self.titles[index]
+
+lst.adapter = Rows()          # 一行接线
+```
+
+**为什么基类由 C++ 定义，而不是脚本里定义一个**：脚本定义的类只存在于写了它
+的那份脚本里，别的脚本 import 不到。`ui.adapter()` 返回的是一个真实的类值
+（`makeClass` + 五个 `makeNativeFunction`），任何脚本都能继承。
+
+**为什么需要原生函数值**：类成员表只装函数值，而脚本函数值必须先有字节码。
+`makeNativeFunction` 让 C++ 函数也能当类成员——继承、绑定、调用全部复用脚本
+方法那条现成路径，VM 不需要认识「适配器」这个概念。
+
+五个方法名用蛇形（与库其余属性一致，不照抄 Android 的驼峰）：
+
+| 本库 | Android |
+|---|---|
+| `get_count` | `getItemCount()` |
+| `get_item` | `getItem(position)` |
+| `create_view` | `onCreateViewHolder(...)` |
+| `bind_view` | `onBindViewHolder(holder, position)` |
+| `recycle_view` | `onViewRecycled(holder)` |
+
+**默认实现是兜底，不是占位。** 基类给「零条 / 一个 Label / 写文本 / 什么也
+不做」，所以只覆写前两个也能跑。但「什么也不做」是刻意留空的：基类里假装清
+一下状态，只会掩盖「子类没覆写 `recycle_view`」。
+
+判据是**继承真的生效**：`check_ui.py` 的 `adapterbase` 用例只覆写两个方法，
+要求其余三个走默认实现、列表仍按它显示。只验第一条的话，一个「五个都必须
+覆写」的实现也能通过。
+
+`adapter` 属性**只写不读**：读完回「当前挂的是哪个对象」没有用处，而保存一份
+`Value` 会让列表替脚本持有那个对象（引用计数不归零，适配器永远不会被回收）。**滚动条是浮层，不占布局。** 它横向压在最右边那 10px 上（`ScrollBarStyle`
 的 `width`），鼠标不在控件里时不画。为什么不做成占位的（像 Win32 的
 `WS_VSCROLL`）：占位会让行宽在「内容刚好溢出」与「不溢出」之间跳 10px，而那
 一跳发生在**鼠标划过控件的那一刻**——用户看到的是「条子浮出来，文字跟着缩了
@@ -1159,6 +1438,28 @@ examples/*.py            语言示例（语法与内建），与 CPython 逐字�
 examples/<模块>/*.py     库示例（目录名就是脚本里写的模块名，如 os.path）
 examples/custom/         库作者样板（唯一有 C++ 的目录，见铁律八）
 ```
+
+**子目录里也可以有入口脚本**，只要它自己不是被别人 import 的模块：
+`examples/basics/`（三份基础语法 + 一份多文件交付）、
+`examples/ui/recyclerview/`（三份回收视图示例）。判据是 import 关系而不是
+目录层级——一份文件被别的示例 `import` 过就是模块，不当入口打包。
+
+**判据必须与编译器一致：import 名相对「入口脚本所在目录」解析**，不是导入方
+自己的目录。`shop/receipt.py` 里的 `from shop.money import ...` 也是去入口层
+的 `shop/money.py` 找。所以判断「谁被 import 了」时，要从每个文件的所在目录
+**一路往上试到示例根**，命中即算。按导入方自身目录判断会把 `shop.money` 拼成
+`shop/shop/money.py`，于是 `shop/money.py` 被当成入口去打包、然后报错。这条
+规则在 CMake、`tests/libs/libtest.py`、`tests/libs/check_example_linking.py`
+与 `tests/check_examples.py` 四处都写着，改动要同步。
+
+**「多文件交付」与基础语法示例同目录**（`basics/multi_scripts.py` + `shop/`）。
+它演示的是「`import` 旁边的一个 `.py` 会被编进同一个产物」这条语言事实，与
+`basics.py` 讲循环属于同一层，不属于任何库。单开 `multi_scripts/` 会让它看起来
+像 `examples/fs/`、`examples/json/` 那样一个库的示例目录，而它不 import 任何
+pylib——判据（与 CPython 逐字节对拍）也因此与 `basics.py` 完全一样。
+
+**示例目录名不必等于模块名**：`examples/ui/recyclerview/` 演示的是 `ui` 库的
+一组示例，不是 `recyclerview` 库。目录名表意优先，不追求与某个模块同名。
 
 `CMakeLists.txt` 用 `file(GLOB)` 自动把两层都打进 `build/examples/`，所以
 加示例不用改构建。判据：
@@ -1434,6 +1735,69 @@ EOF 行为。
 文件读写（`readAll` / `writeAll`）**不**在这个共用层：只有 `fs.open` 用，
 放进去等于让每个判存在性的产物都带上读写缓冲。
 
+`src/winreg.cpp` + `include/aipy/winreg.h` 也在这一层：`HKCU\Software\Classes`
+下的键读写，`os.fileassoc` 与 `os.shellmenu` 共用。
+
+**它是为了让两个库写的是同一套注册表代码。** 前者写 `.ext` 与 `<ProgID>\shell\...`，
+后者写 `*\shell\...` / `Directory\shell\...`——键路径不同，底下的
+`RegCreateKeyExW` / `RegSetValueExW` / `RegDeleteTreeW` 一模一样。
+
+抄两份的代价不是几十行代码，而是**一份改了另一份没改**。具体的坑是
+`RegDeleteTreeW` 不删键自己（见下节），它修在一处、漏在另一处时的症状是
+「某个库卸载之后注册表里留一个空壳」，而两个库看起来都工作正常。
+
+### `os.shellmenu`：资源管理器右键菜单，不是应用里画的菜单
+
+```python
+import os.shellmenu
+os.shellmenu.add("myzip", "用 MyZip 压缩", '"myzip.exe" --zip "%1"', "files")
+os.shellmenu.remove("myzip")
+```
+
+**这条能力在 `os.` 下，不在 `ui.` 下。** 判据是「谁画出那些像素、谁执行那条
+命令」：`os.shellmenu` 登记的项由**资源管理器**画出来、由**外壳**启动一个
+进程执行；`ui` 里的菜单是本进程自己画的像素、在本进程的消息循环里回调。两者
+没有一行代码重叠，混在一个库里只会让人以为「ui 能改系统右键菜单」。
+
+**三个目标，三个不同的键。**
+
+| 脚本写的 | 注册表 | 右键在哪里 |
+|---|---|---|
+| `"files"` | `*\shell\<id>` | 任意文件 |
+| `"directories"` | `Directory\shell\<id>` | 文件夹图标 |
+| `"background"` | `Directory\Background\shell\<id>` | 文件夹里的空白处 |
+
+名字照用户能听懂的说法起，不照注册表键名——`*` 与 `Directory` 是 Windows 的
+实现细节。`targetKey` 也认 `file` / `dirs` / `folder` / `bg` 这些常见写法：
+静默不认时的症状是「加了但右键里没有」，而那是这个库最难查的失败（注册表里
+没写就是没写，脚本却不报错）。
+
+**`%1` 与 `%V` 不是一回事。** 文件/文件夹目标用 `%1`（被右键的路径）；文件夹
+空白处**没有 `%1`**，只有 `%V` 是当前目录。所以在 `background` 目标上传
+`%1` 会被拒绝——比让它启动出一个参数错位的命令好，后者不报错，只是行为怪。
+
+**命令行必须由调用方写 `%1`，库不自动拼。** 自动拼等于把「模板」变成「一种
+约定」：它只能覆盖「用本程序打开它」，而 `explorer /select,%1` 这类动作就没
+地方写了。
+
+**只支持静态动词，不支持 shell 扩展 DLL。** 官方给「按选中项变化」留的是
+`IContextMenu` 扩展：一个由资源管理器加载的进程内 DLL。它能动态改菜单，代价
+是必须写原生 DLL、按位数各编一份、还要处理资源管理器进程里的崩溃隔离。本
+项目的交付模型是「一个 exe」，不往用户机器上装 DLL。所以菜单项在注册那一刻
+就定下来，点了启动我们的 exe；要多种情形就注册多条。
+
+**删完之后必须清掉自己建出来的空父键。** `RegCreateKeyExW` 写
+`*\shell\<id>` 时会顺手建出 `*\shell` 这一层，删掉 `<id>` 之后它留着一个
+空壳——「装了又卸」在注册表里留下 `*\shell` 与 `Directory\shell` 一眼可见，
+卸载脚本跑十次就留十个。
+
+所以 `remove` 调 `winreg::deleteIfEmpty` 往上清一层。**判据是「没有子键也
+没有值」**，不是无条件删：`*\shell` 下面可能真有系统或别的程序装的项，那种
+情况下 `Directory\Background` 会因为本机的 `ShellEx` 而正确保留。
+
+这条是踩出来的：第一版只删 `<id>`，`aipy_lib_os_shellmenu` 的
+「删完之后 `*\shell` 这个空壳也被清掉」当场红。
+
 ## 铁律十二：`dist/` 是发布目录，不是构建目录
 
 `dist/` 里的每一样东西都是「拿到它就能用」的成品。判据只有一句：
@@ -1484,7 +1848,7 @@ dist/
 
 所以打包清单是**三行**平行列表：目标名、模块名、是否发布。
 
-**系统库不再一模块一文件。** 十个能力模块合进 `system.pylib`，所以发布目录
+**系统库不再一模块一文件。** 十一个能力模块合进 `system.pylib`，所以发布目录
 从十个文件降到三个（`core` + `system` + `threading`）。合并之后**必须**删掉
 残留的分库归档（`fs.pylib`、`os.pylib`…）：读取端先找 `<module>.pylib`，留
 一份旧的就会盖住 `system.pylib` 里的新版，而「哪个在生效」又变成两个答案。
@@ -1524,9 +1888,10 @@ cd build && ctest --output-on-failure
 | `aipy_tests` | 41 个语义用例，对着 CPython 行为；加 `kObject` 属性表的读写与四种报错 |
 | `aipy_standalone` | 只链 `aipy` 的程序，同时是独立性的回归测试 |
 | `aipy_vm_tests` | 字节码端到端：循环、函数、方法、切片、错误行号、状态搬运 |
-| `aipy_compiler_parity` | C++ 版与 Python 版编译器产出逐字节相同的字节码 |
+| `aipy_compiler_parity` | C++ 版与 Python 版编译器产出逐字节相同的字节码（本地模块示例跳过：oracle 不做磁盘解析） |
 | `aipy_disasm` | 反汇编器与 C++ 加载器各自解码同一份 `.bc` |
 | `aipy_examples` | 语言示例（`examples/*.py`）与 CPython 逐行比对 + 打包实跑 |
+| `aipy_import` | 本地模块 `import`：两条写法、类的 INSTANTIATE、模块级常量、别名、传递依赖、同名隔离；三类错误（缺名 / 环 / 模块语法错）；单文件产物不变 |
 | `aipy_activity` | `class X(Activity)` 展开路径：字段、增强赋值、方法前向调用 |
 | `aipy_pylib` | 按需链接：链了能调、没链报错、不用扩展的产物里无 pylib 符号 |
 | `aipy_lib_fs` | `fs`：文件对象、`open`/`input` 两个裸名、函数级按需、示例 |
@@ -1538,7 +1903,8 @@ cd build && ctest --output-on-failure
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、示例关窗前不退出 |
+| `aipy_lib_os_shellmenu` | `os.shellmenu`：函数级按需、三个目标各归其位、注册表能干净撤销（连 `*\shell` 空壳也清掉） |
+| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、回收视图（列表 / 树 / 网格 / 适配器基类 / 选中底色不错行）、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """`tests/libs/check_*.py` 共用的工具：打包、运行、读注册节、跑示例。
 
 ── 为什么共用 ──
@@ -224,6 +224,31 @@ def write_script(folder, name, text):
     return path
 
 
+def _imported_modules(script):
+    """一份脚本里所有 `import a.b` / `from a.b import ...` 的模块名。
+
+    词法级粗读，不建 AST：这要回答的只是「这个文件有没有被别人当模块用」，
+    而 import 语句的形状足够固定。误判的代价只是多跳或漏跳一个文件。
+    """
+    names = []
+    try:
+        with open(script, 'r', encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                stripped = line.strip()
+                if stripped.startswith('import '):
+                    for part in stripped[len('import '):].split(','):
+                        name = part.strip().split(' as ')[0].strip()
+                        if name:
+                            names.append(name)
+                elif stripped.startswith('from ') and ' import ' in stripped:
+                    name = stripped[len('from '):].split(' import ')[0].strip()
+                    if name and name != '.':
+                        names.append(name)
+    except OSError:
+        return names
+    return names
+
+
 def check_case(pcc, folder, label, name, text, expected, build_dir, lib_dir,
                args=None, stdin_data='', cwd=None, timeout=60):
     """打包一份脚本、实跑、逐行比对完整输出。返回产物路径（失败为 None）。"""
@@ -330,19 +355,69 @@ def check_examples(pcc, module, out_dir, build_dir, lib_dir, expectations,
         check('examples/%s/ 存在' % module, False, source_dir)
         return
     os.makedirs(out_dir, exist_ok=True)
-    scripts = sorted(name for name in os.listdir(source_dir)
-                     if name.endswith('.py'))
-    unregistered = [name for name in scripts if name not in expectations]
+    # 递归：`examples/ui/recyclerview/` 这类把一组示例收进子目录的布局也要被
+    # 扫到。不递归时它们既不会被打包、也不会被登记检查，而「静默跳过」看起来
+    # 和通过一样。
+    scripts = []
+    for base, _, files in os.walk(source_dir):
+        for entry in sorted(files):
+            if not entry.endswith('.py'):
+                continue
+            rel = os.path.relpath(os.path.join(base, entry), source_dir)
+            scripts.append(rel.replace('\\', '/'))
+    scripts.sort()
+    # 被别的示例 `import` 的文件是**模块**，不是示例入口。
+    #
+    # ── 判据必须与编译器一致：import 名相对**入口脚本所在目录** ──
+    #
+    # 编译器按入口那一层解析点分名（`shop/receipt.py` 里的
+    # `from shop.money import ...` 也去入口层的 `shop/money.py` 找），所以
+    # 这里对每个可能的名字，从本文件所在目录一路往上试到示例根目录。
+    # 只按「导入方自身目录」判断会漏掉 `shop.money`（它拼成
+    # `shop/shop/money.py`），症状是 `shop/money.py` 被当成入口去打包。
+    #
+    # 三种写法都要认：从示例根看（`shop.money`）、从 topic 根看
+    # （`recyclerview.model`）、同目录直接写（`model`）。
+    imported_paths = set()
+    source_root = os.path.normpath(source_dir)
+    for name in scripts:
+        script = os.path.normpath(os.path.join(source_dir, name))
+        base = os.path.dirname(script)
+        for dotted in _imported_modules(script):
+            suffix = dotted.replace('.', os.sep) + '.py'
+            probe = base
+            while True:
+                candidate = os.path.normpath(os.path.join(probe, suffix))
+                if os.path.isfile(candidate):
+                    imported_paths.add(candidate)
+                    break
+                parent = os.path.dirname(probe)
+                if parent == probe or len(parent) < len(source_root):
+                    break
+                probe = parent
+    entry_scripts = []
+    for name in scripts:
+        script = os.path.normpath(os.path.join(source_dir, name))
+        if script in imported_paths:
+            continue
+        entry_scripts.append(name)
+    skipped = [name for name in scripts if name not in entry_scripts]
+    if skipped:
+        print('    （跳过 %d 份被 import 的模块文件：%s）'
+              % (len(skipped), ', '.join(skipped)))
+    unregistered = [name for name in entry_scripts if name not in expectations]
     if unregistered:
         check('examples/%s/ 的示例都登记了期望输出' % module, False,
               '未登记：%s' % ', '.join(unregistered))
 
-    for name in scripts:
-        if name not in expectations:
-            continue
+    for name in entry_scripts:
         script = os.path.join(source_dir, name)
-        stem = os.path.splitext(name)[0]
+        # 产物保留相对子目录（`recyclerview/list_view` →
+        # `recyclerview/list_view.exe`）：摊平会让不同子目录里的同名脚本
+        # 互相覆盖。
+        stem = os.path.splitext(name)[0].replace('/', os.sep)
         exe = os.path.join(out_dir, stem + '.exe')
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
         built = build_exe(pcc, script, exe, build_dir, lib_dir)
         if built.returncode != 0:
             check('%s/%s.exe 打包' % (module, stem), False,

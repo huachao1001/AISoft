@@ -1,4 +1,4 @@
-// Win32 窗口后端：建窗口、翻译消息、设置外框。
+﻿// Win32 窗口后端：建窗口、翻译消息、设置外框。
 //
 // ── 这个文件只管「窗口」，不管「画」 ──
 //
@@ -1566,6 +1566,7 @@ void setCursor(void* handle, const std::string& shape) {
   }
   SetCursor(LoadCursorW(nullptr, name));
 }
+
 // 读自己。`GetModuleFileNameW` 是内核记录的真实映像路径——argv[0] 可能是
 // 相对路径、可能没有扩展名、从快捷方式启动时还可能是别的东西。
 bool readSelfImage(std::vector<std::uint8_t>* out) {

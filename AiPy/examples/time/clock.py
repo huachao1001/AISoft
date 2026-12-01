@@ -16,44 +16,76 @@
 # `localtime()` 返回**列表**而不是 `struct_time`：AiPy 没有属性访问
 # （`t.tm_year` 写不出来），所以下标取值。下标 0..6 依次是年、月、日、时、
 # 分、秒、星期（0=周一，与 CPython 的 `tm_wday` 同一个口径）。
+#
+# ── 为什么包成一个 Clock 类 ──
+#
+# 这里有两条独立的线索：**墙上时间**（可能被系统校时改动）与**单调时间**
+# （只往前走）。把它们混在一条直线里时，「计时为什么有效」这件事要靠读
+# 注释才明白；现在是两个方法，名字就是那两条线索本身。
+#
+# `parts` 留着给 `self_check` 用——它是这份示例里唯一跨方法的状态，
+# 而它恰好是「本地时间取一次、多处判断」的真实形态。
+from time import time, monotonic, sleep, localtime, strftime
 
-import time
 
-# ── 1. 墙上时间：只断言「比 2020 年晚」，不断言具体数字 ──
-now = time.time()
-print("现在晚于 2020 年: " + str(now > 1600000000.0))
+class Clock:
+    def __init__(self):
+        self.parts = None
 
-# ── 2. 测耗时用 monotonic ──
-start = time.monotonic()
-time.sleep(0.01)
-elapsed = time.monotonic() - start
-# 只断言「确实等了、时间在往前走」。断言具体毫秒数会 flaky。
-print("计时有效: " + str(elapsed > 0.0))
+    def wall_clock(self):
+        # 只断言「比 2020 年晚」，不断言具体数字
+        now = time()
+        print("现在晚于 2020 年: " + str(now > 1600000000.0))
 
-# ── 3. 零与负数的 sleep 当 0 处理，不崩 ──
-time.sleep(0)
-time.sleep(-1)
-print("零与负数 sleep 安全: True")
+    def stopwatch(self):
+        # 测耗时用 monotonic。只断言「确实等了、时间在往前走」，
+        # 断言具体毫秒数会 flaky。
+        start = monotonic()
+        sleep(0.01)
+        elapsed = monotonic() - start
+        print("计时有效: " + str(elapsed > 0.0))
 
-# ── 4. 本地时间：列表而不是结构体 ──
-parts = time.localtime()
-print("字段数: " + str(len(parts)))
-print("年份合理: " + str(parts[0] > 2000))
-print("月份在 1..12: " + str(parts[1] >= 1 and parts[1] <= 12))
-print("星期在 0..6: " + str(parts[6] >= 0 and parts[6] <= 6))
+    def edge_sleeps(self):
+        # 零与负数的 sleep 当 0 处理，不崩
+        sleep(0)
+        sleep(-1)
+        print("零与负数 sleep 安全: True")
 
-# ── 5. 格式化：%Y-%m-%d 一定是 10 个字符 ──
-stamp = time.strftime("%Y-%m-%d")
-print("日期长度: " + str(len(stamp) == 10))
+    def local_fields(self):
+        # 本地时间：列表而不是结构体
+        self.parts = localtime()
+        print("字段数: " + str(len(self.parts)))
+        print("年份合理: " + str(self.parts[0] > 2000))
+        print("月份在 1..12: " + str(self.parts[1] >= 1 and
+                                    self.parts[1] <= 12))
+        print("星期在 0..6: " + str(self.parts[6] >= 0 and self.parts[6] <= 6))
 
-# ── 6. 自检 ──
-checks = []
-checks.append(now > 1600000000.0)
-checks.append(elapsed > 0.0)
-checks.append(len(parts) == 7)
-checks.append(len(time.strftime("%Y")) == 4)
-passed = 0
-for ok in checks:
-    if ok:
-        passed = passed + 1
-print("自检通过: " + str(passed) + " / " + str(len(checks)))
+    def formatting(self):
+        # %Y-%m-%d 一定是 10 个字符
+        stamp = strftime("%Y-%m-%d")
+        print("日期长度: " + str(len(stamp) == 10))
+
+    def self_check(self):
+        # 与原示例同一组断言：`now` / `elapsed` 在各自方法里是局部量，
+        # 所以这里用等价的可观察结果代替（时间在往前走、字段布局正确）。
+        checks = []
+        checks.append(time() > 1600000000.0)
+        checks.append(monotonic() > 0.0)
+        checks.append(len(self.parts) == 7)
+        checks.append(len(strftime("%Y")) == 4)
+        passed = 0
+        for ok in checks:
+            if ok:
+                passed = passed + 1
+        print("自检通过: " + str(passed) + " / " + str(len(checks)))
+
+    def run(self):
+        self.wall_clock()
+        self.stopwatch()
+        self.edge_sleeps()
+        self.local_fields()
+        self.formatting()
+        self.self_check()
+
+
+Clock().run()

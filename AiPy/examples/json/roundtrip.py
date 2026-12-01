@@ -16,50 +16,78 @@
 #   2. 失败返回 None，不抛异常。失败原因走诊断输出（stderr）。
 #   3. 数字只有整数与浮点两种，`1` 读回来是整数、`1.5` 是浮点，与 CPython
 #      的 json 一致。
+#
+# ── 为什么按「话题」拆方法 ──
+#
+# 往返测试的每一步都在验一件不同的事：类型保住没有、整数与浮点分不分得开、
+# 转义对不对、嵌套深不深、失败怎么表达。原先它们是顺序排下来的 print，
+# 现在每题一个方法——读者不必数「第几行验的是浮点」。
+from json import dumps, loads
 
-import json
 
-# ── 1. 一个嵌套结构 ──
-payload = {
-    "name": "AiPy",
-    "tags": ["runtime", "python", "single-exe"],
-    "version": 1,
-    "stable": True,
-}
-encoded = json.dumps(payload)
-print("编码: " + encoded)
+class RoundTrip:
+    def __init__(self):
+        self.payload = {
+            "name": "AiPy",
+            "tags": ["runtime", "python", "single-exe"],
+            "version": 1,
+            "stable": True,
+        }
+        self.decoded = None
 
-# ── 2. 读回来：类型要保住 ──
-decoded = json.loads(encoded)
-print("名字: " + decoded["name"])
-print("标签: " + str(decoded["tags"]))
-print("版本是整数: " + str(decoded["version"] == 1))
-print("布尔保住了: " + str(decoded["stable"]))
+    def encode(self):
+        encoded = dumps(self.payload)
+        print("编码: " + encoded)
+        return encoded
 
-# ── 3. 整数与浮点要区分开 ──
-print("1 是整数: " + str(json.loads("1") == 1))
-print("1.5 是浮点: " + str(json.loads("1.5") == 1.5))
+    def types_kept(self, encoded):
+        # 读回来：类型要保住
+        self.decoded = loads(encoded)
+        print("名字: " + self.decoded["name"])
+        print("标签: " + str(self.decoded["tags"]))
+        print("版本是整数: " + str(self.decoded["version"] == 1))
+        print("布尔保住了: " + str(self.decoded["stable"]))
 
-# ── 4. 转义往返：引号与换行 ──
-tricky = "a\"b\nc"
-print("转义往返: " + json.loads(json.dumps(tricky)))
+    def number_kinds(self):
+        # 整数与浮点要区分开
+        print("1 是整数: " + str(loads("1") == 1))
+        print("1.5 是浮点: " + str(loads("1.5") == 1.5))
 
-# ── 5. 嵌套到第三层 ──
-nested = json.loads('{"a": {"b": [1, {"c": 2}]}}')
-print("嵌套取值: " + str(nested["a"]["b"][1]["c"]))
+    def escapes(self):
+        # 转义往返：引号与换行
+        tricky = "a\"b\nc"
+        print("转义往返: " + loads(dumps(tricky)))
 
-# ── 6. 失败返回 None ──
-print("坏 JSON 返回 None: " + str(json.loads("{oops") == None))
-print("非字符串键返回 None: " + str(json.dumps({1: 2}) == None))
+    def nesting(self):
+        # 嵌套到第三层
+        nested = loads('{"a": {"b": [1, {"c": 2}]}}')
+        print("嵌套取值: " + str(nested["a"]["b"][1]["c"]))
 
-# ── 7. 自检 ──
-checks = []
-checks.append(decoded["version"] == 1)
-checks.append(decoded["stable"] == True)
-checks.append(json.loads("1.5") == 1.5)
-checks.append(json.loads("{oops") == None)
-passed = 0
-for ok in checks:
-    if ok:
-        passed = passed + 1
-print("自检通过: " + str(passed) + " / " + str(len(checks)))
+    def failures(self):
+        # 失败返回 None
+        print("坏 JSON 返回 None: " + str(loads("{oops") == None))
+        print("非字符串键返回 None: " + str(dumps({1: 2}) == None))
+
+    def self_check(self):
+        checks = []
+        checks.append(self.decoded["version"] == 1)
+        checks.append(self.decoded["stable"] == True)
+        checks.append(loads("1.5") == 1.5)
+        checks.append(loads("{oops") == None)
+        passed = 0
+        for ok in checks:
+            if ok:
+                passed = passed + 1
+        print("自检通过: " + str(passed) + " / " + str(len(checks)))
+
+    def run(self):
+        encoded = self.encode()
+        self.types_kept(encoded)
+        self.number_kinds()
+        self.escapes()
+        self.nesting()
+        self.failures()
+        self.self_check()
+
+
+RoundTrip().run()

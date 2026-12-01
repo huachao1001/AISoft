@@ -301,6 +301,7 @@ using detail::applyBin;
 using detail::applyCmp;
 using detail::applyUnary;
 using detail::bindArguments;
+using detail::bindMethod;
 using detail::callMethod;
 using detail::classLookupRaw;
 using detail::classLookup;
@@ -450,6 +451,12 @@ static bool pushValueFrame(const Program& program, const Value& callable,
                            std::vector<Frame>& frames, std::size_t stackBase,
                            std::string* error, Value* produced = nullptr) {
   if (produced != nullptr) *produced = Value();
+  // 原生函数不适合「压帧」这条路径：它没有字节码，压进去也没有东西可执行。
+  // 调用方必须先用 `boundNativeFunction` / `nativeFunctionOf` 走同步那一支。
+  if (isNativeFunction(callable) || boundNativeFunction(callable) != nullptr) {
+    *error = "原生函数不能压帧调用（VM 内部 bug）";
+    return false;
+  }
   const int index = functionIndexOf(callable);
   if (index < 0) {
     *error = "'" + typeName(callable) + "' object is not callable";
@@ -1195,7 +1202,21 @@ static Result execute(const Program& program, std::vector<Value>& globals,
         // 内建函数值（`f = len` 之后 `f(x)`）与内建类型值（`f = int`）：
         // 都同步跑完拿到返回值。它们不能走下面那条「建帧后继续执行循环」
         // 的路径——内建没有字节码帧。
-        if (isBuiltinFunction(callable) || isBuiltinClass(callable)) {
+        //
+        // **脚本类也在这条路上。** 类对象是可调用值（`k = Point; k(1,2)`），
+        // 而它的「调用」是「造实例 + 跑 __init__」，没有单一的字节码帧可
+        // 以压——`callCallable` 里的 kInstantiate 分支会自己处理。
+        //
+        // 漏掉 `isClass` 的症状是 `'object' object is not callable`：错误
+        // 文案说「对象不可调用」，而对象其实是一个类——排查会往「这个变量
+        // 存错了东西」上走，与真正的原因（这一支没接类）无关。
+        //
+        // **原生函数也在这条路上。** `class Mine(ui.Adapter)` 之后
+        // `m.count()` 拿到的是一个绑定好的原生函数值；它没有函数号，压不了
+        // 帧，只能同步跑完拿到返回值。
+        if (isBuiltinFunction(callable) || isBuiltinClass(callable) ||
+            isClass(callable) || isNativeFunction(callable) ||
+            boundNativeFunction(callable) != nullptr) {
           std::vector<Value> callArgs;
           callArgs.reserve(static_cast<std::size_t>(argc));
           for (int i = 0; i < argc; ++i) {
@@ -1291,7 +1312,27 @@ static Result execute(const Program& program, std::vector<Value>& globals,
         const Value keywords = stack[--sp];
         const Value positionals = stack[--sp];
         const Value callable = stack[--sp];
-        const int index = functionIndexOf(callable);
+        // 原生函数（含绑定过的）：没有关键字参数概念，展开后按位置调。
+        // `f(*args, **kw)` 落在原生函数上时 kw 必须为空——C++ 函数签名里
+        // 没有形参名，猜一个映射是最坏的做法。
+        if (isNativeFunction(callable) ||
+            boundNativeFunction(callable) != nullptr) {
+          if (!keywords.dictKeys().empty()) {
+            raiseException("TypeError", "原生函数不接受关键字参数");
+            break;
+          }
+          std::vector<Value> flat = positionals.asList();
+          Value produced;
+          std::string errorType;
+          std::string error;
+          if (!callCallable(program, globals, callable, flat, &produced,
+                            &errorType, &error)) {
+            raiseException(errorType.empty() ? "RuntimeError" : errorType, error);
+            break;
+          }
+          stack[sp++] = produced;
+          break;
+        }        const int index = functionIndexOf(callable);
         if (index < 0) {
           raiseException("TypeError", "'" + typeName(callable) +
                                           "' object is not callable");
@@ -1746,7 +1787,20 @@ static Result execute(const Program& program, std::vector<Value>& globals,
             raiseException("AttributeError", error);
             break;
           }
-          if (!isBoundMethod(bound) && !isFunction(bound)) {
+          // 原生绑定方法（`class Mine(ui.Adapter)` 继承来的）没有函数号，
+          // 压不了帧，只能同步跑完。判据用 boundNativeFunction 而不是
+          // isNativeFunction：后者只认**未绑定**的原生函数值。
+          if (ObjectMethod native = boundNativeFunction(bound)) {
+            if (argc > 8) {
+              raiseException("TypeError", "原生函数最多 8 个参数");
+              break;
+            }
+            Value nativeArgs[8];
+            for (int i = 0; i < argc; ++i) nativeArgs[i] = args[i];
+            stack[sp++] = native(boundMethodSelf(bound), nativeArgs, argc);
+            break;
+          }
+          if (!isCallableValue(bound)) {
             // 成员存在但不是函数：CPython 报 TypeError。
             raiseException("TypeError", "'" + typeName(bound) +
                                             "' object is not callable");
@@ -1782,7 +1836,17 @@ static Result execute(const Program& program, std::vector<Value>& globals,
             break;
           }
           const Value bound = descriptorValue(member, target, false);
-          if (!isBoundMethod(bound) && !isFunction(bound)) {
+          if (ObjectMethod native = boundNativeFunction(bound)) {
+            if (argc > 8) {
+              raiseException("TypeError", "原生函数最多 8 个参数");
+              break;
+            }
+            Value nativeArgs[8];
+            for (int i = 0; i < argc; ++i) nativeArgs[i] = args[i];
+            stack[sp++] = native(boundMethodSelf(bound), nativeArgs, argc);
+            break;
+          }
+          if (!isCallableValue(bound)) {
             raiseException("TypeError", "'" + typeName(bound) +
                                             "' object is not callable");
             break;
@@ -1818,7 +1882,17 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           // 「经由类访问」绑定，classmethod 拿到的是这个类。
           const Value bound =
               descriptorValue(member, self, isInstance(self));
-          if (!isBoundMethod(bound) && !isFunction(bound)) {
+          if (ObjectMethod native = boundNativeFunction(bound)) {
+            if (argc > 8) {
+              raiseException("TypeError", "原生函数最多 8 个参数");
+              break;
+            }
+            Value nativeArgs[8];
+            for (int i = 0; i < argc; ++i) nativeArgs[i] = args[i];
+            stack[sp++] = native(boundMethodSelf(bound), nativeArgs, argc);
+            break;
+          }
+          if (!isCallableValue(bound)) {
             raiseException("TypeError", "'" + typeName(bound) +
                                             "' object is not callable");
             break;
@@ -2561,6 +2635,41 @@ static bool callCallable(const Program& program, std::vector<Value>& globals,
   errorType->clear();
   error->clear();
 
+  // 原生函数值（pylib 在 C++ 里定义的函数）：直接转给 C++。
+  //
+  // 为什么放在最前面：它没有函数号，下面每条分支都以「函数号」为前提
+  // （内建号、异常类名、Program::functions 下标）。放在后面任何一处都要
+  // 额外加一次「index < 0 但它其实是原生函数」的兜底，而那种兜底一定会
+  // 漏掉某一条——漏掉的表现是 `'object' object is not callable`，排查会
+  // 往「变量存错了东西」上走，与真正原因（这一支没接）无关。
+  //
+  // 绑定过的原生函数（`m.count()` 拿到的那个）：接收者在 boundSelf 里，
+  // 与脚本绑定方法一样补成第一个实参。未绑定的（`Adapter.count` 直接取
+  // 出来）给 None。
+  if (ObjectMethod native = boundNativeFunction(callable)) {
+    Value buffer[8];
+    if (args.size() > 8) {
+      *errorType = "TypeError";
+      *error = "原生函数最多 8 个参数";
+      return false;
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) buffer[i] = args[i];
+    *out = native(boundMethodSelf(callable), buffer,
+                  static_cast<int>(args.size()));
+    return true;
+  }
+  if (ObjectMethod native = nativeFunctionOf(callable)) {
+    Value buffer[8];
+    if (args.size() > 8) {
+      *errorType = "TypeError";
+      *error = "原生函数最多 8 个参数";
+      return false;
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) buffer[i] = args[i];
+    *out = native(Value(), buffer, static_cast<int>(args.size()));
+    return true;
+  }
+
   // 内建函数值（`key=len`）：走内置表，不能当脚本函数号用。
   if (isBuiltinFunction(callable)) {
     const int builtin = builtinFunctionIndex(callable);
@@ -2660,6 +2769,38 @@ static bool callCallable(const Program& program, std::vector<Value>& globals,
 
   const int index = functionIndexOf(callable);
   if (index < 0) {
+    // 脚本类：`k = Point; k(1, 2)`。类是值，所以它必须能被「按值调用」。
+    //
+    // 这里不能压帧（`callCallable` 是同步的，调用方正在等一个返回值），
+    // 所以造完实例之后用一个**独立的 Machine** 跑 `__init__`——那与
+    // `Machine::callValue` 内部建独立帧是同一条路，不会干扰调用方的帧栈。
+    // 不用 `Machine::callValue` 递归自己：它会回到这里，无限循环。
+    if (isClass(callable)) {
+      const Value instance = makeInstance(callable);
+      const Value init = classLookupRaw(callable, "__init__");
+      if (!isFunction(init)) {
+        if (!args.empty()) {
+          *errorType = "TypeError";
+          *error = classNameOf(callable) + "() takes no arguments";
+          return false;
+        }
+        *out = instance;
+        return true;
+      }
+      const Value boundInit = bindMethod(init, instance);
+      // 绑定方法已经把 self 放进去了；这里只传脚本给的实参。
+      Machine nested;
+      const Result ran = nested.callValue(program, boundInit, args);
+      if (ran.failed) {
+        *errorType = resultExceptionType(ran);
+        if (errorType->empty()) *errorType = "RuntimeError";
+        *error = ran.error.empty() ? exceptionMessage(ran.exception) : ran.error;
+        return false;
+      }
+      // CPython 里 `A()` 的结果永远是实例，`__init__` 的返回值被丢弃。
+      *out = instance;
+      return true;
+    }
     *errorType = "TypeError";
     *error = "'" + typeName(callable) + "' object is not callable";
     return false;

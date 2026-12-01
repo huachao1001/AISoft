@@ -8,6 +8,7 @@
 #include "pcc/codegen/codegen.h"
 
 #include "aipy/exceptions.h"
+#include "pcc/codegen/tables.h"
 #include "pcc/diagnostics.h"
 
 namespace pcc {
@@ -870,11 +871,166 @@ bool CodeGen::importStatement(const Node& node) {
   };
 
   if (node.kind == Kind::Import) {
-    for (const auto& alias : node.children) add(alias->text);
-  } else {
-    add(node.text);
+    // `import pkg.mod`：之后再写 `pkg.mod.X` 才能取到 X。所以既登记模块名
+    // 本身，也登记它的一级前缀（`pkg`）——CPython 里 `import a.b` 之后
+    // `a` 也是可用的，只是 `a.b` 还没绑定。
+    for (const auto& alias : node.children) {
+      add(alias->text);
+      const std::size_t dot = alias->text.find('.');
+      if (dot != std::string::npos) add(alias->text.substr(0, dot));
+      // `import pkg.mod as m`：短名 m 指向整个模块。
+      if (!alias->raw.empty()) {
+        aliasToGlobal_[alias->raw] = alias->text;
+      }
+    }
+    return true;
+  }
+
+  // ── `from pkg.mod import X` ──
+  //
+  // 本地模块与 pylib 模块在语法上是同一句话，区别只在「编译期能不能在
+  // 声明表里找到它」：
+  //
+  //   在表里   → 本地模块。导入只是别名，不产生字节码（见下面 aliasToGlobal_）
+  //   不在表里 → pylib。`X` 要绑到 `<模块>.<X>` 这个限定名上
+  //
+  // 这条分流必须在编译期完成：运行期没有文件系统模块查找，也不会有
+  // 「先试本地、失败再试 pylib」两条路——那种双路径会让「为什么这个 import
+  // 生效」取决于运行目录。
+  const std::string& module = node.text;
+  if (!module.empty() && modules_.count(module) != 0) {
+    const ModuleDecl& declaration = modules_[module];
+    // `from m import X` 里 X 必须真的导出过。缺这个名字在编译期报错，
+    // 而不是等运行期读到一个空槽——空槽读出来是 None 或 NameError，
+    // 两种都把排查引向「赋值漏了」。
+    for (const auto& alias : node.children) {
+      const std::string& imported = alias->text;
+      if (imported == "*") continue;
+      bool exists = false;
+      for (const std::string& name : declaration.exports) {
+        if (name == imported) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) return failAt(diag::moduleHasNoName(module, imported), node);
+    }
+    for (const auto& alias : node.children) {
+      const std::string& imported = alias->text;
+      if (imported == "*") {
+        for (const std::string& name : declaration.exports) {
+          if (aliasToGlobal_.count(name) == 0) {
+            aliasToGlobal_[name] = module + "." + name;
+          }
+        }
+        for (const std::string& name : declaration.classes) {
+          aliasClasses_.insert(name);
+        }
+        continue;
+      }
+      const std::string bound = alias->raw.empty() ? imported : alias->raw;
+      aliasToGlobal_[bound] = module + "." + imported;
+      for (const std::string& name : declaration.classes) {
+        if (name == imported) aliasClasses_.insert(bound);
+      }
+    }
+    return true;
+  }
+
+  // ── pylib 的 from-import ──
+  //
+  // `from os.fileassoc import register` 与 `import os.fileassoc` 之后再写
+  // `os.fileassoc.register(...)` 是同一件事，只是短名不同。不记这条映射的
+  // 后果是把 `register` 当成**裸名**，打包时报「不是内建、也没有库声明它」
+  // ——而库明明声明了 `os.fileassoc.register`。所以模块名照常进 imported_，
+  // 同时把短名绑到限定名上。
+  add(module);
+  for (const auto& alias : node.children) {
+    const std::string& imported = alias->text;
+    if (imported == "*") continue;
+    const std::string bound = alias->raw.empty() ? imported : alias->raw;
+    aliasToExtension_[bound] = module + "." + imported;
   }
   return true;
+}
+
+void CodeGen::declareModule(const ModuleDecl& declaration) {
+  if (declaration.name.empty()) return;
+  modules_[declaration.name] = declaration;
+}
+
+bool CodeGen::compileImportedModule(const Node& module,
+                                    const std::string& moduleName) {
+  // ── 为什么要「接着编」而不是「单独编一份」 ──
+  //
+  // 所有模块共用同一份全局槽表与常量池（VM 的 globals 是进程级的）。
+  // 单独编再合并会多出一层槽号重定位，而那一层正是最难验证的地方。
+  // 所以这里保存编译器状态、切到该模块、往**同一个** module_ 块里继续
+  // 发射，最后恢复状态。模块级代码按调用顺序首尾相接，运行期就是一次
+  // 从上到下的执行——与「先执行依赖、再执行主模块」等价。
+  //
+  // 代价是行号表混在一起（不同模块的同一行号会指向不同文件），所以报错
+  // 位置对依赖模块只给行号、不给文件名。这是有意的取舍：串行拼接不需要
+  // 每个模块各带一份 code/lines，也就不必改字节码格式和 VM。
+  const std::string savedPrefix = modulePrefix_;
+  const std::string savedClass = currentClass_;
+  const bool savedInMethod = inMethod_;
+  const auto savedAliases = aliasToGlobal_;
+  const auto savedAliasClasses = aliasClasses_;
+  const auto savedAliasExtensions = aliasToExtension_;
+  const auto savedDecorated = decoratedNames_;
+  const auto savedClasses = classNames_;
+  const auto savedAssigned = assignedSoFar_;
+  const auto savedImported = imported_;
+  Block* savedBlock = block_;
+  const auto savedLoops = loopStack_;
+  const auto savedWiths = withStack_;
+  // functionNames_ **不**恢复：它与 functions_ / blocks_ 一一对应，而那两个
+  // 是累积的（依赖模块的函数要留在这份字节码里）。恢复它会让下标错位——
+  // rawFunctionIndex 给出一个已经在 functions_ 之外的下标，VM 侧越界。
+  // 名称唯一性靠模块前缀保证，不靠「清空再填」。
+
+  modulePrefix_ = moduleName.empty() ? std::string() : moduleName + ".";
+  currentClass_.clear();
+  inMethod_ = false;
+  aliasToGlobal_.clear();
+  aliasClasses_.clear();
+  aliasToExtension_.clear();
+  block_ = &module_;
+  loopStack_.clear();
+  withStack_.clear();
+
+  // 依赖模块自己的 import 也可能指向别的本地模块（已经按依赖顺序编过），
+  // 所以这里让 importStatement 看到同一张声明表。
+  bool ok = compileModule(module);
+  // compileModule 末尾会发 `NONE; RETURN`（模块正常结束）。对拼接来说那条
+  // RETURN 会把整个程序提前结束，所以把它去掉——主模块自己会发最后一条。
+  if (ok && module_.code.size() >= 2 &&
+      module_.code[module_.code.size() - 2] ==
+          static_cast<std::uint8_t>(Tables::opByName("NONE")) &&
+      module_.code[module_.code.size() - 1] ==
+          static_cast<std::uint8_t>(Tables::opByName("RETURN"))) {
+    module_.code.resize(module_.code.size() - 2);
+    if (!module_.lines.empty()) {
+      module_.lines.pop_back();
+      if (!module_.lines.empty()) module_.lines.pop_back();
+    }
+  }
+
+  modulePrefix_ = savedPrefix;
+  currentClass_ = savedClass;
+  inMethod_ = savedInMethod;
+  aliasToGlobal_ = savedAliases;
+  aliasClasses_ = savedAliasClasses;
+  aliasToExtension_ = savedAliasExtensions;
+  decoratedNames_ = savedDecorated;
+  classNames_ = savedClasses;
+  assignedSoFar_ = savedAssigned;
+  imported_ = savedImported;
+  block_ = savedBlock;
+  loopStack_ = savedLoops;
+  withStack_ = savedWiths;
+  return ok;
 }
 
 }  // namespace pcc

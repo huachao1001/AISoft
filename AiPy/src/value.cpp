@@ -38,6 +38,11 @@ const MethodTable kGeneratorTable = {kNoMethods};
 // 「访问时怎么绑定」的标记，本身不是可调用值。
 const MethodTable kStaticMethodTable = {kNoMethods};
 const MethodTable kClassMethodTable = {kNoMethods};
+// 原生函数值：pylib 在 C++ 里定义、当函数值用的那种可调用值。
+//
+// 与 kFunctionTable 的区别只在载荷：函数号 → 字节码帧，这里是 C++ 函数
+// 指针。两者都是「可调用值」，所以调用方不必分两套路径。
+const MethodTable kNativeFunctionTable = {kNoMethods};
 
 // 数字提升：只要有一边是 float，结果就是 float。Python 的 / 永远返回 float，
 // 但 + - * % 保持 int。这里不区分来源，由调用点决定走哪个函数。
@@ -749,6 +754,12 @@ std::string Value::toString() const {
       if (heap_ != nullptr && heap_->object.table == &kBuiltinFunctionTable) {
         return "<built-in function " + heap_->className + ">";
       }
+      // 原生函数值：形状照 CPython 的普通函数 `<function Adapter.count>`。
+      // 为什么不写成 `<built-in function ...>`：它对应的是脚本作者看到的
+      // 一个**方法**，与内建那种「解释器自带的名字」不是一回事。
+      if (heap_ != nullptr && heap_->object.table == &kNativeFunctionTable) {
+        return "<function " + heap_->className + ">";
+      }
       return "<object>";
   }
   return std::string();
@@ -904,6 +915,20 @@ const List& classMemberValues(const Value& value) {
   return isClass(value) ? value.heap_->memberValues : kEmptyList;
 }
 
+void classSetMember(const Value& cls, const std::string& name,
+                    const Value& member) {
+  if (!isClass(cls)) return;
+  List& keys = cls.heap_->memberKeys;
+  List& values = cls.heap_->memberValues;
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    if (keys[i].asString() == name) {
+      values[i] = member;
+      return;
+    }
+  }
+  keys.push_back(Value(name));
+  values.push_back(member);
+}
 List& mutableInstanceKeys(const Value& value) {
   static List empty;
   return isInstance(value) ? value.heap_->memberKeys : empty;
@@ -937,6 +962,22 @@ Value makeBoundMethod(int index, Value self) {
   return out;
 }
 
+// 原生函数的绑定值：形状与 `makeBoundMethod` 完全一样，只是载荷换成
+// 函数指针。**共用同一张标记表**——「已绑定」这件事没有两种语义，多一张表
+// 只会让调用点各写一遍判定。
+Value makeBoundNative(ObjectMethod fn, const std::string& name, Value self) {
+  Value out;
+  out.type_ = Value::Type::kObject;
+  out.heap_ = makeHeap();
+  out.heap_->object.table = &kBoundMethodTable;
+  out.heap_->functionIndex = -1;
+  out.heap_->nativeFn = fn;
+  out.heap_->nativeBound = true;
+  out.heap_->className = name;
+  out.heap_->boundSelf = std::move(self);
+  return out;
+}
+
 bool isBoundMethod(const Value& value) {
   const ObjectData* data = value.asObject();
   return data != nullptr && data->table == &kBoundMethodTable;
@@ -945,6 +986,45 @@ bool isBoundMethod(const Value& value) {
 Value boundMethodSelf(const Value& value) {
   if (!isBoundMethod(value)) return Value();
   return value.heap_->boundSelf;
+}
+
+ObjectMethod boundNativeFunction(const Value& value) {
+  if (!isBoundMethod(value)) return nullptr;
+  return value.heap_->nativeBound ? value.heap_->nativeFn : nullptr;
+}
+
+// ── 原生函数值 ──
+//
+// 为什么需要它：脚本类的成员表只装函数值，而函数值原本只能指向
+// `Program::functions`。于是「C++ 定义类、让脚本继承」无处落脚——基类的
+// 每个方法都得先有字节码。原生函数值把「一段 C++ 代码」也变成函数值，
+// 类成员表因此可以装它，继承、绑定、调用全走同一条路。
+//
+// `self` 由帮助函数决定：从实例访问时 VM 会把实例补成接收者（与脚本方法
+// 完全一样），所以 pylib 写 `def count(self)` 的 C++ 版本时参数形状不变。
+Value makeNativeFunction(ObjectMethod fn, const std::string& name) {
+  Value out;
+  out.type_ = Value::Type::kObject;
+  out.heap_ = makeHeap();
+  out.heap_->object.table = &kNativeFunctionTable;
+  out.heap_->nativeFn = fn;
+  out.heap_->className = name;
+  return out;
+}
+
+bool isNativeFunction(const Value& value) {
+  const ObjectData* data = value.asObject();
+  return data != nullptr && data->table == &kNativeFunctionTable;
+}
+
+ObjectMethod nativeFunctionOf(const Value& value) {
+  if (!isNativeFunction(value)) return nullptr;
+  return value.heap_->nativeFn;
+}
+
+std::string nativeFunctionName(const Value& value) {
+  if (!isNativeFunction(value)) return std::string();
+  return value.heap_->className;
 }
 
 Value makeSuper(const Value& self, const Value& currentClass) {

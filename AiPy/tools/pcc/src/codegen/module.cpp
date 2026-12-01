@@ -286,6 +286,10 @@ bool CodeGen::compileClass(const Node& classNode) {
   for (const std::string& name : memberNames) {
     emitU16(constIndexOfStr(name));
   }
+  // 模块内类名也可能跨模块重名：`MAKE_SUPER` 是按类名去全局槽里找类对象的，
+  // 所以类名与槽名必须同时带前缀，否则 A 模块的 super() 会查到 B 模块的类。
+  const std::string prefixedClass = modulePrefix_ + classNode.text;
+
   // 类对象存进同名全局槽：`A.x`、`A(...)` 都靠它。
   nameStore(classNode.text, classNode);
   return true;
@@ -406,6 +410,8 @@ bool CodeGen::buildSignature(const Node& node, const std::string& name,
 }
 
 bool CodeGen::registerFunction(const Node& node) {
+  // 重复定义按**本模块内**判：不同模块各有 `helper` 是合法的。
+  const std::string tableName = modulePrefix_ + node.text;
   if (rawFunctionIndex(node.text) >= 0) {
     return failAt(diag::duplicateFunction(node.text), node);
   }
@@ -453,7 +459,9 @@ bool CodeGen::registerFunction(const Node& node) {
     slotOfIn(&block, name);
   }
 
-  functionNames_.push_back(node.text);
+  // 函数表名带模块前缀：两个模块各有 `helper` 时不能互相顶掉。
+  // 重复定义的检查已在入口处做过（见 registerFunction 开头）。
+  functionNames_.push_back(tableName);
   blocks_.push_back(std::move(block));
   functions_.push_back(std::move(entry));
   // 嵌套 def：递归登记，并算出自由变量、在父块里标记要建单元的局部量。
@@ -819,11 +827,16 @@ bool CodeGen::compileFunctionBody(const Node& node,
   loopStack_.clear();
   withStack_.clear();
   inMethod_ = entry.isMethod;
-  // 类方法体里 `super()` 需要知道当前类。函数表里的名字是 `<类>.<方法>`。
-  const std::size_t dot = qualifiedName.find('.');
+  // 类方法体里 `super()` 需要知道当前类。函数表里的名字是 `<类>.<方法>`；
+  // 依赖模块里则是 `<模块名>.<类>.<方法>`，所以要先剥掉模块前缀。
+  const std::string localName = qualifiedName.compare(0, modulePrefix_.size(),
+                                                      modulePrefix_) == 0
+                                    ? qualifiedName.substr(modulePrefix_.size())
+                                    : qualifiedName;
+  const std::size_t dot = localName.find('.');
   const std::string savedClass = currentClass_;
   currentClass_ = dot == std::string::npos ? std::string()
-                                           : qualifiedName.substr(0, dot);
+                                           : localName.substr(0, dot);
 
   bool ok = true;
   // 闭包单元：本函数里被内层引用的局部量要先包成 `[值]`。必须在函数体

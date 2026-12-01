@@ -109,6 +109,12 @@ std::string missingFunction(const std::string& module,
                             const std::vector<std::string>& provided);
 // 脚本调用了一个不带模块前缀的名字（`open`），但没有任何库声明它。
 std::string unknownBareName(const std::string& name, const std::string& dir);
+// `from m import X` 里 m 是本地模块，但它没有导出 X。
+std::string moduleHasNoName(const std::string& module, const std::string& name);
+// `import pkg.mod` 找不到对应的源文件。
+std::string moduleNotFound(const std::string& module, const std::string& path);
+// import 形成了环。给出环上的一条路径，比只说「有环」有用得多。
+std::string importCycle(const std::vector<std::string>& chain);
 std::string missingRuntime(const std::string& name, const std::string& dir);
 std::string missingObject(const std::string& path);
 std::string missingCMakeCache(const std::string& dir);

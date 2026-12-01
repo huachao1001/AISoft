@@ -1,4 +1,4 @@
-// 脚本侧对象：把 View / Window / Painter 包成 kObject。
+﻿// 脚本侧对象：把 View / Window / Painter 包成 kObject。
 //
 // ── 为什么每个控件都要包一层 ──
 //
@@ -22,6 +22,7 @@
 #include "aipy/ui/ui.h"
 
 #include "aipy/vm.h"
+#include "aipy/host.h"
 
 #include <new>
 
@@ -70,11 +71,17 @@ Canvas* canvasOf(const Value& self) {
 //
 // 脚本传进来的是函数值，UI 线程同步调用。拿不到 Program 时（在脚本外调用）
 // 直接跳过——报错也没有环境能交代。
-
-bool isCallable(const Value& fn) {
-  return isFunction(fn) || isBuiltinFunction(fn);
-}
-
+//
+// **绑定方法必须算可调用。** `view.on_click = self.on_action` 在 CPython 里
+// 是最自然的写法，而 AiPy 的类方法本来就是「函数 + 接收者」（`descriptorValue`
+// 造的就是绑定方法值）。早先这里只看 `isFunction`，于是那行赋值被拒成
+// 「ui: on_click 需要一个函数」——症状是回调全部不触发，而报错文案指向
+// 「你给的不是函数」，与实际原因（判定漏了一种可调用值）无关。
+//
+// 真正执行的地方（`callScript` → `Machine::callValue` → `callCallable`）本来
+// 就认得绑定方法：它会先把 `boundMethodSelf` 塞进位置参数。所以这里只需把
+// 判定补齐，调用路径一个字都不用改。
+bool isCallable(const Value& fn) { return isCallableValue(fn); }
 // 调一次脚本函数值；失败时报出来（UI 线程不是脚本调用栈，抛不出去）。
 Value callScript(const Value& fn, const std::vector<Value>& args) {
   const vm::Program* program = vm::currentProgram();
@@ -105,6 +112,10 @@ ItemSource wrapItem(const Value& fn);
 RowFactory wrapRowFactory(const Value& fn);
 RowBinder wrapRowBinder(const Value& fn);
 RowRecycler wrapRowRecycler(const Value& fn);
+
+// 把适配器实例的五个方法铺到列表的回调上。定义在文件下半部分（要用
+// `attachAdapter` 里的 wrap*），声明在这里是为了属性表能引用它。
+void attachAdapter(RecyclerView* list, const Value& adapter);
 
 // ── 属性表的通用形状 ──
 //
@@ -244,7 +255,9 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     NAME, nullptr, [](const Value& self, const Value& value) {              \
       ViewPtr view = viewOf(self);                                          \
       if (!view) return;                                                    \
-      if (!isFunction(value) && !isBuiltinFunction(value) && !value.isNone()) { \
+      /* 判据与 wrapHandler 同一份（`isCallable`）：绑定方法也算。这里若各写 \
+         一套，「方法能绑、函数能绑」就会在某条路径上不一致。 */             \
+      if (!isCallable(value) && !value.isNone()) {                          \
         diagnose("ui: " NAME " 需要一个函数");                               \
         return;                                                              \
       }                                                                      \
@@ -378,6 +391,12 @@ const PropertyEntry kViewProperties[] = {
     // 主轴方向项与项之间的间距。横向列表里它就是「项之间的距离」。
     AIPY_UI_PROP("row_gap"),
     AIPY_UI_PROP("pad_x"),
+    // 网格：交叉轴上一排放几项。列表上设它没有意义（永远是 1 列），所以
+    // `GridView` 自己截住这个名字；属性表在这里登记是因为表是全库共用的。
+    AIPY_UI_PROP("columns"),
+    // 只读：主轴上的排数（`ceil(count / columns)`）。网格的滚动范围按它算，
+    // 所以「滚到底能不能看到最后一项」这条断言要拿它对。
+    AIPY_UI_PROP("rows"),
     // ── 滚动（ScrollView 及其子类）──
     //
     // `scroll` / `scroll_x` 可读写：脚本要「滚到某处」是常见需求（点了按钮
@@ -416,6 +435,9 @@ const PropertyEntry kViewProperties[] = {
     // 脚本真正要的只有「全展开」与「按 selected 展开到那一行」两种。
     AIPY_UI_PROP("expanded"),
     AIPY_UI_PROP("indent"),
+    // 「还没加载的目录」的文本后缀（默认 `"/"`）。置空之后「有子节点」完全
+    // 靠「下一行更深」判断，绕开「文件名以斜杠结尾被当成目录」那条误判。
+    AIPY_UI_PROP("dir_suffix"),
     {"visible_count",
      [](const Value& self) { return readViewProp(self, "visible_count"); }, nullptr},
     // ── 标签页 ──
@@ -542,6 +564,30 @@ const PropertyEntry kViewProperties[] = {
        return Value(0LL);
      },
      nullptr},
+    // 这一帧真正铺了选中色的可见行号（-1 = 没有）。
+    //
+    // 判据是「选的与画的是同一行」。`selected` 读回来正确、底色却落在别的
+    // 行上，这种缺陷在状态里看不出来——树里 `selected` 是 items 下标、绘制
+    // 循环里是可见行号，两套下标分叉时就是这样。
+    {"selected_row_painted",
+     [](const Value& self) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
+         return Value(static_cast<long long>(list->selectedRowPainted()));
+       }
+       return Value(-1LL);
+     },
+     nullptr},
+    // 适配器对象：`lst.adapter = Mine()`（`Mine` 是 `ui.adapter()` 的子类）。
+    //
+    // 只写不读：读完回「当前挂的是哪个对象」没有用处，而保存一份 Value 会
+    // 让列表替脚本持有那个对象（引用计数不归零，适配器永远不会被回收）。
+    // 五根线在赋值那一刻铺好，之后列表按回调走。
+    {"adapter", nullptr,
+     [](const Value& self, const Value& value) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
+         attachAdapter(list, value);
+       }
+     }},
     // ── 事件属性 ──
     AIPY_UI_HANDLER_PROP("on_click"),
     AIPY_UI_HANDLER_PROP("on_mouse_down"),
@@ -794,7 +840,7 @@ const PropertyEntry kWindowProperties[] = {
      [](const Value& self, const Value& value) {
        std::shared_ptr<Window> window = windowOf(self);
        if (!window) return;
-       if (!isFunction(value) && !isBuiltinFunction(value) && !value.isNone()) {
+       if (!isCallable(value) && !value.isNone()) {
          diagnose("ui: window.close 需要一个函数");
          return;
        }
@@ -804,7 +850,7 @@ const PropertyEntry kWindowProperties[] = {
      [](const Value& self, const Value& value) {
        std::shared_ptr<Window> window = windowOf(self);
        if (!window) return;
-       if (!isFunction(value) && !isBuiltinFunction(value) && !value.isNone()) {
+       if (!isCallable(value) && !value.isNone()) {
          diagnose("ui: window.resize 需要一个函数");
          return;
        }
@@ -814,7 +860,7 @@ const PropertyEntry kWindowProperties[] = {
      [](const Value& self, const Value& value) {
        std::shared_ptr<Window> window = windowOf(self);
        if (!window) return;
-       if (!isFunction(value) && !isBuiltinFunction(value) && !value.isNone()) {
+       if (!isCallable(value) && !value.isNone()) {
          diagnose("ui: window.key 需要一个函数");
          return;
        }
@@ -890,7 +936,8 @@ Value windowOn(const Value& self, const Value* args, int count) {
 Value windowAfter(const Value& self, const Value* args, int count) {
   std::shared_ptr<Window> window = windowOf(self);
   if (!window || count < 2) return Value(false);
-  if (!isFunction(args[1]) && !isBuiltinFunction(args[1])) {
+  // 与 `on_click` 等回调同一份判据：绑定方法（`self.animate`）也算函数值。
+  if (!isCallable(args[1])) {
     diagnose("ui: after 的第二个参数不是函数");
     return Value(false);
   }
@@ -991,6 +1038,7 @@ Value windowDoubleClick(const Value& self, const Value* args, int count) {
   return Value(window->doubleClick(static_cast<int>(args[0].toInt()),
                                    static_cast<int>(args[1].toInt())));
 }
+
 // 返回 True 表示有视图消费了这个键。脚本据此判断「焦点在不在输入框」，
 // 而不用去猜焦点状态。
 Value windowKeyDown(const Value& self, const Value* args, int count) {
@@ -1425,6 +1473,52 @@ RowRecycler wrapRowRecycler(const Value& fn) {
   };
 }
 
+// 适配器对象（`ui.Adapter` 的子类实例）→ 五个回调属性。
+//
+// 为什么在 C++ 这一侧接线：脚本只能写 `lst.adapter = Mine()`，而要把它的
+// 方法挂到五个回调字段上，得先能「按名字取一个绑定方法」——那是
+// `host::Env::getAttr`（沿 MRO 查、绑 self）。取到的绑定方法直接交给下面
+// 那几个 wrap*，于是**之后的调用路径与手写五条赋值完全相同**：没有多一层
+// 分派，也没有「适配器模式慢一点」这种隐藏代价。
+//
+// 方法名与 Android 的 `RecyclerView.Adapter` 对齐：`get_count` /
+// `get_item` / `create_view` / `bind_view` / `recycle_view`。不用
+// `getItemCount` 那种驼峰：本语言的方法与属性一律蛇形（`row_height`、
+// `on_select`），照抄 Android 会造出两套命名。
+void attachAdapter(RecyclerView* list, const Value& adapter) {
+  if (list == nullptr) return;
+  if (!isInstance(adapter)) {
+    diagnose("ui: adapter 需要一个适配器对象（ui.adapter() 的子类实例）");
+    return;
+  }
+  const vm::Program* program = vm::currentProgram();
+  if (program == nullptr) return;
+  const host::Env env(*program);
+
+  // 取一个方法。取不到就报出来——静默跳过会让「方法名拼错」退化成
+  // 「列表空白」，而那个症状会把人引向数据源。
+  auto method = [&env, &adapter](const char* name) -> Value {
+    const host::Outcome found = env.getAttr(adapter, name);
+    if (!found.ok() || !isCallable(found.value)) {
+      diagnose(std::string("ui: 适配器没有可调用的方法 '") + name + "'");
+      return Value();
+    }
+    return found.value;
+  };
+
+  const Value count = method("get_count");
+  if (isCallable(count)) list->countSource = wrapCount(count);
+  const Value item = method("get_item");
+  if (isCallable(item)) list->itemSource = wrapItem(item);
+  const Value factory = method("create_view");
+  if (isCallable(factory)) list->rowFactory = wrapRowFactory(factory);
+  const Value binder = method("bind_view");
+  if (isCallable(binder)) list->rowBinder = wrapRowBinder(binder);
+  const Value recycler = method("recycle_view");
+  if (isCallable(recycler)) list->rowRecycler = wrapRowRecycler(recycler);
+  list->notifyDataSetChanged();
+}
+
 }  // namespace
 
 // ── 构造 ──
@@ -1450,8 +1544,9 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "choice") return std::make_shared<ChoiceCard>();
   if (kind == "breadcrumb") return std::make_shared<Breadcrumb>();
   if (kind == "list") return std::make_shared<ListView>();
+  if (kind == "grid") return std::make_shared<GridView>();
   // 裸的 `RecyclerView` 没有默认项视图形状（`createRowView` 是纯虚的），
-  // 所以脚本里只能拿到 `list` / `tree` 这两个具体形态。
+  // 所以脚本里只能拿到 `list` / `grid` / `tree` 这三个具体形态。
   if (kind == "tree") return std::make_shared<TreeView>();
   if (kind == "tabview" || kind == "tab") return std::make_shared<TabView>();
   if (kind == "scroll" || kind == "scrollview") return std::make_shared<ScrollView>();

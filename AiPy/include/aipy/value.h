@@ -70,6 +70,15 @@ struct HeapData;
 struct MethodTable;
 struct ObjectData;
 
+class Value;
+
+// kObject 上的一个方法（pylib 的对象方法、原生函数值共用这一个签名）。
+//
+// 前置声明在这里而不是「带方法的宿主对象」那一节：`Value` 的成员声明里就
+// 出现了它（原生函数值要存函数指针），而 C++ 不允许 friend 声明引用一个
+// 尚未见过的类型名。
+using ObjectMethod = Value (*)(const Value& self, const Value* args, int count);
+
 class Value {
  public:
   // 生成的代码用它写字面量列表：aipy::Value::List{a, b}
@@ -228,6 +237,8 @@ class Value {
   friend const List& classBases(const Value& value);
   friend const List& classMemberKeys(const Value& value);
   friend const List& classMemberValues(const Value& value);
+  friend void classSetMember(const Value& cls, const std::string& name,
+                             const Value& member);
   // 实例的字段（名字与值平行，保持插入序）。非实例返回静态空表。
   friend List& mutableInstanceKeys(const Value& value);
   friend List& mutableInstanceValues(const Value& value);
@@ -239,7 +250,14 @@ class Value {
   friend Value makeBoundMethod(int index, Value self);
   friend bool isBoundMethod(const Value& value);
   friend Value boundMethodSelf(const Value& value);
-  // `super()`：self + 当前类，查找从当前类的基类开始。
+  // 原生函数值（pylib 在 C++ 里定义的函数）与它的绑定形态。
+  friend Value makeNativeFunction(ObjectMethod fn, const std::string& name);
+  friend Value makeBoundNative(ObjectMethod fn, const std::string& name,
+                               Value self);
+  friend bool isNativeFunction(const Value& value);
+  friend ObjectMethod nativeFunctionOf(const Value& value);
+  friend ObjectMethod boundNativeFunction(const Value& value);
+  friend std::string nativeFunctionName(const Value& value);  // `super()`：self + 当前类，查找从当前类的基类开始。
   friend Value makeSuper(const Value& self, const Value& currentClass);
   friend bool isSuper(const Value& value);
   friend Value superSelf(const Value& value);
@@ -317,8 +335,9 @@ struct ObjectData;
 // `__enter__` 要返回自身（`with lock as l:` 的 l 就是锁），只给 ObjectData
 // 就没法构造一个新的句柄指向同一个对象——用 host 重新包一个 Value 会产生
 // **第二份 HeapData**，两份都负责 delete 同一个 host，结果是 double free。
-using ObjectMethod = Value (*)(const Value& self, const Value* args, int count);
-
+//
+// `ObjectMethod` 的类型别名在 `Value` 之前就声明了（原生函数值要用它），
+// 这里只说明它的语义。
 // 一张方法表。`methods` 是 {名字, 函数} 数组，以 name == nullptr 结尾。
 // 用数组而不是 std::map：脚本里的对象方法只有个位数，线性比较更快、更省
 // 体积，而且顺序稳定。
@@ -414,6 +433,22 @@ struct HeapData : DictData {
   Value instanceOf;
   // 已绑定实例的方法值用：self（函数号复用 functionIndex）。
   Value boundSelf;
+  // 原生函数值：pylib 在 C++ 里定义、能在脚本里当函数用的函数。
+  //
+  // 为什么要它：脚本类的成员表只装**函数值**，而函数值原本只能是
+  // 「Program::functions 的下标」。于是「C++ 定义一个类、让脚本继承它」
+  // 这件事根本做不到——基类的每个方法都得先有字节码。原生函数值补上
+  // 缺口：它同样是一个可调用值（表指针即判据），但没有函数号，调用直接
+  // 转到 C++。
+  //
+  // 签名与 `ObjectMethod` 相同（接收者 + 实参），因为两者的语义一样：
+  // 「一段 C++ 代码，知道自己在为哪个对象干活」。绑定规则也一样——从实例
+  // 访问时把接收者补进来，所以脚本里的 `self.foo()` 与继承来的原生方法
+  // 完全同形。
+  ObjectMethod nativeFn = nullptr;
+  // true 表示这个原生函数值已经绑好接收者（`nativeFn` 的 self 参数就是
+  // `boundSelf`）。未绑定时调用给 None。
+  bool nativeBound = false;
   // `super()` 的结果：self 与「当前类」（从它的基类开始查找）。
   Value superClass;
   // 生成器专用载荷（kObject 里的一种）。functionIndex 复用上面的字段。
@@ -484,6 +519,76 @@ std::string builtinFunctionName(const Value& value);
 int functionIndexOf(const Value& value);
 // 捕获的变量值；不是函数值时返回空列表。
 const List& functionCaptures(const Value& value);
+
+// ── 原生函数值（pylib 在 C++ 里定义的函数）──
+//
+// 与脚本函数值同构（kObject + 专用标记表），但载荷是 **C++ 函数指针**而
+// 不是函数号。它存在的理由是「C++ 定义类、脚本继承」：类的成员表只装
+// 函数值，而脚本函数值必须先有字节码，于是原生方法无处可放。
+//
+// 绑定规则与脚本方法完全一致——从实例访问时 VM 把实例补成第一个实参，
+// 所以 `makeClass` 里放一个原生函数值就等于写了一个普通方法。
+// 签名复用上面的 `ObjectMethod`（pylib 的对象方法用的是同一个类型）。
+Value makeNativeFunction(ObjectMethod fn, const std::string& name);
+bool isNativeFunction(const Value& value);
+ObjectMethod nativeFunctionOf(const Value& value);
+// 名字只用于显示与报错（`<function Adapter.count>`）。
+std::string nativeFunctionName(const Value& value);
+
+// 这几类都是「脚本里能直接调的」值：脚本函数、原生函数、已绑定的方法。
+//
+// 为什么必须有这一个判据：`isFunction` 只看脚本函数表指针，而类成员、回调
+// 属性、`callValue` 的入口全都要「这三种都算」。各处各写一遍组合条件的
+// 症状是「某一类能调、另一类静默不调」——那正是绑定方法刚加进来时踩过的坑
+// （`view.on_click = self.on_action` 全部不触发）。
+inline bool isCallableValue(const Value& value) {
+  return isFunction(value) || isNativeFunction(value) || isBoundMethod(value);
+}
+
+// ── 类对象与实例（公开构造入口）──
+//
+// 为什么现在公开：pylib 要能定义「可被脚本继承的类」——`class Adapter:` 在
+// C++ 里写出来就是一个类对象，成员表里放原生函数值。没有这些入口，pylib
+// 只能返回 kObject + MethodTable，而那种对象**不能被继承**（方法查找走
+// MethodTable 转发，不是类语义）。
+//
+// `bases` 是基类列表（多继承按书写顺序）、`memberKeys` / `memberValues`
+// 一一对应（保持插入序）。几个入口原本只是 Value 的 friend 声明，行为没变，
+// 只是从「VM 内部用」变成「VM 与 pylib 共用」。
+Value makeClass(std::string name, List bases, List memberKeys,
+                List memberValues);
+Value makeInstance(const Value& cls);
+bool isClass(const Value& value);
+bool isInstance(const Value& value);
+std::string classNameOf(const Value& value);
+const List& classBases(const Value& value);
+const List& classMemberKeys(const Value& value);
+const List& classMemberValues(const Value& value);
+// 往类命名空间里加（或替换）一个成员。
+//
+// 为什么需要「改」而不是「换一个类」：脚本 `class Child(Base)` 在模块级
+// 执行时就把基类求值定死了，宿主之后替换全局槽也不会改变 `Child` 的
+// bases——症状是「子类调不到宿主补进来的方法」。改建成员表没有这个问题：
+// 类对象身份不变，MRO 自然看见新增的成员。
+void classSetMember(const Value& cls, const std::string& name,
+                    const Value& member);
+// 实例的类对象；不是实例时返回 None。
+Value instanceClass(const Value& value);
+
+// 已绑定实例的方法值（`obj.method` 的结果）：载荷是「函数 + 接收者」。
+//
+// 它是**可调用值的第三种**（脚本函数、原生函数、绑定方法），三者合起来
+// 才是「脚本里能直接调的」全部情形——`isCallableValue` 就是这个判据。
+Value makeBoundMethod(int index, Value self);
+bool isBoundMethod(const Value& value);
+Value boundMethodSelf(const Value& value);
+// 绑定值里那个原生函数指针；不是原生绑定值（或没绑）时返回 nullptr。
+ObjectMethod boundNativeFunction(const Value& value);
+
+// 绑定一个原生函数值（`bindMethod` 在原生分支上用它）。形状与
+// `makeBoundMethod` 完全相同、共用同一张标记表——「已绑定」没有两种语义。
+Value makeBoundNative(ObjectMethod fn, const std::string& name, Value self);
+
 // 取类型名 / 消息。不是异常时返回空串。
 std::string exceptionType(const Value& value);
 std::string exceptionMessage(const Value& value);

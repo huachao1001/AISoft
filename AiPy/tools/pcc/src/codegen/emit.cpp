@@ -162,11 +162,22 @@ int CodeGen::constIndexOfBytes(const std::string& value) {
 }
 
 int CodeGen::globalSlot(const std::string& name) {
+  // 依赖模块的全局名带 `<模块名>.` 前缀：所有模块共用一份全局槽表，
+  // 不带前缀时两个模块的 `count = 0` 会落到同一个槽。前缀为空（主模块）
+  // 时是恒等变换，所以单文件脚本的槽号与名字表一字不变——与 Python 版
+  // 的逐字节对拍靠这一条继续成立。
+  //
+  // 隐藏槽（`\x01defaults:...`）不前缀：它们本来就带不可能与脚本变量撞名
+  // 的前缀，而且只在本模块内被引用。
+  const std::string key =
+      (modulePrefix_.empty() || (!name.empty() && name[0] == '\x01'))
+          ? name
+          : modulePrefix_ + name;
   for (std::size_t i = 0; i < globalOrder_.size(); ++i) {
-    if (globalOrder_[i] == name) return static_cast<int>(i);
+    if (globalOrder_[i] == key) return static_cast<int>(i);
   }
-  globalOrder_.push_back(name);
-  globalsSet_.insert(name);
+  globalOrder_.push_back(key);
+  globalsSet_.insert(key);
   return static_cast<int>(globalOrder_.size()) - 1;
 }
 
@@ -177,8 +188,21 @@ int CodeGen::functionIndex(const std::string& name) const {
 }
 
 int CodeGen::rawFunctionIndex(const std::string& name) const {
-  for (std::size_t i = 0; i < functionNames_.size(); ++i) {
-    if (functionNames_[i] == name) return static_cast<int>(i);
+  // 依赖模块的函数在表里叫 `<模块名>.<函数名>`。调用点上脚本写的是短名，
+  // 所以先按「成品名」查一次，查不到再按本模块内前缀查一次。
+  //
+  // 两条都要：模块内部递归调用自己的函数时，名字已经带前缀（由调用点
+  // 传进来的是 `helper`，查表要拼成 `shop.model.helper`）；而
+  // `<类>.<方法>` 这类名字本身已经带点，拼上前缀后是
+  // `shop.model.Point.norm`。
+  const std::vector<std::string> candidates = {
+      name,
+      modulePrefix_ + name,
+  };
+  for (const std::string& candidate : candidates) {
+    for (std::size_t i = 0; i < functionNames_.size(); ++i) {
+      if (functionNames_[i] == candidate) return static_cast<int>(i);
+    }
   }
   return -1;
 }

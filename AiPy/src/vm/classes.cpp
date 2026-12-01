@@ -104,6 +104,15 @@ Value classAttrOf(const Value& cls, const std::string& name) {
 Value bindMethod(const Value& function, const Value& self) {
   // 方法值 = 函数号 + self。调用时 VM 把 self 补成第一个位置实参，
   // 不借用捕获列表（捕获是闭包的外层变量，两者语义不同）。
+  //
+  // 原生函数值没有函数号，但绑定语义一样：把 self 记在同一个 boundSelf
+  // 字段上，调用时转给 C++ 函数指针（见 callCallable 的原生分支）。不这样
+  // 做的话 `class Mine(ui.Adapter): pass` 之后 `m.count()` 会拿到一个
+  // 函数号为 -1 的绑定值，报「object is not callable」。
+  if (isNativeFunction(function)) {
+    return makeBoundNative(nativeFunctionOf(function),
+                           nativeFunctionName(function), self);
+  }
   return makeBoundMethod(functionIndexOf(function), self);
 }
 
@@ -125,7 +134,7 @@ Value descriptorValue(const Value& member, const Value& receiver,
     const Value owner = isClass(receiver) ? receiver : instanceClass(receiver);
     return bindMethod(classMethodFunction(member), owner);
   }
-  if (isFunction(member)) {
+  if (isFunction(member) || isNativeFunction(member)) {
     return asInstance ? bindMethod(member, receiver) : member;
   }
   return member;

@@ -223,6 +223,30 @@ std::string unsupportedStatement(const std::string& kind) {
   return "unsupported statement: " + kind;
 }
 
+// ── 本地模块 import ──
+
+std::string moduleHasNoName(const std::string& module, const std::string& name) {
+  // 说清「哪一边没有」：模块名打错与导出名打错是两种完全不同的错。
+  return "module '" + module + "' has no name '" + name +
+         "'; it is a local module, so only its top-level defs, classes and "
+         "assigned variables can be imported";
+}
+
+std::string moduleNotFound(const std::string& module, const std::string& path) {
+  return "cannot resolve local module '" + module + "': expected " + path +
+         " (a local module lives next to the script, and dots in its name "
+         "become directories)";
+}
+
+std::string importCycle(const std::vector<std::string>& chain) {
+  std::string text = "these local modules import each other in a cycle: ";
+  for (std::size_t i = 0; i < chain.size(); ++i) {
+    if (i > 0) text += " -> ";
+    text += chain[i];
+  }
+  return text;
+}
+
 std::string unsupportedExpression(const std::string& kind) {
   return "unsupported expression: " + kind;
 }

@@ -106,6 +106,19 @@ LOCAL_OK = {
         'os.tray.quit 的实现，每次调用一次',
     'src/libs/os_tray/src/tray_loop.cpp::notify':
         'os.tray.notify 的实现，每次调用一次',
+    # os.shellmenu：每个导出函数各有一个实现函数，一个 fn_*.cpp 调它一次。
+    # 与 os.fileassoc 那组同一条理由——注册项必须单独一个 obj（否则按需
+    # 链接会连带实现），所以实现在另一个 obj 里。
+    'src/libs/os_shellmenu/src/shellmenu_add.cpp::addEntry':
+        'os.shellmenu.add 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_remove.cpp::removeEntry':
+        'os.shellmenu.remove 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::hasEntry':
+        'os.shellmenu.has 的实现；labelOf 也走同一个只读路径',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::labelOf':
+        'os.shellmenu.label 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::entriesOf':
+        'os.shellmenu.entries 的实现，每次调用一次',
     # fs.open 的三种写入模式共用 writeAll，readAll 只有加载路径用。
     # 见 fs 那组：它们都在 io.cpp 里，被 fn_open.cpp 跨 obj 调用。
     'src/libs/fs/src/io.cpp::readAll': '只有 fs.open 的加载路径用',

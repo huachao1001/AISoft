@@ -38,6 +38,7 @@ const Tag kTags[] = {
     {"ChoiceCard", "choice"},    {"Card", "choice"},
     {"Breadcrumb", "breadcrumb"}, {"BreadCrumbBar", "breadcrumb"},
     {"ListView", "list"},        {"List", "list"},
+    {"GridView", "grid"},        {"Grid", "grid"},
     // ── 可滚动 / 层级 / 分页 ──
     //
     // `ScrollView` 是通用可滚动容器（子视图按自己的 x/y 摆，内容溢出即出
@@ -195,6 +196,8 @@ const Attribute kAttributes[] = {
     {"row_gap", "row_gap", ValueType::kInt},
     {"padX", "pad_x", ValueType::kInt},
     {"pad_x", "pad_x", ValueType::kInt},
+    // 网格：交叉轴上一排放几项。
+    {"columns", "columns", ValueType::kInt},
     {"padY", "pad_y", ValueType::kInt},
     {"pad_y", "pad_y", ValueType::kInt},
     {"nodePadX", "node_pad_x", ValueType::kInt},

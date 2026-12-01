@@ -97,14 +97,66 @@ struct Program {
   bool hasActivity = false;
 };
 
+// 一个被 `import` 进来的本地模块要预先知道的全部事实。
+//
+// ── 为什么是静态声明而不是运行期加载 ──
+//
+// AiPy 的打包模型是「一个 exe = 一份字节码」，没有文件系统模块查找、也没有
+// 解释器去跑第二个文件。所以 `import pkg.mod` 必须在**编译期**就解析成
+// 「那个文件里有哪些顶层名字」。这份声明是编译期与 codegen 之间的契约：
+// 它只说「有什么」，不说「在哪」——写文件的那一层（cli.cpp）负责读源码。
+struct ModuleDecl {
+  // 点分模块名（`shop.model`），与脚本里写的一模一样。
+  std::string name;
+  // 这个模块里可以直接导入的顶层名字：def / class 名，以及模块级赋值过的
+  // 变量名。`from pkg.mod import X` 拿它校验 X 真的存在。
+  std::vector<std::string> exports;
+  // exports 里哪些是**类**。
+  //
+  // 单独列出是因为「X 是类」与「X 是函数」在调用点上编法不同：类是
+  // LOAD_GLOBAL + INSTANTIATE，函数是 CALL + 函数号。只给一个名字清单
+  // 无法区分，而靠「函数表里查得到吗」来推断会把类错编成 CALL_EXT
+  // （症状是运行期报「扩展函数 X 没有链接进来」）。
+  std::vector<std::string> classes;
+};
+
 class CodeGen {
  public:
   CodeGen(std::string filename, std::string moduleName);
+
+  // 登记一个能被 import 的本地模块。必须在 compile() 之前调用。
+  //
+  // ── 为什么模块名要前缀化 ──
+  //
+  // 所有模块共用一份全局槽表（VM 的 globals 是进程级的，见 vm.h）。两个
+  // 模块都有 `count = 0` 时，不前缀化就会撞到同一个槽——症状是
+  // 「import 之后主脚本的计数器被依赖模块悄悄改了」，而那是最难查的一类
+  // 串扰。前缀化让每个模块的名字天然互斥，代价是 globalNames 里出现
+  // `shop.model.count` 这种带点的名字（脚本看不到，只有热加载与调试看）。
+  void declareModule(const ModuleDecl& declaration);
 
   // 成功返回 true。失败时 error() 里有带位置的错误。
   bool compile(const Node& module);
   const Program& program() const { return program_; }
   const CompileError& error() const { return error_; }
+
+  // 编译一个**被 import 的模块**的模块级代码，追加到当前输出流。
+  //
+  // 可以多次调用，顺序即依赖顺序。每次调用前后自动保存/恢复编译器状态，
+  // 所以依赖模块之间、以及依赖模块与主模块之间互不影响（函数名冲突除外，
+  // 那个由名称前缀解决）。
+  //
+  // ── 为什么依赖模块和主模块共用一次编译 ──
+  //
+  // 因为它们是同一份字节码里的同一段模块级代码。`pkg.mod` 里 `total = 0`
+  // 与主模块里的读取必须落在同一个槽，所以两边必须用同一个 CodeGen 实例
+  // 分配槽号、同一个常量池。分开编再链接会多出一层「槽号重定位」，而那
+  // 一层正是最容易错的地方。
+  bool compileImportedModule(const Node& module, const std::string& moduleName);
+
+  // 主模块名（`__main__` 级别的报错用）。依赖模块名以它为前缀。
+  void setModulePrefix(const std::string& prefix) { modulePrefix_ = prefix; }
+  const std::string& modulePrefix() const { return modulePrefix_; }
 
  private:
   struct Block {
@@ -331,6 +383,29 @@ class CodeGen {
   std::vector<std::string> extensions_;
   std::vector<std::string> usedBuiltins_;
   std::vector<Constant> consts_;
+
+  // ── 本地模块 import ──
+  //
+  // 模块名 → 声明。声明来自编译期预扫描（cli.cpp 读源码、取顶层名字），
+  // 这里只用它校验 `from m import X` 里的 X 真的导出过，以及判断一个
+  // 点分名到底是不是模块。
+  std::map<std::string, ModuleDecl> modules_;
+  // 当前正在编译哪个模块。空表示主模块。依赖模块编译时设成它的点分名，
+  // 于是 globalSlot / 函数登记都会带上 `<模块名>.` 前缀。
+  std::string modulePrefix_;
+  // `from m import X` / `import m` 之后，脚本里那个短名要解析到哪。
+  //
+  // `('Money', 'shop.model.Money')`、`('shop.model', 'shop.model')`。
+  // 只在导入它的那个模块内有效，所以编译依赖模块前后要保存/恢复。
+  std::map<std::string, std::string> aliasToGlobal_;
+  // 别名里哪些指向**类**。`from shop.model import Point` 之后 `Point(1, 2)`
+  // 要走 INSTANTIATE，而不能当成函数或扩展调用。
+  std::set<std::string> aliasClasses_;
+  // pylib 的短名 → 限定名。`from os.fileassoc import register` 之后
+  // `register(...)` 要编成 `os.fileassoc.register` 的 CALL_EXT，
+  // 而不是一个叫 register 的裸名（裸名表里没有它）。
+  std::map<std::string, std::string> aliasToExtension_;
+
 
   bool inMethod_ = false;
   bool failed_ = false;

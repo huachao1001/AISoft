@@ -1,4 +1,4 @@
-// 基类 `View`：树、几何、布局、命中、绘制顺序、事件分发、主题、属性。
+﻿// 基类 `View`：树、几何、布局、命中、绘制顺序、事件分发、主题、属性。
 //
 // ── 布局约定 ──
 //
@@ -237,12 +237,20 @@ Size View::measure(const Size& available) {
   if (width >= 0) {
     out.width = scale(width);
   } else if (width == kMatchSize) {
-    out.width = available.width;
+    // `available` 为 0 是「这一轴没有上限」的记号（`ScrollView` 量内容时
+    // 就给 0，见那里的注释）。此时 `match` 不能取 0——那会把一整列塌成
+    // 零宽，症状是「滚动容器里的内容一行都看不见」。
+    //
+    // 退回 `measureSelf` 算出来的自然宽度：内容有多宽就多宽。横向本来
+    // 就不该被视口夹住，那正是「横向可滚动」的意思。
+    out.width = available.width > 0 ? available.width
+                                    : std::max(inner.width, out.width);
   }
   if (height >= 0) {
     out.height = scale(height);
   } else if (height == kMatchSize) {
-    out.height = available.height;
+    out.height = available.height > 0 ? available.height
+                                      : std::max(inner.height, out.height);
   }
 
   // 最小尺寸最后夹：它比 match 更强（`width = "match"` + `min_width = 400`
@@ -544,7 +552,30 @@ bool View::dispatchDoubleClick(int windowX, int windowY) {
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
     if ((*it)->dispatchDoubleClick(windowX, windowY)) return true;
   }
-  return false;
+  // ── 没有覆写的控件：双击按「再点一次」处理 ──
+  //
+  // 窗口类注册了 `CS_DBLCLKS`（双击标题栏最大化要用），于是系统把**第二次
+  // 点击**改写成 `WM_LBUTTONDBLCLK`，**不再发 `WM_LBUTTONDOWN`**：
+  //
+  //     第 1 次: DOWN → UP      正常走一遍
+  //     第 2 次: DBLCLK → UP    没有 DOWN，按下逻辑一次都不跑
+  //
+  // 早先这里只往子视图转发，于是任何「没有覆写 dispatchDoubleClick」的控件
+  // 都会**静默丢掉那一次点击**。症状是「点得快就丢点击」——复选框点两下只
+  // 切换一次是最典型的一例（用户报的就是它）。`onClick` 绑在 `dispatchMouseUp`
+  // 里，而没有 DOWN 就没有 `pressed`，那个判断永远不成立。
+  //
+  // 修法是把它当成一次完整点击：先给 `pressed`（`dispatchMouseUp` 靠它判
+  // 「按下与松开都在本视图内」），再调 `dispatchMouseUp` 走与单击完全相同
+  // 的那条路——`onClick`、`role` 的动作、`OptionView` 的切换都自动覆盖，
+  // 不需要每个控件各写一份双击语义。
+  //
+  // 为什么不是「什么都不做」：那等于把用户的第二次点击吞掉。浏览器的行为也
+  // 是双击 = 两次点击，而这里能给的最近似语义就是它。
+  if (!takesPress()) return false;
+  pressed = true;
+  dispatchMouseUp(windowX, windowY);
+  return true;
 }
 
 void View::dispatchMouseMove(int windowX, int windowY) {

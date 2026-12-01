@@ -20,6 +20,7 @@
     check_compiler_parity.py <pcc.exe> [--verbose]
 """
 
+import ast
 import io
 import os
 import subprocess
@@ -251,6 +252,40 @@ def run_cpp(exe, source, scratch, name):
         return (handle.read(), None)
 
 
+def imports_local_module(source, path):
+    """这份脚本有没有 import 旁边的 `.py`（而不是 pylib）。
+
+    判据与编译器同一条：点分名换成路径，脚本旁边真的存在那个文件。所以
+    `import os` 在 `examples/` 旁边没有 `os.py` 时不算本地模块，而
+    `from shop.money import ...` 因为 `examples/invoice/shop/money.py` 存在
+    就算（import 名相对**导入方所在目录**解析）。
+
+    为什么用「文件存在」而不是白名单：白名单要跟着示例一起维护，漏一项的
+    症状是「新增的模块被当语言示例去对拍、然后红」。文件存在是编译器此刻
+    真正在用的判据，两边不会漂。
+    """
+    base = os.path.dirname(os.path.abspath(path))
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # 语法错时交给对拍去报（那正是它该比的），这里不拦。
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or '']
+        else:
+            continue
+        for name in names:
+            if not name:
+                continue
+            candidate = os.path.join(base, *name.split('.')) + '.py'
+            if os.path.isfile(candidate):
+                return True
+    return False
+
+
 def compare(source, name, exe, scratch, failures, verbose):
     expected_bytes, expected_error = compile_with_python(source, '<probe>')
     actual_bytes, actual_error = run_cpp(exe, source, scratch, name)
@@ -317,17 +352,37 @@ def main(argv):
     failures = []
     scratch = tempfile.mkdtemp(prefix='aipy_parity_')
 
-    # ── 1. 六份示例 ──
+    # ── 1. 语言示例 ──
+    #
+    # 只比**单文件**示例。本地模块（`examples/invoice/shop/*.py`）是编译期的
+    # 磁盘解析，而 oracle 只实现语言本身——让它也去读盘、按依赖排序、拼同一
+    # 份字节码，等于把 C++ 那份实现再抄一遍，那时它就不再是独立标尺了
+    # （两边会一起错，对拍还绿）。
+    #
+    # 多模块脚本的产物由 `aipy_import` 与 `aipy_examples` 守着：前者验语义
+    # 与错误路径，后者验输出与 CPython 一致。这里只保证「语言层的字节码
+    # 没漂」。
     print('== examples ==')
     examples = sorted(name for name in os.listdir(os.path.join(AIPY, 'examples'))
                       if name.endswith('.py'))
+    checked = 0
+    skipped = []
     for name in examples:
         path = os.path.join(AIPY, 'examples', name)
         with io.open(path, 'r', encoding='utf-8') as handle:
             source = handle.read()
+        if imports_local_module(source, path):
+            skipped.append(name)
+            continue
         compare(source, os.path.splitext(name)[0], exe, scratch, failures,
                 verbose)
-    print('  %d examples checked' % len(examples))
+        checked += 1
+    print('  %d examples checked' % checked)
+    if skipped:
+        # 打出来而不是静默跳过：跳过看起来和通过一样，而「有几份没比」是
+        # 读这份输出的人唯一能判断覆盖率的东西。
+        print('  %d skipped (local modules, see aipy_import): %s'
+              % (len(skipped), ', '.join(skipped)))
 
     # ── 2. 语法探针 ──
     #

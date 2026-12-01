@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `grid_view.py` 的资源：**网格格子的模板**。
+
+  ── 为什么不复用 `row.xml` ──
+
+  `row.xml` 是给横向列表的卡片用的：竖排、头像 + 徽标 + 两行文字，需要约
+  105px 高。把它塞进 86px 或 62px 的网格格里，`subtitle` 会被裁掉一截——
+  画面上就是「项显示不完整」。
+
+  这不是库的缺陷：主轴上「一项多长」由列表给（`row_height`），它要拿这个数
+  算滚多远、滑块多长，所以列表**不能**让模板把行撑高。模板必须按格子的尺寸
+  设计，这条分工与列表一致。
+
+  ── 尺寸怎么定的 ──
+
+  最小的那份网格是 6 列、`rowHeight` 62。上下留白各 6、方块 24、间隙 4、
+  文字 20：6 + 24 + 4 + 20 + 6 = 60 ≤ 62。所以三种列数（1 / 3 / 6）都能
+  完整装下，不需要按列数换模板。
+-->
+<LinearLayout orientation="vertical" width="match" height="match"
+              padding="6" gap="4" align="center">
+
+  <!-- 方块：颜色在绑定回调里按行轮换，位置固定 -->
+  <FrameLayout id="tile" width="24" height="24" borderRadius="6"
+               background="#DBEAFE"/>
+
+  <TextView id="caption" width="match" textSize="12" textAlign="center"
+            ellipsis="true"/>
+</LinearLayout>

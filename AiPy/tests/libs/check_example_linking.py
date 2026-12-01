@@ -24,6 +24,7 @@ CPython 一致」。这一条的判据完全不同：把 `examples/` 下**每一
 用法：check_example_linking.py <pcc.exe> <build 目录> <lib 目录>
 """
 
+import io
 import json
 import os
 import shutil
@@ -103,6 +104,44 @@ def linked_of(pcc, exe):
                   for entry in payload['functions'])
 
 
+def _import_names(script):
+    """一份脚本里所有 `import a.b` / `from a.b import ...` 的模块名。
+
+    只做词法级的粗读，不建 AST：这份测试要判断的是「这个文件有没有被
+    别人当模块用」，而 import 语句的形状足够固定。误判的代价只是多跳一个
+    文件或漏跳一个，而漏跳会让那条用例变成噪音——所以这里认两种写法。
+    """
+    names = []
+    try:
+        with io.open(script, 'r', encoding='utf-8', errors='replace') as handle:
+            for line in handle:
+                stripped = line.strip()
+                if stripped.startswith('import '):
+                    for part in stripped[len('import '):].split(','):
+                        name = part.strip().split(' as ')[0].strip()
+                        if name:
+                            names.append(name)
+                elif stripped.startswith('from ') and ' import ' in stripped:
+                    name = stripped[len('from '):].split(' import ')[0].strip()
+                    if name and name != '.':
+                        names.append(name)
+    except OSError:
+        return names
+    return names
+
+
+def _module_name_of(script, examples_root):
+    """一个文件如果被 import，脚本里会写成的点分名。
+
+    `examples/shop/money.py` → `shop.money`；`examples/money.py` → `money`。
+    与编译器侧的规则同一条：点分名直接对应目录层级。
+    """
+    rel = os.path.relpath(script, examples_root).replace('\\', '/')
+    if rel.endswith('.py'):
+        rel = rel[:-3]
+    return rel.replace('/', '.')
+
+
 def main(argv):
     if len(argv) < 4:
         print('用法: check_example_linking.py <pcc.exe> <build> <libdir>',
@@ -136,6 +175,40 @@ def main(argv):
         if not scripts:
             print('%s 下一份示例都没有：路径算错了' % EXAMPLES, file=sys.stderr)
             return 2
+
+        # ── 参与 import 的模块文件不是「示例入口」 ──
+        #
+        # ── 判据必须与编译器一致：import 名相对**入口脚本所在目录** ──
+        #
+        # 编译器按入口那一层解析点分名（`shop/receipt.py` 里的
+        # `from shop.money import ...` 也去入口层的 `shop/money.py` 找），
+        # 所以这里对每个可能的名字，从本文件所在目录一路往上试到示例根。
+        # 只按「导入方自身目录」判断会漏掉 `shop.money`，症状是
+        # `shop/money.py` 被当成入口去打包、然后报错。
+        imported_paths = set()
+        for script in scripts:
+            base = os.path.dirname(script)
+            for dotted in _import_names(script):
+                suffix = dotted.replace('.', os.sep) + '.py'
+                probe = base
+                while True:
+                    candidate = os.path.normpath(os.path.join(probe, suffix))
+                    if os.path.isfile(candidate):
+                        imported_paths.add(candidate)
+                        break
+                    parent = os.path.dirname(probe)
+                    if parent == probe or len(parent) < len(EXAMPLES):
+                        break
+                    probe = parent
+        scripts = [s for s in scripts
+                   if os.path.normpath(s) not in imported_paths]
+        if imported_paths:
+            print('（跳过 %d 份被 import 的模块文件：%s）'
+                  % (len(imported_paths),
+                     ', '.join(sorted(os.path.relpath(m, EXAMPLES)
+                                      .replace('\\', '/')
+                                      for m in imported_paths))))
+
         print('── %d 份示例：调用的 == 链入的 ──' % len(scripts))
 
         linked_any = False

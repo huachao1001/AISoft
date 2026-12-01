@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  `tree_view.py` 的主布局：一棵读真实文件系统的树。
+
+  ── 这一份演示什么 ──
+
+  树与列表是**同一个 `RecyclerView`**。这里只有左栏一棵树（和一份对照用的
+  纯文字列表），要证明的三件事：
+
+    * 行数来自「可见行」，折叠会改变它（列表的行数由数据条数决定）；
+    * 每行多画一段缩进与折叠箭头——那是树的骨架，不写进行模板；
+    * 回收池在树里同样生效：不是「树就整棵建出来」。
+
+  ── 对照列表为什么留着 ──
+
+  把树和一个一列文本的列表并排，是为了让「两者共用滚动条 / 悬停药丸 / 选中
+  底色 / 回收池」在画面上成立。只放一棵树时，读者没法判断「滚动条一样粗」
+  是树自己实现的还是继承来的。
+-->
+<LinearLayout orientation="vertical" background="#F7F7F7" padding="14" gap="10">
+
+  <LinearLayout orientation="horizontal" width="match" gap="8" align="center">
+    <TextView id="heading" textSize="16"
+              text="TreeView：缩进、折叠、懒加载"/>
+    <Tag id="counter" text=""/>
+  </LinearLayout>
+
+  <TextView id="status" width="match" textSize="12" foreground="#2563EB"
+            text="点开目录才读盘；折叠只改哪几行可见"/>
+
+  <Separator/>
+
+  <LinearLayout orientation="horizontal" width="match" weight="1" gap="12">
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="对照：一列文字（同一个回收池）" textSize="12"
+                foreground="#666666"/>
+      <ListView id="plain" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="28"/>
+    </LinearLayout>
+
+    <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+      <TextView text="树：真实 home 目录（点开才读盘）" textSize="12"
+                foreground="#666666"/>
+      <TreeView id="tree" width="match" height="match"
+                background="#FFFFFF" borderWidth="1" borderColor="#DCDCDC"
+                borderRadius="6" rowHeight="28" padX="10" indent="14"/>
+    </LinearLayout>
+
+  </LinearLayout>
+
+  <ButtonBar id="actions" width="match" centered="true">
+    <Button id="expand" text="全部展开" width="120" height="32"/>
+    <Button id="fold" text="全部收起" width="120" height="32"/>
+  </ButtonBar>
+
+</LinearLayout>

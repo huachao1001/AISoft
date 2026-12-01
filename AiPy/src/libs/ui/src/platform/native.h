@@ -1,4 +1,4 @@
-// 平台层接口：window.cpp / view.cpp / objects.cpp 只通过这里碰操作系统。
+﻿// 平台层接口：window.cpp / view.cpp / objects.cpp 只通过这里碰操作系统。
 //
 // ── 为什么分成两组入口 ──
 //

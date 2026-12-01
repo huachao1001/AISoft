@@ -4,8 +4,8 @@
 
   ── 这个文件演示什么 ──
 
-  **本库 23 个控件类各出现一次**，按用途分进四个页签（`TabView`）：输入 /
-  展示 / 列表 / 绘制。页签本身也是一个控件——它出现在这一份里，正是「分类
+  **本库 21 个控件类各出现一次**，按用途分进四个页签（`TabView`）：输入 /
+  展示 / 容器 / 绘制。页签本身也是一个控件——它出现在这一份里，正是「分类
   展示」这条要求的一部分。
 
   ── 为什么要有这一份「总览」 ──
@@ -154,80 +154,94 @@
         </StatusBar>
       </LinearLayout>
 
-      <!-- ══ 第 3 页：可滚动的列表与树 ══ -->
+      <!-- ══ 第 3 页：容器（两个方向的滚动）══ -->
       <!--
-        ── 三栏横排，不是竖排 ──
+        ── 这一页只放容器，不放列表 ──
 
-        这三个控件竖着摞时，每个只分到页高的三分之一：一屏 720 高的窗口里
-        每个列表一百来像素，刚看清四五行就得滚。而它们之间没有上下依赖——
-        横向并列才是「同时看三种列表」该有的形态。
+        `ListView` / `TreeView` 已经由 `examples/ui/recyclerview/` 三份示例
+        专门演示，那里才看得到回收池、适配器、一万条数据。摆在这一页只会
+        重复一遍，而这一页真正缺的是「通用容器能往哪滚」。
 
-        横排时每栏 `width="match"`：主轴上的 match 是「均分剩余空间」，
-        三栏因此各占三分之一、总宽正好铺满。
+        ── 两个容器，各演一个方向 ──
+
+        左右两份都是同一个 `ScrollView`，差别只有内容：左边一列比视口高
+        （纵向滚），右边一行比视口宽（横向滚）。两个方向都能滚时滚轮滚纵向
+        ——Windows 对「又有横又有竖」的容器就是这么定的（见
+        `ScrollView::dispatchWheel`）。所以横向那份刻意**只有**横向溢出：
+        高度刚好放下，滚轮不会分不清该滚哪。
+
+        两侧各写 `height="match"`：它们在同一行里，高度由这一行给。
       -->
-      <LinearLayout id="page_list" text="列表" orientation="vertical"
+      <LinearLayout id="page_container" text="容器" orientation="vertical"
                     gap="12" padding="14">
-        <LinearLayout id="list_row" orientation="horizontal" width="match"
+        <LinearLayout id="container_row" orientation="horizontal" width="match"
                       weight="1" gap="12">
 
           <!--
-            列表：可选中、可滚动。
+            纵向：一列比视口高得多。子项是普通 Label，容器自己算内容高度、
+            自己浮出滚动条——「往 ScrollView 里塞一棵比视口高的子树」不需要
+            写一行 C++。
 
-            滚动条是浮层：鼠标进到这一栏才浮出来，移出就收起。行数刻意多于
-            栏高——这一份就是「滚动真的会发生」的现场。
+            行数按**最窄**的那种窗口算：这一栏在 960 宽的窗口里约 468 高，
+            16 行（每行约 26）刚好差一点。写到 24 行，窗口被拖矮时也还溢出
+            ——「滚动条有时出现有时不出现」会让判据在别人的机器上翻掉。
           -->
           <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-            <Label text="文件" foreground="#666666" fontSize="12"/>
-            <ListView id="files" width="match" height="match"
-                      background="#FFFFFF" borderWidth="1"
-                      borderColor="#DCDCDC" borderRadius="6"
-                      items="报告.pdf,截图.png,归档.zip,说明.txt,日志.log,配置.ini,构建.log,备份.tar,草稿.md,清单.csv,索引.json,临时.tmp,下载.iso,录音.wav,视频.mp4,图片.jpg,表格.xlsx,演示.pptx,源码.7z,证书.pem"/>
-          </LinearLayout>
-
-          <!--
-            树：`items` 里前导两个空格表示下一级。`expanded="true"` 打开时全部
-            展开；点了有孩子的行会折叠。滚动条与列表共用同一套实现。
-
-            展开后二十行，同样超出栏高——「树的滚动条」与列表那条是同一份
-            代码，两边都溢出才看得出这一点。
-          -->
-          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-            <Label text="目录树" foreground="#666666" fontSize="12"/>
-            <TreeView id="tree" width="match" height="match" expanded="true"
-                      background="#FFFFFF" borderWidth="1"
-                      borderColor="#DCDCDC" borderRadius="6"
-                      items="项目,  源码,    main.py,    ui.py,    tools.py,    native.py,    layout.py,  资源,    logo.svg,    theme.xml,    icons,      dark.svg,      light.svg,  构建,    cache,    temp,    out,  调试,    banner.png,    trace.log" />
-          </LinearLayout>
-
-          <!--
-            通用可滚动容器：子视图按自己的 x/y 摆，内容比视口高就出现滚动条。
-            这里塞一个比视口高的竖排 group，用来演示「容器级别的滚动」——
-            与列表「自己画行」是两条路，滚动条是同一条。
-          -->
-          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
-            <Label text="滚动容器" foreground="#666666" fontSize="12"/>
-            <ScrollView id="scroller" width="match" height="match"
+            <Label text="纵向滚动（内容比视口高）" foreground="#666666" fontSize="12"/>
+            <ScrollView id="scroll_y" width="match" height="match"
                         background="#FFFFFF" borderWidth="1"
                         borderColor="#DCDCDC" borderRadius="6">
-              <LinearLayout orientation="vertical" width="match" gap="8" padding="10">
-                <Label text="容器滚动的第一行"/>
-                <Label text="第二行"/>
-                <Label text="第三行"/>
-                <Label text="第四行"/>
-                <Label text="第五行"/>
-                <Label text="第六行"/>
-                <Label text="第七行"/>
-                <Label text="第八行"/>
-                <Label text="第九行"/>
-                <Label text="第十行"/>
-                <Label text="第十一行"/>
-                <Label text="第十二行"/>
-                <Label text="第十三行"/>
-                <Label text="第十四行"/>
-                <Label text="第十五行"/>
-                <Label text="第十六行"/>
-                <Label text="第十七行"/>
-                <Label text="第十八行（已经在视口之外了）"/>
+              <LinearLayout orientation="vertical" width="match" gap="6" padding="10">
+                <Label text="第 1 行"/>
+                <Label text="第 2 行"/>
+                <Label text="第 3 行"/>
+                <Label text="第 4 行"/>
+                <Label text="第 5 行"/>
+                <Label text="第 6 行"/>
+                <Label text="第 7 行"/>
+                <Label text="第 8 行"/>
+                <Label text="第 9 行"/>
+                <Label text="第 10 行"/>
+                <Label text="第 11 行"/>
+                <Label text="第 12 行"/>
+                <Label text="第 13 行"/>
+                <Label text="第 14 行"/>
+                <Label text="第 15 行"/>
+                <Label text="第 16 行"/>
+                <Label text="第 17 行"/>
+                <Label text="第 18 行"/>
+                <Label text="第 19 行"/>
+                <Label text="第 20 行"/>
+                <Label text="第 21 行"/>
+                <Label text="第 22 行"/>
+                <Label text="第 23 行"/>
+                <Label text="第 24 行（已经在视口之外了）"/>
+              </LinearLayout>
+            </ScrollView>
+          </LinearLayout>
+
+          <!--
+            横向：一行比视口宽。每个 Label 写死 `width`，让这排内容真的量出
+            比视口更宽——写 `width="match"` 的话每个都会收成视口宽，整排
+            永远不溢出，横向滚动条也就不出现。
+
+            这也是 `ScrollView` 量内容时**只在横向**给「不设上限」的理由：
+            纵向容器里的 `match` 必须继续按视口宽算，否则整列铺不满。
+          -->
+          <LinearLayout orientation="vertical" width="match" height="match" gap="6">
+            <Label text="横向滚动（内容比视口宽）" foreground="#666666" fontSize="12"/>
+            <ScrollView id="scroll_x" width="match" height="match"
+                        background="#FFFFFF" borderWidth="1"
+                        borderColor="#DCDCDC" borderRadius="6">
+              <LinearLayout orientation="horizontal" width="wrap" gap="8" padding="10">
+                <Label text="卡片 1" width="140"/>
+                <Label text="卡片 2" width="140"/>
+                <Label text="卡片 3" width="140"/>
+                <Label text="卡片 4" width="140"/>
+                <Label text="卡片 5" width="140"/>
+                <Label text="卡片 6" width="140"/>
+                <Label text="卡片 7" width="140"/>
+                <Label text="卡片 8（在视口之外）" width="180"/>
               </LinearLayout>
             </ScrollView>
           </LinearLayout>
