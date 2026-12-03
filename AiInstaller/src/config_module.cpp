@@ -104,8 +104,13 @@ ConfigCallResult callConfigModule(const std::wstring& installDir, const std::wst
 
   Session session(installDir, moduleName);
   if (!session.usable()) {
-    out.ok = !apply;  // 卸载时模块缺失不算失败
-    out.error = apply ? session.error() : std::wstring();
+    // 卸载时模块缺失/损坏本来就不算失败（见上方注释）。但只记 ok 不够：
+    // 调用方靠返回的 message 判断「有没有话要说」，空串才能让流程继续。
+    // 模块加载不进来往往就是它正被另一个进程占着（AiZipExt.dll 被资源管理器
+    // 常驻加载），此时必须把这句原因交给用户，否则注销被静默跳过——右键菜单
+    // 与 CLSID 全留在注册表里，用户看到的就是「卸载了但菜单还在」。
+    out.ok = !apply;
+    out.error = session.error();
     return out;
   }
 

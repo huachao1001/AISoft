@@ -563,6 +563,9 @@ std::wstring runInstall(const InstallPlan& plan) {
   if (!package.openSelf(packageError)) {
     return packageError.empty() ? L"安装包不完整：没有找到打包数据" : packageError;
   }
+  // 卸载副本也是合法安装包（本体 + 清单、载荷为空）。走到这里说明调用方
+  // 把卸载当成了安装：继续下去会拿空包覆盖程序文件，必须当场拦下。
+  if (!package.hasPayload()) return L"这个程序没有携带可安装的文件，无法安装。";
 
   for (const auto& file : installs) {
     // 进度条下方实时显示正在复制哪个文件：大文件复制时用户不会以为卡死

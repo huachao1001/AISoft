@@ -139,6 +139,9 @@ bool Package::openSelf(std::wstring& error) {
 
 std::wstring Package::extractFile(const ManifestFile& file, const std::wstring& targetPath) const {
   if (!packaged_) return L"安装包未打开";
+  // 卸载副本是不带载荷的合法安装包。用它来装文件等于把目标覆盖成空壳：
+  // copyRange 会截断打开目标、随即在源端读不到数据。这里先拦下。
+  if (payloadSize_ == 0) return L"安装包里没有可安装的文件：" + file.path;
 
   // 先建父目录：清单允许 "config\x.dll" 这类带子目录的路径
   const std::wstring parent = detail::directoryOf(targetPath);

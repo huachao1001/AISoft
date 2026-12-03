@@ -667,6 +667,9 @@ void SetupActivity::runRepair() {
   InstallRequest request;
   request.app = app_;
   request.targetDir = maintainDir_;
+  // 提权重启后靠它还原动作。漏掉这行，提权进程会把修复当安装跑，
+  // 用载荷为空的卸载副本去「装」文件。
+  request.mode = RequestMode::kRepair;
   // 范围以卸载项登记的根键为准：修复要写回原处，不能靠「当前是否提权」猜。
   //
   // 兜底用「当前用户」而不是「所有用户」：卸载项被清理工具删掉时没有人知道
@@ -704,6 +707,9 @@ void SetupActivity::runUninstall() {
   // 手工删了）。此时按全机范围去写 HKLM 只会静默失败，而 HKCU 总写得进去。
   request.scope =
       readInstalledScope(app_.displayName, request.targetDir, Scope::kCurrentUser);
+  // 同上：提权通道只认 --mode=uninstall 才知道要接着卸载，缺了它就会
+  // 走安装分支——而卸载副本没有载荷，那等于拿空包去覆盖程序文件。
+  request.mode = RequestMode::kUninstall;
 
   // 静默卸载（无人值守）没有界面可等：直接同步删完退出，不切进度页。
   // 界面通道要走进度页，删几十个文件同样会占满 UI 线程。
