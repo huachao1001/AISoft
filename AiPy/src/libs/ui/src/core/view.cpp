@@ -855,7 +855,21 @@ bool View::setProperty(const std::string& name, const Value& value) {
   } else if (name == "text_align") {
     textAlign = alignValue(value);
   } else if (name == "visible") {
-    visible = value.toBool();
+    // 可见性变了必须重排，而不只是重绘：不可见的子视图不参与布局，一页藏
+    // 起来之后兄弟的位置全变了。只改标志的话，切到另一页看到的是「控件全
+    // 没了」——它们还在，只是带着上一页的坐标被排到了容器外。
+    //
+    // 走 `window_->requestLayout()` 而不是自己的 `requestLayout()`：后者按
+    // 本库约定只负责重绘（见它的注释）。
+    const bool next = value.toBool();
+    if (next != visible) {
+      visible = next;
+      if (window_ != nullptr) {
+        window_->requestLayout();
+      } else {
+        invalidate();
+      }
+    }
   } else if (name == "enabled") {
     enabled = value.toBool();
   } else if (name == "dragable") {

@@ -2657,6 +2657,10 @@ class Window : public std::enable_shared_from_this<Window> {
   // 发来的消息没有 id。这里按「表里最早的那个到点」派发——脚本的动画形态是
   // 「一帧一个 16ms 定时器」，表里同时最多一两个，取最早的那个正是它。
   void frameTick();
+  // 表里还有短周期定时器吗。平台层用它决定「这一帧要不要重绘」以及「排帧
+  // 线程该不该停」——没有待触发的帧还每 60ms 重绘一次整窗，就是空闲时占满
+  // 一个 CPU 核。
+  bool hasFrameTimer() const;
   // 排布（若需要）并画进 canvas
   void paintInto(Canvas& canvas);
   // 窗口创建后把积压的定时器挂上（`after` 可能在 create 之前调）

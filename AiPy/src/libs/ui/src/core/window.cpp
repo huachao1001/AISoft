@@ -438,6 +438,13 @@ void Window::frameTick() {
   invalidate();
 }
 
+bool Window::hasFrameTimer() const {
+  for (const Impl::Timer& timer : impl_->timers) {
+    if (timer.milliseconds > 0 && timer.milliseconds <= 60) return true;
+  }
+  return false;
+}
+
 // ── 光标闪烁 ──
 //
 // 530ms 是 Windows 默认的 blink rate（`GetCaretBlinkTime()` 在多数机器上

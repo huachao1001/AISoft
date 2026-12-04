@@ -82,6 +82,13 @@ std::string commandOf(const std::string& id, const std::string& target) {
                             std::string());
 }
 
+std::string iconOf(const std::string& id, const std::string& target) {
+  if (!validateId(id).empty()) return std::string();
+  const std::string prefix = targetKey(target);
+  if (prefix.empty()) return std::string();
+  return winreg::readString(prefix + "\\shell\\" + id, std::string("Icon"));
+}
+
 std::vector<std::string> entriesOf(const std::string& target) {
   const std::string prefix = targetKey(target);
   if (prefix.empty()) return {};

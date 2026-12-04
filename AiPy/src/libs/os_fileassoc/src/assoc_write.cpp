@@ -72,6 +72,23 @@ std::string registerExtension(const std::string& extension,
     if (!error.empty()) return error;
   }
 
+  // ── 4. 候选打开方式 ──
+  //
+  // 只写前三层时，程序在「打开方式」的**更多应用**里根本看不到：那个列表
+  // 由 `OpenWithProgids` 与 `Applications\<ProgID>` 共同喂出来。而绝大多数
+  // 后缀在本机早被别的软件占了（好压、7-Zip、系统自带的照片查看器），
+  // 只写默认值等于什么都没做——用户看到的仍然是原来那个程序。
+  //
+  // 这一层不抢默认，只保证「可选」。
+  error = winreg::writeString(ext + "\\OpenWithProgids", id, std::string());
+  if (!error.empty()) return error;
+  error = winreg::writeString("Applications\\" + id + "\\shell\\open\\command",
+                              std::string(), quote(exe) + " \"%1\"");
+  if (!error.empty()) return error;
+  error = winreg::writeString("Applications\\" + id + "\\SupportedTypes", ext,
+                              std::string());
+  if (!error.empty()) return error;
+
   winreg::notifyClassesChanged();
   return std::string();
 }
@@ -86,10 +103,22 @@ std::string unregisterExtension(const std::string& extension) {
   // 也可能是另一个程序装的。卸载自己的应用不该顺手拆掉别人的关联。
   const std::string current = winreg::readString(ext, std::string());
   const std::string ours = defaultProgId(ext);
+
+  // 候选登记是「值名 = ProgID」，所以不管默认项归谁都要清掉自己那一条：
+  // 留着它，卸载之后「打开方式」里还挂着一个指向已删程序的 AiZip。
+  winreg::deleteValue(ext + "\\OpenWithProgids", ours);
+  winreg::deleteIfEmpty(ext + "\\OpenWithProgids");
+
+  // `Applications\<ProgID>` 是我们自己的键，直接整棵删。
+  winreg::deleteKey("Applications\\" + ours);
+
   const bool ownedByUs = current == ours ||
                          (current.size() > 4 &&
                           current.compare(0, 4, "AiPy") == 0);
-  if (!ownedByUs) return std::string();
+  if (!ownedByUs) {
+    winreg::notifyClassesChanged();
+    return std::string();
+  }
 
   std::string error = winreg::deleteKey(ext);
   if (!error.empty()) return error;

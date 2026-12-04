@@ -84,9 +84,14 @@ std::vector<std::string> targetNames();
 // DLL，`AppliesTo` 是唯一能做到同一件事的机制。
 //
 // 空串表示「总是显示」（与不写这个值等价）。
+//
+// `icon` 非空时写成 `Icon` 值（`"exe",0` 或一个图片路径），外壳在菜单左侧
+// 画它。空串表示不画图标——刻意留空而不是默认填本 exe：菜单项不一定是
+// 「打开本程序」，有的动作不该顶着程序图标出现。
 std::string addEntry(const std::string& id, const std::string& label,
                      const std::string& command, const std::string& target,
-                     const std::string& appliesTo);
+                     const std::string& appliesTo,
+                     const std::string& icon = std::string());
 
 // 删掉一项。不存在也算成功（幂等）。
 std::string removeEntry(const std::string& id, const std::string& target);
@@ -112,6 +117,13 @@ std::string appliesToOf(const std::string& id, const std::string& target);
 // **真的变了**的那几项——每次都全量重写要几十次注册表往返，那是启动慢的
 // 主要来源（见 aizip_v2 的 install_shell_integration）。
 std::string commandOf(const std::string& id, const std::string& target);
+
+// 读回一项的图标值（空表示没有图标）。
+//
+// 与 `commandOf` 同一个用途：安装时先比一比，只有真的变了才重写。少了这一
+// 条，已装过的机器升级之后仍然看不到图标——因为「命令行与文字都没变」，
+// 整项被跳过。
+std::string iconOf(const std::string& id, const std::string& target);
 
 // 枚举某个目标下**由本库登记**的全部项 id。
 //

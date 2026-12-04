@@ -1151,6 +1151,13 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
     // 那里才知道哪个定时器是最早的。
     case kFrameTickMessage:
       if (state != nullptr) {
+        // 没有待触发的帧就停掉时钟并直接返回：排帧线程启动后不会自己停，
+        // 而这里每收到一条消息就整窗重绘一次——脚本的进度轮询用 `after(60)`
+        // 走的就是这条路，装完之后什么都不动，CPU 却一直占满一个核。
+        if (!window->hasFrameTimer()) {
+          stopFrameClock(state);
+          return 0;
+        }
         window->frameTick();
         repaint(handle, state);
       }

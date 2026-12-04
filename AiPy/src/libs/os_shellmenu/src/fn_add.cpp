@@ -1,4 +1,5 @@
-// `os.shellmenu.add(id, label, command, target="files")` —— 加一项。
+// `os.shellmenu.add(id, label, command, target="files", applies_to="", icon="")`
+// —— 加一项。
 //
 // 返回空串表示成功；失败时返回可读原因（脚本可以直接 print 出来）。
 //
@@ -16,9 +17,10 @@ aipy::Value addImpl(const aipy::Value* args, int count) {
   if (count < 3) return aipy::Value("add expects (id, label, command)");
   const std::string target = count >= 4 ? args[3].toString() : "files";
   const std::string appliesTo = count >= 5 ? args[4].toString() : std::string();
+  const std::string icon = count >= 6 ? args[5].toString() : std::string();
   return aipy::Value(aipy::os_shellmenu::addEntry(
       args[0].toString(), args[1].toString(), args[2].toString(), target,
-      appliesTo));
+      appliesTo, icon));
 }
 
 }  // namespace
