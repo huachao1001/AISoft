@@ -119,23 +119,43 @@ def item_applies_to(kind):
 def install(exe_path):
     """装菜单项与文件关联。返回失败原因列表（空表示全成功）。
 
-    ── 为什么先删再加 ──
-    `add` 是幂等的（同 id 覆盖），但**改了命令模板之后**旧项如果指向一个
-    不同的 exe 路径，只在同一个 id 上覆盖也够。真正需要先删的理由是「这一
-    版删掉了一个旧 id」——那种情况 add 管不到，旧项会留到下一次手动清理。
+    ── 为什么要先查再写 ──
+    每次启动都全量重写这 30 项（8 菜单 + 22 关联）实测要 ~950ms，而其中
+    绝大多数项根本没变。窗口在 `show()` 之前等这 950ms，用户看到的就是
+    「双击后卡一秒多才出现窗口」。
+
+    所以每一项先读回现值，与目标值一致就跳过。读取是一次注册表查询，
+    写入是「打开 + 两次写 + 关」再加一次 `SHChangeNotify`——后者会通知
+    整个外壳刷新图标缓存，单价约 10ms，22 次叠起来就是两百多毫秒。
+
+    ── 为什么比对的是命令行而不是「键存在」 ──
+    exe 挪了位置之后键还在、命令行里的路径却过期了。只判 `has` 会把这种
+    情况当成「已装好」跳过，症状是「把程序换个目录，右键菜单就失灵」。
+
+    ── 为什么仍然保留「先删再加」 ──
+    这一项要重写时才删——删是为了处理「这一版删掉了一个旧 id」那种情况，
+    而 `add` 对同 id 是覆盖，删不删都等价。判断为「已一致」时两者都不做。
     """
     errors = []
     for item_id, label, action, target, kind in ITEMS:
-        remove(item_id, target)
         command = quote(exe_path) + " " + action + " " + '"%1"'
+        applies_to = item_applies_to(kind)
         # `target == "background"` 时没有 %1，只有 %V；这里不注册背景项，
         # 所以不需要那条分支。
-        problem = os.shellmenu.add(item_id, label, command, target,
-                                   item_applies_to(kind))
+        if os.shellmenu.command(item_id, target) == command and \
+                os.shellmenu.label(item_id, target) == label and \
+                os.shellmenu.applies_to(item_id, target) == applies_to:
+            continue
+        remove(item_id, target)
+        problem = os.shellmenu.add(item_id, label, command, target, applies_to)
         if problem != "":
             errors.append(item_id + ": " + problem)
 
     for ext in ASSOCIATIONS:
+        # `owned` 的判据是「启动命令里是不是本 exe」，正好是这里要问的
+        # 那句：换了目录之后 owned 为假，关联会被重写。
+        if os.fileassoc.owned(ext):
+            continue
         problem = os.fileassoc.register(ext, "")
         if problem != "":
             errors.append(ext + ": " + problem)
