@@ -604,6 +604,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_shellmenu/src/fn_has.cpp
   src/libs/os_shellmenu/src/fn_label.cpp
   src/libs/os_shellmenu/src/fn_applies_to.cpp
+  src/libs/os_shellmenu/src/fn_command.cpp
   src/libs/os_shellmenu/src/fn_entries.cpp
   # os.dll：按函数表调用本机共享库（AiZipKernel 这类扁平 C ABI 的唯一通道）
   src/libs/os_dll/src/module.cpp

@@ -63,6 +63,10 @@ print("add:" + repr(os.shellmenu.add(ID, "用 AiPy 打开", CMD)))
 print("has:" + str(os.shellmenu.has(ID)))
 # 菜单文字必须真的写进去：只看 has 的话，一个把 label 写成空串的实现也能过。
 print("label:" + repr(os.shellmenu.label(ID)))
+# 命令行也要能读回：启动时的「变了才重写」靠它比对，不读回来的话
+# 只能每项都重写——那是几十次注册表往返。
+print("command:" + repr(os.shellmenu.command(ID)))
+print("command_missing:" + repr(os.shellmenu.command("aipy_no_such_id")))
 print("entries:" + ",".join(os.shellmenu.entries()))
 
 # 同 id 再装一次是**覆盖**，不是追加：脚本重装一遍配置时不该出现两项。
@@ -173,6 +177,12 @@ def main(argv):
             # 菜单文字必须真的写进去了。这条是本库唯一能在脚本内断言
             # 「右键菜单里会显示什么」的地方。
             check('菜单文字读得回', "label:'用 AiPy 打开'" in out, out)
+            # 命令行必须逐字读回——启动时的「变了才重写」就是靠它与目标值
+            # 比对。只验 label 的话，一个把命令行写坏、却仍写对 label 的
+            # 实现能通过，而用户点菜单会启动到错的程序。
+            check('命令行读得回', 'command:' in out and 'notepad.exe' in out,
+                  out)
+            check('不存在的项 command 为空串', "command_missing:''" in out, out)
             check('entries 列出刚装的 id', 'entries:' + MENU_ID in out, out)
             # 覆盖而不是追加：同名项再装一次，列表里仍只有它一个。
             check('重装是覆盖不是追加',

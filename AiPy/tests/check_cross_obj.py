@@ -117,6 +117,10 @@ LOCAL_OK = {
         'os.shellmenu.has 的实现；labelOf 也走同一个只读路径',
     'src/libs/os_shellmenu/src/shellmenu_query.cpp::labelOf':
         'os.shellmenu.label 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::appliesToOf':
+        'os.shellmenu.applies_to 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::commandOf':
+        'os.shellmenu.command 的实现，每次调用一次',
     'src/libs/os_shellmenu/src/shellmenu_query.cpp::entriesOf':
         'os.shellmenu.entries 的实现，每次调用一次',
     # fs.open 的三种写入模式共用 writeAll，readAll 只有加载路径用。

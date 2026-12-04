@@ -105,6 +105,14 @@ std::string labelOf(const std::string& id, const std::string& target);
 // 解压项」。
 std::string appliesToOf(const std::string& id, const std::string& target);
 
+// 读回一项的命令行模板（空表示不存在）。
+//
+// 它让「这一项是不是已经指向当前 exe」可判断：`exe` 挪了位置之后命令行里
+// 的路径就过期了，而 `has` 只回答「键在不在」。有了它，启动时可以只重写
+// **真的变了**的那几项——每次都全量重写要几十次注册表往返，那是启动慢的
+// 主要来源（见 aizip_v2 的 install_shell_integration）。
+std::string commandOf(const std::string& id, const std::string& target);
+
 // 枚举某个目标下**由本库登记**的全部项 id。
 //
 // 「由本库登记」的判据是键路径（`*\shell\<id>`）——不读别处登记的项。
