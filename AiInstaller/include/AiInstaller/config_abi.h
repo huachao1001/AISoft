@@ -1,7 +1,7 @@
-// 标准配置模块 ABI
+﻿// 标准配置模块 ABI
 //
 // 安装器是通用的：它不知道自己在装哪个应用，更不可能认识某个应用私有的
-// 导出名（如 AiZipConfigApply）。所以配置能力必须收敛到一套固定的契约上：
+// 导出名（如 MyAppConfigApply）。所以配置能力必须收敛到一套固定的契约上：
 // 任何应用的配置 dll 都按这里导出，安装器只认这套。
 //
 // 这样才真正做到「安装包只负责解压与删除，配置一律调用 dll」，而且应用
@@ -35,6 +35,18 @@ extern "C" {
 // 0 表示「全部」，这样最小实现只要忽略 flags 就够了。
 #define AISETUP_CONFIG_ALL 0u
 
+// 「在安装器进程内直接完成，不要另起一个进程」。
+//
+// 为什么需要这一位：有些模块的 Apply 原本是「启动主程序，让它自己写菜单」，
+// 那对交互式安装没问题，但**静默安装会拉起一个 GUI**，而部署机器上没有人
+// 能关它——进程会一直挂着。带上这一位，模块应当自己写注册表并立即返回。
+//
+// 它是**能力协商**而不是命令：模块不支持就把这一位当 0 处理（忽略它），
+// 安装器不据此判失败，否则一个不愿改的老模块会连安装都装不了。
+//
+// 与 AISETUP_CONFIG_ALL 互斥：带了它，flags 就不是 0 了。
+#define AISETUP_CONFIG_INLINE 0x80000000u
+
 typedef struct AiSetupConfigRequest {
   // 调用方填 AISETUP_CONFIG_API_VERSION
   int apiVersion;
@@ -64,3 +76,4 @@ AISETUP_CONFIG_API int AiSetupConfigVersion(void);
 #ifdef __cplusplus
 }
 #endif
+

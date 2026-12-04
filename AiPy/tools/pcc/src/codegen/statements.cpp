@@ -879,8 +879,29 @@ bool CodeGen::importStatement(const Node& node) {
       const std::size_t dot = alias->text.find('.');
       if (dot != std::string::npos) add(alias->text.substr(0, dot));
       // `import pkg.mod as m`：短名 m 指向整个模块。
+      //
+      // 本地模块走 moduleAliases_：它没有「模块对象」这个全局槽，
+      // `m.Thing` 要按真实模块名 `pkg.mod.Thing` 展开。放进 aliasToGlobal_
+      // 会让 `m` 读成一个不存在的槽（None），症状是「这个类型没有方法
+      // Thing（接收者是 None）」——报错指向调用点，与真正的原因隔着一层。
       if (!alias->raw.empty()) {
-        aliasToGlobal_[alias->raw] = alias->text;
+        if (modules_.count(alias->text) != 0) {
+          moduleAliases_[alias->raw] = alias->text;
+        } else {
+          aliasToGlobal_[alias->raw] = alias->text;
+        }
+        // ── 别名对**所有**模块都要能用，不只是本地模块 ──
+        //
+        // `import os.filedialog as filedialog` 之后写 `filedialog.open(...)`：
+        // 它的接收者是短名 `filedialog`，而 `imported_` 里记的是
+        // `os.filedialog` 与 `os`。少了这条展开，`isModule` 判断落空 → 那次
+        // 调用被编成普通方法调用 → 打包时按需链接查不到这个扩展 → 产物里
+        // 根本没有 `os.filedialog.open`。
+        //
+        // 症状是「点了按钮什么也不发生，也没有任何报错」：方法调用会在
+        // 运行期对一个字符串取属性，取不到就返回 None，而脚本没检查返回值。
+        // 这类失败不报错、只是不干活，所以必须在这里补上。
+        moduleAliases_[alias->raw] = alias->text;
       }
     }
     return true;
@@ -978,6 +999,7 @@ bool CodeGen::compileImportedModule(const Node& module,
   const auto savedAliases = aliasToGlobal_;
   const auto savedAliasClasses = aliasClasses_;
   const auto savedAliasExtensions = aliasToExtension_;
+  const auto savedModuleAliases = moduleAliases_;
   const auto savedDecorated = decoratedNames_;
   const auto savedClasses = classNames_;
   const auto savedAssigned = assignedSoFar_;
@@ -996,6 +1018,7 @@ bool CodeGen::compileImportedModule(const Node& module,
   aliasToGlobal_.clear();
   aliasClasses_.clear();
   aliasToExtension_.clear();
+  moduleAliases_.clear();
   block_ = &module_;
   loopStack_.clear();
   withStack_.clear();
@@ -1023,6 +1046,7 @@ bool CodeGen::compileImportedModule(const Node& module,
   aliasToGlobal_ = savedAliases;
   aliasClasses_ = savedAliasClasses;
   aliasToExtension_ = savedAliasExtensions;
+  moduleAliases_ = savedModuleAliases;
   decoratedNames_ = savedDecorated;
   classNames_ = savedClasses;
   assignedSoFar_ = savedAssigned;

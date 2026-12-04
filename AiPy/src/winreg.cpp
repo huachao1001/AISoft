@@ -64,7 +64,8 @@ std::string systemErrorText(long code) {
 // `query(".ext")` 就会把一个刚被撤销的扩展名键重新建出来（空壳），症状是
 // 「卸载了但注册表里永远留着垃圾」。这个坑实测踩过，所以只读走
 // `RegOpenKeyExW`。
-HKEY openKey(const std::string& keyPath, bool create, long* status) {
+HKEY openKey(const std::string& keyPath, bool create, long* status,
+             REGSAM access = KEY_READ | KEY_WRITE) {
   HKEY key = nullptr;
   const std::wstring full = fullKeyPath(keyPath);
   long result = 0;
@@ -73,7 +74,7 @@ HKEY openKey(const std::string& keyPath, bool create, long* status) {
                              REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE,
                              nullptr, &key, nullptr);
   } else {
-    result = RegOpenKeyExW(HKEY_CURRENT_USER, full.c_str(), 0, KEY_READ, &key);
+    result = RegOpenKeyExW(HKEY_CURRENT_USER, full.c_str(), 0, access, &key);
   }
   if (status != nullptr) *status = result;
   return result == ERROR_SUCCESS ? key : nullptr;
@@ -179,6 +180,33 @@ bool keyExists(const std::string& keyPath) {
   if (key == nullptr) return false;
   RegCloseKey(key);
   return true;
+#endif
+}
+
+std::string deleteValue(const std::string& keyPath, const std::string& name) {
+#if !defined(_WIN32)
+  (void)keyPath;
+  (void)name;
+  return std::string();
+#else
+  long status = 0;
+  // 删值要 `KEY_SET_VALUE`：只读打开会拿到「拒绝访问」，而那条错误看起来
+  // 像权限问题（实际上只是权限掩码没给够）。
+  HKEY key = openKey(keyPath, false, &status, KEY_READ | KEY_SET_VALUE);
+  // 键不存在 = 那个值也不存在，算成功。这里**不能用** openKey(create=true)：
+  // 那会把刚被删掉的键重新建出来，留下一个空壳。
+  if (key == nullptr) {
+    return status == ERROR_FILE_NOT_FOUND ? std::string() : systemErrorText(status);
+  }
+  const std::wstring wideName = fsutil::toNativePath(name);
+  const long result =
+      RegDeleteValueW(key, name.empty() ? nullptr : wideName.c_str());
+  RegCloseKey(key);
+  // 值本来就不存在也是成功（幂等）。
+  if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
+    return systemErrorText(result);
+  }
+  return std::string();
 #endif
 }
 

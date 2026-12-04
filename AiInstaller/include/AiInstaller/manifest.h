@@ -1,14 +1,18 @@
-// 安装包清单：一个文本文件说清「装什么、界面显示什么、文件在哪」
+﻿// 安装包清单：一个文本文件说清「装什么、界面显示什么、装完执行什么」。
 //
-// 为什么用 INI 而不是 JSON/XML：安装包清单要被构建脚本手写、被排查的人
-// 直接打开看，键值文本最省事，也不需要在安装器里塞一个解析器依赖。
+// 为什么用 INI：清单要被构建脚本手写、被排查的人直接打开看，键值文本最省事。
+// 打包器读它并补上文件偏移，安装器读打包后的版本。
 //
-// 清单同时承担三件事：
-//   1. 身份：显示名、版本、主程序名、安装子目录（默认路径据此推算）
-//   2. 界面：窗口标题、标题、说明、按钮文字、图标（布局结构固定）
-//   3. 载荷：包内每个文件的位置与大小（由打包器写入）
+// 段与键（大小写不敏感）：
 //
-// 因此安装器不需要为每个应用编一份代码——同一个 exe，换清单就是换应用。
+//   [app]       displayName / version / publisher / exeName / installSubdir
+//               / afterInstall
+//   [ui]        windowTitle / title / description / icon / installText
+//               / cancelText / browseText / allUsers
+//   [config]    module（按 config_abi.h 的 ABI 导出；安装后生效、卸载时撤销）
+//   [commands]  cmd.<n>.path / args / text / wait / required   （安装后执行）
+//   [uninstall] cmd.<n>.path / args / text / wait / required   （卸载时执行）
+//   [files]     file.<n>.path / offset / size / packed / install（打包器填写）
 #pragma once
 
 #include <cstdint>
@@ -19,34 +23,29 @@ namespace AiInstaller {
 
 // 包内一个文件。offset 相对载荷区起点，由打包器填写。
 struct ManifestFile {
-  // 安装后的相对路径，如 "AiZip.exe"、"config\x.dll"
+  // 安装后的相对路径，如 "MyApp.exe"、"config\\x.dll"
   std::wstring path;
   // 相对载荷区起点的字节偏移
   uint64_t offset = 0;
-  // 字节数
+  // 解压后的字节数
   uint64_t size = 0;
-  // false 表示只随包携带、不装到磁盘。
-  // 界面图标这类品牌素材属于这一类：安装器要读它，用户目录里不需要它。
+  // 压缩块的字节数（逐文件独立压缩）
+  uint64_t packedSize = 0;
+  // false 表示只随包携带、不装到磁盘（界面图标这类品牌素材）。
   bool install = true;
 };
 
-// 清单里登记的一条安装后命令。
-//
-// 为什么用「命令行」而不是只留配置 dll：有些注册动作本来就是一条命令行
-// （reg add、regsvr32、sc create），为一个命令行去编一个 dll 不值当。命令
-// 与配置 dll 并存：能一条命令做完的写命令，需要 COM/复杂逻辑的才写 dll。
+// 一条安装后/卸载时执行的命令。
 struct ManifestCommand {
-  // 可执行文件。含路径分隔符时直接用；裸文件名（如 regsvr32.exe）由系统
-  // 按 PATH 搜索。相对路径（如 AiZip.exe）相对安装目录解析。
+  // 可执行文件。含路径分隔符时直接用；裸文件名（reg.exe）由系统按 PATH
+  // 搜索；相对路径相对安装目录解析。
   std::wstring path;
-  // 参数，原样传给程序
   std::wstring args;
-  // 进度条下方显示的文案，如「正在注册右键菜单」。留空时用 path 兜底。
+  // 进度条下方显示的文案。留空时用 path 兜底。
   std::wstring text;
-  // true（默认）表示等它执行完再继续；false 表示拉起来就走，不等结果。
-  // 静默的注册命令都该是 true——不等就报不出它失败。
+  // true（默认）等它执行完再继续。
   bool wait = true;
-  // 失败是否影响安装结果。默认 true：注册命令失败通常意味着装得不完整。
+  // 失败是否影响结果。默认 true。
   bool required = true;
 };
 
@@ -55,67 +54,40 @@ struct Manifest {
   std::wstring displayName;
   std::wstring version;
   std::wstring publisher;
-  // 主程序文件名，快捷方式与「装完启动」都指向它
+  // 主程序文件名，快捷方式与「打开程序」都指向它。可空。
   std::wstring exeName;
-  // 安装子目录，不含盘符，如 "AISoft\AiZip"
+  // 安装子目录，不含盘符，如 "AISoft\\MyApp"。
   std::wstring installSubdir;
-  // 用户勾选「立即打开」时要执行的命令，可带参数，如 "AiZip.exe" 或
-  // "AiZip.exe --open"。留空表示完成后没有可打开的程序（复选框会隐藏）。
-  //
-  // 不再「装完自动启动」：安装结束时突然弹出一个窗口会打断用户手上的事。
-  // 现在这条命令只由完成页的复选框触发，用户不勾就不跑。
+  // 完成页「打开程序」要执行的命令，可带参数。留空则隐藏那个按钮。
   std::wstring afterInstall;
 
   // ── 界面（[ui]）──
-  // 以下留空时由界面层给出合理默认，清单可以只写最少的几项
   std::wstring windowTitle;
   std::wstring title;
   std::wstring description;
-  // 包内 logo 图片（png/ico 等），显示在标题左侧；可空
-  std::wstring logo;
+  // 包内图标（相对路径），显示在标题左侧并作为 exe 图标。可空。
+  std::wstring icon;
   std::wstring installText = L"安装";
-  std::wstring cancelText = L"取消";
+  std::wstring cancelText = L"退出";
   std::wstring browseText = L"浏览...";
-  std::wstring allUsersText = L"所有用户";
-  std::wstring currentUserText = L"仅当前用户";
-  // 是否显示「安装范围」一行。只支持当前用户的应用可以关掉它，
-  // 免得用户选了一个注定要提权失败的选项。
-  bool showScope = true;
-  // 「立即打开」复选框的文字，与它的默认选中状态。
-  // 装完弹出一个程序会打断用户手上的事，所以文案与默认值做成可配置的：
-  // 应用自己知道装完是否该顺手打开。
-  std::wstring runAfterText = L"立即打开";
-  bool runAfterChecked = true;
+  // 是否需要管理员权限（写 HKLM、装到 Program Files）。
+  bool allUsers = false;
 
-  // ── 维护页（双击 uninstall.exe 时显示的界面，[maintain]）──
+  // ── 系统集成（[config]）──
   //
-  // 卸载不再是「双击就没了」：用户可能是想修一下而不是删掉，直接删掉
-  // 会让人再装一遍。所以先给一张双选项卡（修复 / 卸载），默认选修复。
-  // 文案留空时用界面层的通用默认值。
-  std::wstring maintainTitle;
-  std::wstring maintainDescription;
-  std::wstring repairText = L"修复";
-  std::wstring repairDetail;
-  std::wstring uninstallText = L"卸载";
-  std::wstring uninstallDetail;
-  // 挽留页：选卸载后先劝一次，用户仍然要走才真的删。
-  std::wstring keepTitle;
-  std::wstring keepMessage;
-  std::wstring keepStayText = L"保留程序";
-  std::wstring keepLeaveText = L"仍要卸载";
-
-  // ── 配置模块（[config]）──
-  // 安装目录里的配置 dll 文件名，按 AiInstaller/config_abi.h 的标准 ABI 导出。
-  // 留空表示该应用没有任何系统配置，安装器装完文件就结束。
+  // 按 config_abi.h 标准 ABI 导出的配置 dll（安装目录里的文件名）。安装后
+  // 调 Apply、卸载时调 Remove。可空——不写就是「没有需要注册的系统集成」。
+  //
+  // 为什么不把它写成两条命令：右键菜单、文件关联需要 COM 与成套的注册表
+  // 写入，写成命令行要么得带一个巨大的脚本，要么只能覆盖最简单的场景。
+  // 这条通道让应用提供 dll，安装器只按固定 ABI 调它。
   std::wstring configModule;
 
-  // ── 安装后命令（[commands]）──
-  // 按清单顺序执行。与配置 dll 并存：dll 负责需要 COM 的复杂注册，
-  // 命令负责「一条命令行就能做完」的事。每条的文案会显示在进度条下方。
+  // ── 命令 ──
   std::vector<ManifestCommand> commands;
+  std::vector<ManifestCommand> uninstallCommands;
 
   // ── 载荷（[files]）──
-  // 源清单里只写 path；打包器补上 offset/size。
   std::vector<ManifestFile> files;
 };
 
@@ -126,3 +98,4 @@ bool parseManifest(const std::wstring& text, Manifest& out, std::wstring& error)
 std::wstring formatManifest(const Manifest& manifest);
 
 }  // namespace AiInstaller
+

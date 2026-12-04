@@ -166,7 +166,7 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
             const std::string& output,
             const std::vector<std::string>& extensions, LinkResult* result,
             std::string* error, const std::string& scratchDir,
-            Subsystem subsystem) {
+            Subsystem subsystem, const std::string& resourceFile) {
   std::string linkExe;
   std::vector<std::string> objects;
   std::vector<std::string> libraries;
@@ -317,6 +317,19 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
     command.push_back(entryPath);
   }
 
+  // ── 图标与版本信息 ──
+  //
+  // `.res` 和 `.obj` 一样是链接器输入，所以「打包时换图标」就是一行的
+  // 事，不用碰 PE 节表。放在 launcher 之后、库之前：顺序不影响解析，但
+  // 靠前能让「找不到这个文件」的报错先出现。
+  if (!resourceFile.empty()) {
+    if (!fileExists(resourceFile)) {
+      *error = "cannot find the resource file: " + resourceFile;
+      return false;
+    }
+    command.push_back(resourceFile);
+  }
+
   // ── 语言运行时与系统库 ──
   //
   // 两种模式的来源不同：
@@ -365,7 +378,16 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
   // 找不到就报错，且列出实际有哪些裸名可用——与「扩展函数没链接进来」
   // 同一个思路：说清「该有什么」，而不是只说「这个不行」。
   std::vector<std::string> resolved;
-  std::set<std::string> bareNames;  // 脚本作为裸名用到的名字
+  // 脚本作为裸名用到的名字，记成 `模块.函数`。
+  //
+  // ── 为什么必须带模块名 ──
+  //
+  // 按短名记（只存 `open`）会让后面那段「给这个模块里的每个裸名函数加
+  // /INCLUDE」把**所有**模块里叫 `open` 的函数都点进去。实测：脚本里用
+  // `open(...)`（fs 的裸名），而 `os.filedialog` 也有一个叫 `open` 的普通
+  // 函数——链接器于是去找 `aipy_os_filedialog_bare_open`，那个符号根本不存在，
+  // 报 LNK2001，而错误信息里只有符号名，完全看不出是「裸名匹配串了模块」。
+  std::set<std::string> bareNames;
   for (const std::string& name : extensions) {
     if (name.find('.') != std::string::npos) {
       resolved.push_back(name);
@@ -382,7 +404,7 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
     // 记录成 "fs.open"，后面按模块分组时它与 `fs.open(...)` 完全等价。
     // 对使用者来说这也是同一件事：`open` 就是 `fs.open` 的缩写。
     resolved.push_back(provider + "." + name);
-    bareNames.insert(name);
+    bareNames.insert(provider + "." + name);
   }
 
   // 已知模块名：用来判断点分模块名的边界（`os.path.exists` 里模块是
@@ -504,7 +526,9 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
     // 判据是「这个名字是不是作为裸名出现的」——只有裸名调用才需要它，
     // `fs.open(...)` 这种带前缀的写法不需要。
     for (const std::string& function : group.functions) {
-      if (!bareNames.count(function)) continue;
+      // 裸名要按 `模块.函数` 判：只看函数名会把同名的普通函数也算进来，
+      // 而那种函数根本没有 `_bare_` 注册项（见上面 bareNames 的注释）。
+      if (!bareNames.count(group.module + "." + function)) continue;
       const std::string bareSymbol = toolchain->bareSymbol(group.module,
                                                             function);
       command.push_back(toolchain->quoteInclude(bareSymbol));

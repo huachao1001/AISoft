@@ -208,6 +208,16 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     } else {
       return false;
     }
+  } else if (name == "on_back") {
+    auto* crumb = dynamic_cast<Breadcrumb*>(view.get());
+    if (crumb == nullptr) return false;
+    crumb->onBack = handler;
+  } else if (name == "on_search") {
+    // 面包屑条里的搜索框内容变化。与 `Input.on_input` 是同一件事，
+    // 只是这个输入框是自绘在面包屑里的，不是独立控件。
+    auto* crumb = dynamic_cast<Breadcrumb*>(view.get());
+    if (crumb == nullptr) return false;
+    crumb->onSearch = handler;
   } else if (name == "on_activate") {
     // 「双击 / 回车打开」——与 on_select 分开：选择是移动光标，激活是执行。
     // 合成一个回调时，脚本没法让「点一下只高亮，双击才打开」。
@@ -438,6 +448,9 @@ const PropertyEntry kViewProperties[] = {
     // 「还没加载的目录」的文本后缀（默认 `"/"`）。置空之后「有子节点」完全
     // 靠「下一行更深」判断，绕开「文件名以斜杠结尾被当成目录」那条误判。
     AIPY_UI_PROP("dir_suffix"),
+    // 点一行要不要顺带折叠（默认 True）。导航型树（点行 = 进这一层）关掉它，
+    // 折叠只由箭头负责。
+    AIPY_UI_PROP("toggle_on_press"),
     {"visible_count",
      [](const Value& self) { return readViewProp(self, "visible_count"); }, nullptr},
     // ── 标签页 ──
@@ -488,6 +501,18 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("node_pad_x"),
     AIPY_UI_PROP("node_pad_y"),
     AIPY_UI_PROP("node_gap"),
+    // 首段左侧的图标（应用图标）。收名字，不收 Icon 对象。
+    AIPY_UI_PROP("lead_icon"),
+    // ── 面包屑条上的返回按钮与搜索框 ──
+    // 原版 `BreadcrumbBar` 把它们画在同一条里；脚本侧要能把它们打开、
+    // 改提示语、读回搜索内容。
+    AIPY_UI_PROP("show_back"),
+    AIPY_UI_PROP("back_enabled"),
+    AIPY_UI_PROP("back_icon"),
+    AIPY_UI_PROP("show_search"),
+    AIPY_UI_PROP("search_cue"),
+    AIPY_UI_PROP("search_text"),
+    AIPY_UI_PROP("search_width"),
     // ── 分组框 / 标签 / 卡片 / 按钮条 / 侧栏 ──
     AIPY_UI_PROP("title"),
     AIPY_UI_PROP("title_height"),
@@ -601,6 +626,10 @@ const PropertyEntry kViewProperties[] = {
     // 报错文案与其他属性一致（`ui: slider 没有属性 'on_click'`）。
     AIPY_UI_HANDLER_PROP("on_change"),
     AIPY_UI_HANDLER_PROP("on_select"),
+    // 面包屑条上的返回箭头与内嵌搜索框（原版 `BreadcrumbBar` 的
+    // `onBack` / `onSearch`）。
+    AIPY_UI_HANDLER_PROP("on_back"),
+    AIPY_UI_HANDLER_PROP("on_search"),
     AIPY_UI_HANDLER_PROP("on_activate"),
     // 树专属：一行第一次被展开时通知一次（懒加载子项）。
     AIPY_UI_HANDLER_PROP("on_expand"),
@@ -817,6 +846,8 @@ bool setWindowHandler(const std::shared_ptr<Window>& window, const std::string& 
     window->onResize = handler;
   } else if (name == "key") {
     window->onKey = handler;
+  } else if (name == "drop") {
+    window->onDrop = handler;
   } else {
     return false;
   }
@@ -865,6 +896,16 @@ const PropertyEntry kWindowProperties[] = {
          return;
        }
        setWindowHandler(window, "key", value);
+     }},
+    {"drop", nullptr,
+     [](const Value& self, const Value& value) {
+       std::shared_ptr<Window> window = windowOf(self);
+       if (!window) return;
+       if (!isCallable(value) && !value.isNone()) {
+         diagnose("ui: window.drop 需要一个函数");
+         return;
+       }
+       setWindowHandler(window, "drop", value);
      }},
     // 只读：光标闪烁定时器开着吗。为什么把它露出来——「失焦后不该继续每
     // 530ms 重画整窗」是性能约束，脚本层没法计时，能断言的只有这个状态位。
@@ -951,6 +992,16 @@ Value windowInvalidate(const Value& self, const Value*, int) {
   return Value();
 }
 
+// `win.process_messages()` —— 同步长任务里让界面喘口气。
+//
+// 解压/压缩是同步跑的：脚本阻塞时消息循环派发不到 `WM_PAINT`，进度框
+// 连显示都做不到。进度回调里每轮调一次它，进度条才会动、取消才点得动。
+Value windowProcessMessages(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (window) window->processMessages();
+  return Value();
+}
+
 Value windowClientSize(const Value& self, const Value*, int) {
   std::shared_ptr<Window> window = windowOf(self);
   if (!window) return Value();
@@ -973,6 +1024,26 @@ Value windowHitTest(const Value& self, const Value* args, int count) {
   const int x = static_cast<int>(args[0].toInt());
   const int y = static_cast<int>(args[1].toInt());
   return Value(std::string(hitName(window->hitTest(x, y))));
+}
+
+// `win.wants_pointer(x, y)` —— 这一点上有没有要交互的控件。
+//
+// ── 为什么要单独暴露 ──
+//
+// 原生命中测试是两步：先问视图树「你声明了什么系统行为」（`hit_test` 就是
+// 这一步），再问「这上面有没有要点的控件」；有就留成客户区，否则才用
+// 声明值。第二步决定的是「按钮点不点得动」，而它在 `hit_test` 里完全看不
+// 出来——两者一起才是脚本能断言的全部。
+//
+// 典型的诊断场景：把工具栏放进 `dragable` 的标题栏之后，如果工具栏里的
+// 某个子容器意外报告「我要交互」，整条工具栏就再也不能拖窗口，而 `hit_test`
+// 仍然老实回答 `caption`。
+Value windowWantsPointer(const Value& self, const Value* args, int count) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window || count < 2) return Value(false);
+  const int x = static_cast<int>(args[0].toInt());
+  const int y = static_cast<int>(args[1].toInt());
+  return Value(window->wantsPointer(x, y));
 }
 
 // `win.layout()` —— 立即排布一次，之后 `bounds` 才有值。
@@ -1105,8 +1176,14 @@ const MethodEntry kWindowMethods[] = {
     {"on", &windowOn},
     {"after", &windowAfter},
     {"invalidate", &windowInvalidate},
+    // 同步长任务（解压/压缩）里让界面喘口气：不调它，进度框连显示都做不到。
+    {"process_messages", &windowProcessMessages},
     {"client_size", &windowClientSize},
     {"hit_test", &windowHitTest},
+    // 「这一点上有没有要交互的控件」。与 hit_test 一起才是原生命中测试的
+    // 全部两步：前者答「声明了什么系统行为」，后者答「那个声明是否被控件
+    // 否决」。见 windowWantsPointer 的注释。
+    {"wants_pointer", &windowWantsPointer},
     // 非客户区四条边：hit_test 只走视图树，看不见原生边框，所以「无标题栏
     // 但边框还在」这条只能问它。窗口没建时返回 [0, 0, 0, 0]。
     {"frame_insets", &windowFrameInsets},
@@ -1312,6 +1389,29 @@ void destroyPainterBox(void* host) { delete static_cast<PainterBox*>(host); }
 // 图标对象在脚本侧只有只读属性：它造出来就不变（`ui.icon("close")` 的结果
 // 是可复用的，多个控件共享同一个实例）。换图标是给控件赋一个**新** Icon，
 // 而不是改旧的——那样共享才安全。
+
+// `icon.pixel(x, y)` —— 读一个像素的颜色（0xAARRGGBB）。
+//
+// 为什么是方法而不是属性：它要两个下标，且每次读的都是不同位置。放成属性
+// 只能得到「某一个固定点」，而那个点恰好在纯色区之外时，断言就失去了意义。
+Value iconPixel(const Value& self, const Value* args, int count) {
+  IconBox* box = boxOf<IconBox>(self);
+  if (box == nullptr || !box->icon) return Value();
+  if (count < 2) return Value();
+  std::uint32_t color = 0;
+  if (!box->icon->pixel(static_cast<int>(args[0].toInt()),
+                        static_cast<int>(args[1].toInt()), &color)) {
+    // 读不到就返回 None，不返回 0：0 是一个合法的颜色（全透明黑），
+    // 用一个合法值表示失败会让调用方分不清「这里是黑的」与「读不到」。
+    return Value();
+  }
+  return Value(static_cast<long long>(color));
+}
+
+const MethodEntry kIconMethods[] = {    {"pixel", &iconPixel},
+    {nullptr, nullptr},
+};
+
 const PropertyEntry kIconProperties[] = {
     {"source",
      [](const Value& self) {
@@ -1356,6 +1456,18 @@ const PropertyEntry kIconProperties[] = {
        return Value(box->icon->stroke());
      },
      nullptr},
+    // 系统字形码点（非字形为 0）。
+    //
+    // 图标名对了、尺寸也对，码点仍可能指到另一个图形上——`extract` 与
+    // `extract-all` 就这么错过一次。画面上只是「这个按钮与原版不一样」，
+    // 而判据要能逐项对着原版 `AiUI::IconId` 表比。
+    {"codepoint",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(0LL);
+       return Value(static_cast<long long>(box->icon->codepoint()));
+     },
+     nullptr},
     // 位图里是否有透明像素。壳图标（`ui.icon("folder")`）从 HICON 转过来，
     // 透明区一度被写成不透光的黑——画面上是「图标贴了一张黑底」，而
     // `source` 仍是 `bitmap`、尺寸也对，只有这一条能钉住那种退化。
@@ -1369,7 +1481,7 @@ const PropertyEntry kIconProperties[] = {
     {nullptr, nullptr, nullptr},
 };
 
-const MethodTable kIconTable = {nullptr, kIconProperties};
+const MethodTable kIconTable = {kIconMethods, kIconProperties};
 
 void destroyIconBox(void* host) { delete static_cast<IconBox*>(host); }
 

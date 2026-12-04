@@ -39,7 +39,7 @@ void ProgressBar::drawSelf(Canvas& canvas) {
   const Theme& t = theme();
   const int radius = scale(trackHeight / 2);
 
-  canvas.fillRoundRect(all, radius, t.lineSoft);
+  canvas.fillRoundRect(all, radius, trackColor != 0 ? trackColor : t.lineSoft);
 
   if (indeterminate) {
     // 来回跑的一条色带：宽度取控件的一半，相位 0..1 决定它的左端位置。
@@ -51,7 +51,7 @@ void ProgressBar::drawSelf(Canvas& canvas) {
     const Rect region{std::max(all.left, left), all.top,
                       std::min(all.right, left + band), all.bottom};
     if (!region.isEmpty()) {
-      canvas.fillRoundRect(region, radius, t.accent);
+      canvas.fillRoundRect(region, radius, fillColor != 0 ? fillColor : t.accent);
     }
     return;
   }
@@ -59,7 +59,7 @@ void ProgressBar::drawSelf(Canvas& canvas) {
   const int filled = progressPixel(value, all.width());
   if (filled <= 0) return;
   const Rect region{all.left, all.top, all.left + filled, all.bottom};
-  canvas.fillRoundRect(region, radius, t.accent);
+  canvas.fillRoundRect(region, radius, fillColor != 0 ? fillColor : t.accent);
 }
 
 bool ProgressBar::setProperty(const std::string& name, const Value& input) {
@@ -77,6 +77,16 @@ bool ProgressBar::setProperty(const std::string& name, const Value& input) {
   if (name == "track_height") {
     trackHeight = std::max(1, static_cast<int>(input.toInt()));
     requestLayout();
+    return true;
+  }
+  if (name == "track_color") {
+    trackColor = colorFromValue(input);
+    invalidate();
+    return true;
+  }
+  if (name == "fill_color") {
+    fillColor = colorFromValue(input);
+    invalidate();
     return true;
   }
   if (name == "phase") {

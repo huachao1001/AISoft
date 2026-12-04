@@ -71,6 +71,15 @@ std::string deleteIfEmpty(const std::string& keyPath);
 // 这个键存在吗。只读，不会像 `RegCreateKeyExW` 那样顺手造一个空壳。
 bool keyExists(const std::string& keyPath);
 
+// 删掉键下的一个值。值不存在也算成功（幂等），键不存在也算成功。
+//
+// ── 为什么单独一个函数 ──
+// 「写一个空的默认值」与「把这个值清掉」在注册表里不是一回事：前者留一个
+// 空串，而外壳对空串与不存在通常有不同处理（`AppliesTo` 就是典型——空的
+// `AppliesTo` 会被当成「条件为空」而不是「没有条件」）。所以清掉必须真的
+// `RegDeleteValueW`。
+std::string deleteValue(const std::string& keyPath, const std::string& name);
+
 // 通知资源管理器「类注册变了」，让它丢掉缓存。
 //
 // 不调的话改动要等下次登录才可见，而用户会以为没装成功。两个库都在写完

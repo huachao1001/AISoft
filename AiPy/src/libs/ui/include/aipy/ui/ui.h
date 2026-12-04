@@ -1042,12 +1042,27 @@ class Icon {
   // 填充」只有它能断言。`fill="none"` 写在根元素上被漏掉时，画面上是一个
   // 实心黑块——文件本身完全正确，看不出是解析的问题。
   bool stroke() const { return source_ == Source::kVector && stroke_; }
+  // 系统字形码点（非字形恒为 0）。
+  //
+  // 为什么暴露它：图标写对了名字、尺寸也对，码点却可能指到另一个图形上
+  // ——`extract` 与 `extract-all` 就是这么错过的，两个看着都像「一个箭头
+  // 指向一张纸」。而画面上只是「这个按钮的图形与原版不一样」，
+  // 脚本侧没有任何东西能指出是哪一项。有了码点，判据可以对着原版的
+  // `AiUI::IconId` 表逐项比对。
+  int codepoint() const { return source_ == Source::kGlyph ? codepoint_ : 0; }
   // 位图里是否有透明像素（alpha < 255）。非位图恒为 `false`。
   //
   // 为什么暴露它：壳图标从 HICON 转过来时，透明区一度被写成不透光的黑，
   // 画面上是「图标贴了一张黑底」。而 `source` 仍是 `bitmap`、尺寸也对，
   // 脚本侧完全看不出区别——只有这一条能把那种退化钉住。
   bool transparent() const;
+  // 读一个像素的颜色（ARGB，与脚本里的颜色整数同一套编码）。
+  // 非位图、越界、或平台层读不出来时返回 false，`color` 不动。
+  //
+  // 为什么需要它：红蓝互换那类缺陷骗得过所有状态位——`source` 是 bitmap、
+  // `transparent` 为真、尺寸也对，只有颜色错。脚本没有截图能力，所以
+  // 「一个指定颜色的像素读回来还是那个颜色」是唯一能钉住它的判据。
+  bool pixel(int x, int y, std::uint32_t* color) const;
   // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
   const char* sourceName() const;
 
@@ -1205,6 +1220,17 @@ class ProgressBar : public View {
   int trackHeight = 6;
   // 动画相位（0..1）。indeterminate 时由定时器推进，见 src 里的注释。
   double phase = 0.0;
+
+  // ── 可覆盖的两种颜色 ──
+  //
+  // 默认跟着主题走（轨道 `lineSoft`、填充 `accent`）。但进度对话框是一个
+  // 特例：整窗就是一条进度条，文字叠在它上面——用主题强调色时文字压在
+  // 深蓝上几乎看不清，而原版用的是极浅的蓝轨道 + 稍深的蓝填充。
+  // 这类「一处特例」不值得改写整个主题，所以给它两个属性。
+  //
+  // 0 表示「不覆盖，跟主题」。
+  std::uint32_t trackColor = 0;
+  std::uint32_t fillColor = 0;
 };
 
 // 滑块：`value` 是 0..1，拖动改变它。
@@ -1373,14 +1399,69 @@ class Breadcrumb : public View {
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;
   Value getProperty(const std::string& name) const override;
-   bool dispatchMouseUp(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
   bool dispatchMouseDown(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
+  bool dispatchText(const std::string& utf8) override;
+  bool dispatchKey(const std::string& key) override;
+  void clearFocus() override;
 
   std::vector<std::string> segments;
   int nodePadX = 7;
   int nodePadY = 4;
   int nodeGap = 8;
+  // 首段左侧的图标（通常是应用图标）。空表示不画。
+  //
+  // ── 为什么挂在面包屑上而不是「首段文字加个 emoji」 ──
+  // 文字里塞图标只能靠特殊字符，字体会替它挑颜色与大小；而离屏绘制里
+  // 图标是位图、要按 DPI 取合适档位。两者是两种东西，必须分开。
+  IconPtr leadIcon;
   Handler onSelect;
+
+  // 造 `leadIcon` 时用的名字。只读暴露给脚本，用来断言「图标真的设上了」。
+  //
+  // ── 为什么不直接暴露 Icon 对象 ──
+  // `lead_icon` 收的是字符串（XML 与脚本都写名字），而 `Icon` 是脚本层的
+  // 对象类型、由 `kIconTable` 管。在这一层返回 Value 需要那套表，那是脚本
+  // 层的私有物。存一个名字既够断言，又不把两层搅在一起。
+  std::string leadIconName;
+
+  // ── 返回按钮（最左）──
+  //
+  // 原版 `BreadcrumbBar` 把它和路径、搜索框画在同一条里：返回是导航动作，
+  // 与「当前在哪」是同一件事的两面，放在一起用户一眼看到「能退、现在在哪」。
+  // AiZip 原先把它塞进工具栏，于是它混在「对包做操作」那组按钮里。
+  //
+  // `backText` 为空表示不画这个按钮（某些界面不需要返回）。
+  std::string backIcon = "arrow-back";
+  bool showBack = false;
+  bool backEnabled = false;
+  Handler onBack;
+  int backWidth = 30;
+  int backHeight = 30;
+  // 返回按钮与首段之间的间距。原版 `kBackGap = 6`。
+  //
+  // 为什么不能更小：返回图标有自己的墨迹留白，首段的胶囊也有 `nodePadX`，
+  // 两者叠起来本来就是一段空白。再加一个 gap 才不会挤在一起——截图里
+  // 箭头压到包名图标上，正是这一段只有 0 的时候。
+  int backGap = 8;
+
+  // ── 右侧搜索框 ──
+  //
+  // 原版把搜索框画在这条里而不是工具栏：它筛的是「当前这一层」，与工具栏
+  // 那群「对整包操作」的动作不是一类。宽度 270（原版 `searchWidth`）。
+  bool showSearch = false;
+  int searchWidth = 270;
+  int searchHeight = 34;
+  // 搜索框里的提示语（与占位文字同一句：包里 / 包外不同）。
+  std::string searchCue = "搜索文件或文件夹";
+  // 搜索内容变化时回调（空串表示清空）。
+  Handler onSearch;
+  // 搜索框当前内容。脚本读它就可以自己过滤（与 `Input` 的 `text` 同义）。
+  std::string searchText;
+  // 搜索框左边图标与尾随图标（放大镜常驻右侧还是左侧由这个决定）。
+  std::string searchLeadIcon = "search";
 
  private:
   struct Node {
@@ -1394,6 +1475,26 @@ class Breadcrumb : public View {
   // 不该依赖「这一帧画过没有」——那是绘制副作用，不是布局。缓存也一起去掉
   // 了：一个「上一帧的矩形」在当前尺寸下必然是错的。
   std::vector<Node> buildNodes(int available) const;
+  // 首段图标画多大（设计值）。与字号协调：不盖过文字，也不小到看不清。
+  int leadIconSize() const { return fontSize + 2; }
+  // 图标与首段之间的间隙。
+  //
+  // ── 为什么不复用 `nodeGap` ──
+  // `nodeGap` 是**两个胶囊之间**的间距，胶囊自己还有 `nodePadX` 的内边距。
+  // 图标不是胶囊，它紧贴着首段的胶囊边缘；用 nodeGap 会得到「图标 + 8 +
+  // 7(胶囊内边距)」= 15，看起来图标孤零零漂在左边。
+  //
+  // 取 0：胶囊自己那 7px 内边距已经提供了视觉间距，再加一份就是双倍。
+  int leadIconGap() const { return 0; }
+
+  // 返回按钮的矩形（相对内容区）。`showBack == false` 时是空矩形。
+  Rect backRect() const;
+  // 搜索框的矩形（相对内容区）。`showSearch == false` 时是空矩形。
+  Rect searchRect() const;
+  // 路径区可以用的最大宽度：有搜索框时停在它左边，否则铺满。
+  int pathLimit() const;
+  bool backHot_ = false;
+  bool searchHot_ = false;
   int pressedIndex_ = -1;
 };
 
@@ -1990,6 +2091,15 @@ class TreeView : public RecyclerView {
   // 而「未加载的目录」在这套数据里本来就不存在。
   std::string dirSuffix = "/";
 
+  // 点一行时要不要顺带折叠 / 展开它（默认要）。
+  //
+  // ── 为什么需要关掉 ──
+  // 「点行即折叠」对文件树是对的（示例 `tree_view.py` 就靠它）。但树的用途
+  // 不只文件树：AiZip 的左侧是「包内目录导航」，点一行是「进这一层」，而
+  // 折叠由箭头负责。两者都绑在一次按下时，用户点一个目录会同时跳进去且把
+  // 它收起来——下一眼看过去像「目录里什么都没有」。
+  bool toggleOnPress = true;
+
   // 第 index 行的层级（0 = 根）、去掉缩进后的标签。
   int depthOf(int index) const;
   std::string labelOf(int index) const;
@@ -2460,6 +2570,16 @@ class Window : public std::enable_shared_from_this<Window> {
   void invalidate();
   void requestLayout();
 
+  // 消化一轮排队中的窗口消息并画一帧，不阻塞。
+  //
+  // ── 为什么需要它 ──
+  // 解压、压缩这类长任务是同步跑的：脚本在进度回调里阻塞时，消息循环轮
+  // 不到派发 `WM_PAINT`，进度框连显示都做不到。每推进一轮调一次这里，
+  // 进度条才会动，取消按钮才点得动。
+  //
+  // 与 `show()` 的区别：`show` 阻塞在消息循环里直到窗口关闭；这里立即返回。
+  void processMessages();
+
   // 定时器：窗口显示后开始计时，到点调 fn 一次。脚本写
   // `win.after(500, tick)`。拖动窗口时消息循环照常跑，所以它同时是「延时任务」
   // 与「动画帧」——不需要另造一套。
@@ -2482,6 +2602,15 @@ class Window : public std::enable_shared_from_this<Window> {
   Handler onClose;
   Handler onResize;
   Handler onKey;
+  // 文件拖放。参数是**路径列表**（`Value::List` 的元素是字符串）。
+  //
+  // ── 为什么一次给全部路径 ──
+  // 用户框选十个文件一起拖，操作系统给的是一条消息带十个路径。拆成十次
+  // 回调会让脚本无法判断「这是同一批」，而「一并压缩」恰恰要那个判断。
+  Handler onDrop;
+
+  // ── 平台层入口（native_win32.cpp 调用；测试也直接调）──
+  void dropFiles(const std::vector<std::string>& paths);
 
   // ── 平台层入口（native_win32.cpp 调用；测试也直接调）──
   Hit hitTest(int windowX, int windowY);

@@ -187,6 +187,13 @@ const Attribute kAttributes[] = {
     {"checked_index", "checked_index", ValueType::kInt},
     {"trackHeight", "track_height", ValueType::kInt},
     {"track_height", "track_height", ValueType::kInt},
+    // 进度条的两种颜色：默认跟主题，写在这里让「整窗一条进度条」那种
+    // 特例（进度对话框）能用浅色轨道，否则深色主题下文字压在强调色上
+    // 几乎看不清。
+    {"trackColor", "track_color", ValueType::kString},
+    {"track_color", "track_color", ValueType::kString},
+    {"fillColor", "fill_color", ValueType::kString},
+    {"fill_color", "fill_color", ValueType::kString},
     {"thumbRadius", "thumb_radius", ValueType::kInt},
     {"thumb_radius", "thumb_radius", ValueType::kInt},
     {"rowHeight", "row_height", ValueType::kInt},
@@ -253,6 +260,27 @@ const Attribute kAttributes[] = {
     // 树：`expanded="true"` 打开时全展开。单行的展开状态由 `selected` 沿着
     // 祖先链展开——XML 里写不出「第 3 行展开、第 4 行不展开」那种粒度。
     {"expanded", "expanded", ValueType::kBool},
+    // 点一行要不要顺带折叠（导航型树要关掉，折叠交给箭头）。
+    {"toggleOnPress", "toggle_on_press", ValueType::kBool},
+    {"toggle_on_press", "toggle_on_press", ValueType::kBool},
+    // 面包屑首段左侧的应用图标（资源名）。
+    {"leadIcon", "lead_icon", ValueType::kString},
+    {"lead_icon", "lead_icon", ValueType::kString},
+    // 面包屑条上的返回按钮与搜索框（原版 `BreadcrumbBar` 把它们画在同一条里）。
+    {"showBack", "show_back", ValueType::kBool},
+    {"show_back", "show_back", ValueType::kBool},
+    {"backEnabled", "back_enabled", ValueType::kBool},
+    {"back_enabled", "back_enabled", ValueType::kBool},
+    {"backIcon", "back_icon", ValueType::kString},
+    {"back_icon", "back_icon", ValueType::kString},
+    {"showSearch", "show_search", ValueType::kBool},
+    {"show_search", "show_search", ValueType::kBool},
+    {"searchCue", "search_cue", ValueType::kString},
+    {"search_cue", "search_cue", ValueType::kString},
+    {"searchText", "search_text", ValueType::kString},
+    {"search_text", "search_text", ValueType::kString},
+    {"searchWidth", "search_width", ValueType::kInt},
+    {"search_width", "search_width", ValueType::kInt},
     // ── 列表 ──
     {"items", "items", ValueType::kStringList},
     {"segments", "segments", ValueType::kStringList},

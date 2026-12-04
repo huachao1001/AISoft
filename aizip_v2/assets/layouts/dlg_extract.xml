@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  解压对话框：只保留目标路径。
+
+  内容高度约 116，窗口按 164 开，多出的余量由按钮行上方的弹性空白吸收，
+  按钮永远贴着底部而不是被挤出客户区。
+-->
+<LinearLayout orientation="vertical" width="match" height="match"
+              background="#F5F6F8">
+
+  <View id="mask" width="match" height="match" background="#66000000"/>
+
+  <LinearLayout orientation="vertical" width="560" height="164"
+                background="#FFFFFF" borderRadius="8" align="center">
+
+    <LinearLayout orientation="vertical" width="match" height="wrap" padding="16">
+
+      <TextView text="目标路径(T)" width="match" height="18" font_size="12"/>
+
+      <!-- 路径输入 + 右侧浏览按钮 -->
+      <LinearLayout orientation="horizontal" width="match" height="30"
+                    marginTop="4" marginBottom="4" align="center">
+        <InputBox id="target" weight="1" height="30" padding="8"/>
+        <Button id="btnBrowse" text="浏览(B)..." width="96" height="30" marginLeft="8"/>
+      </LinearLayout>
+
+      <!-- 弹性空白：多余高度留在这里，按钮贴底 -->
+      <View weight="1" height="1"/>
+
+      <!-- 底部：右「确定 / 取消」 -->
+      <LinearLayout orientation="horizontal" width="match" height="32" marginTop="10">
+        <View weight="1" height="1"/>
+        <Button id="btnOk" text="确定" width="84" height="32"/>
+        <Button id="btnCancel" text="取消" width="84" height="32" marginLeft="8"/>
+      </LinearLayout>
+
+    </LinearLayout>
+  </LinearLayout>
+
+</LinearLayout>

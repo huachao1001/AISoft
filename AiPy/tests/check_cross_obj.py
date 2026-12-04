@@ -225,6 +225,20 @@ LOCAL_OK = {
     # 鼠标移动且命中区变化时来，而且它本身就是「回答这一次用什么光标」。
     'src/libs/ui/src/platform/native_win32.cpp::setCursor':
         '每次 WM_SETCURSOR 一次（系统问「这里用什么光标」，必须现答）',
+    # os.dll：与 os.shellmenu 同一条理由——实现与注册项分处两个 obj，
+    # 否则按需链接会连带把实现拉进只调了别名的产物。每个函数都只在
+    # 「脚本发起一次原生调用」时执行一次，不在任何循环里。
+    'src/libs/os_dll/src/dll_load.cpp::LoadLibraryFile': 'os.dll.load 的实现，每次加载一次',
+    'src/libs/os_dll/src/dll_load.cpp::CloseLibrary': 'os.dll.close 的实现，每次卸载一次',
+    'src/libs/os_dll/src/dll_load.cpp::FindSymbol': 'os.dll.symbol 的实现，每次取符号一次',
+    'src/libs/os_dll/src/dll_call.cpp::Call': 'os.dll.call 的实现，每次脚本调用一次',
+    'src/libs/os_dll/src/dll_box.cpp::NewBox': 'os.dll.new_box 的实现，每次分配一次',
+    'src/libs/os_dll/src/dll_box.cpp::BoxStorage': '只有 fn_call 用（把编号换成存储地址）',
+    'src/libs/os_dll/src/dll_box.cpp::BoxInt': 'os.dll.box_int 的实现，每次读回一次',
+    'src/libs/os_dll/src/dll_box.cpp::FreeBox': 'os.dll.free_box 的实现，每次释放一次',
+    'src/libs/os_dll/src/dll_state.cpp::LastError': 'os.dll.error 的实现，每次取一次',
+    'src/libs/os_dll/src/dll_mutex.cpp::AcquireMutex': 'os.dll.mutex 的实现，每次启动一次',
+    'src/libs/os_dll/src/dll_mutex.cpp::ReleaseMutex': 'os.dll.mutex_release 的实现，每次收集结束一次',
 }
 
 # ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──

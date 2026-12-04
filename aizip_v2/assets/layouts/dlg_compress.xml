@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  压缩对话框：表单式排布，左侧标签右对齐，右侧控件拉伸。
+
+  ── 为什么是 overlay 而不是独立窗口 ──
+  ui 是单窗口模型（一个进程一个 Window、一个消息循环）。独立窗口要第二套
+  窗口生命周期、第二份 DPI 处理，还要回答「父窗口禁用」怎么做。overlay 是
+  同一棵树里压在内容之上的一层，天然跟着窗口走、天然盖住整个客户区，代价
+  只是「模态」要自己实现——遮罩层的点击事件吃掉，不往下传。
+
+  ── 为什么左边留白比右边少 ──
+  左侧标签是右对齐的，而字形自带一小段左侧留白，所以左边实际留白会比右边
+  多出约 6px。这里把左边 padding 相应减掉，让两侧看上去一样宽。
+
+  ── 尺寸 ──
+  690×270 与 AiZip 一致。内容高度不够撑满时由中间那个弹簧吃掉，按钮行
+  永远贴底，不会被挤出客户区。
+-->
+<LinearLayout orientation="vertical" width="match" height="match"
+              background="#F5F6F8">
+
+  <!-- 遮罩：吃掉落在空白处的点击，否则「模态」只是一句空话 -->
+  <View id="mask" width="match" height="match" background="#66000000"/>
+
+  <!-- 卡片：居中偏上的位置靠上下两个弹簧分配 -->
+  <LinearLayout orientation="vertical" width="690" height="wrap"
+                background="#FFFFFF" borderRadius="8" align="center">
+
+    <LinearLayout orientation="vertical" width="match" height="wrap"
+                  paddingLeft="12" paddingRight="18" paddingTop="18"
+                  paddingBottom="18" gap="10">
+
+      <!-- 输出路径 -->
+      <LinearLayout orientation="horizontal" width="match" height="30" align="center">
+        <TextView text="输出路径" width="wrap" height="30" font_size="12"
+                  text_align="2"/>
+        <InputBox id="path" weight="1" height="30" padding="8" marginLeft="10"/>
+        <Button id="btnBrowse" text="浏览..." width="76" height="30" marginLeft="8"/>
+      </LinearLayout>
+
+      <!-- 压缩格式：五项平铺单选 -->
+      <LinearLayout orientation="horizontal" width="match" height="30" align="center">
+        <TextView text="压缩格式" width="wrap" height="30" font_size="12"
+                  text_align="2"/>
+        <RadioGroup id="formatGroup" width="wrap" height="30"
+                    orientation="horizontal" row_gap="16" marginLeft="10">
+          <RadioButton id="fmtZip" text="ZIP" width="wrap" height="30" font_size="12"/>
+          <RadioButton id="fmt7z" text="7Z" width="wrap" height="30" font_size="12"/>
+          <RadioButton id="fmtTar" text="TAR" width="wrap" height="30" font_size="12"/>
+          <RadioButton id="fmtGzip" text="GZ" width="wrap" height="30" font_size="12"/>
+          <RadioButton id="fmtTarGz" text="TAR.GZ" width="wrap" height="30" font_size="12"/>
+        </RadioGroup>
+      </LinearLayout>
+
+      <!-- 级别 / 分卷 / 密码挤在一行，避免三行把对话框撑高 -->
+      <LinearLayout orientation="horizontal" width="match" height="30" align="center">
+        <TextView text="压缩级别" width="wrap" height="30" font_size="12"
+                  text_align="2"/>
+        <ComboBox id="level" width="112" height="30" marginLeft="10" font_size="12"/>
+
+        <TextView text="分卷大小" width="wrap" height="30" font_size="12"
+                  marginLeft="16" text_align="1"/>
+        <InputBox id="volume" width="76" height="30" marginLeft="10" cue="不分卷"/>
+        <TextView text="GB" width="wrap" height="30" font_size="12"
+                  marginLeft="6" text_align="1"/>
+
+        <TextView text="密码" width="wrap" height="30" font_size="12"
+                  marginLeft="16" text_align="1"/>
+        <!-- 吃掉剩余宽度，右边缘才能和上面几行严格对齐 -->
+        <InputBox id="password" weight="1" height="30" marginLeft="10"
+                  password="true" cue="不加密"/>
+      </LinearLayout>
+
+      <!-- 弹簧：把按钮行顶到底部 -->
+      <View weight="1" height="1"/>
+
+      <!-- 底部：右「确定 / 取消」 -->
+      <LinearLayout orientation="horizontal" width="match" height="32" marginTop="12">
+        <View weight="1" height="1"/>
+        <Button id="btnOk" text="确定" width="84" height="32"/>
+        <Button id="btnCancel" text="取消" width="84" height="32" marginLeft="10"/>
+      </LinearLayout>
+
+    </LinearLayout>
+  </LinearLayout>
+
+</LinearLayout>

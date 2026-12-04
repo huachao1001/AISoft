@@ -25,13 +25,19 @@
 // 所以缩放、光标、阴影一个都不用自己实现。
 #include "platform/native.h"
 
+#include "aipy/fsutil.h"
+
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 
 #include <windows.h>
 #include <windowsx.h>
+// DragAcceptFiles / DragQueryFileW / DragFinish。它们声明在 shellapi.h，
+// 不在 windows.h 里——漏了这个 include 的症状是「HDROP 未知类型」。
+#include <shellapi.h>
 // `timeBeginPeriod` / `timeEndPeriod` 在 `<timeapi.h>` 里，而 `WIN32_LEAN_AND_MEAN`
 // 把它从 `<windows.h>` 里剔掉了。少了这个 include 的症状是「C3861: 找不到
 // timeBeginPeriod」——像是没链接 winmm，实际上是没声明。
@@ -1115,6 +1121,30 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       repaint(handle, state);
       return 0;
 
+    case WM_DROPFILES: {
+      // ── hDrop 必须在返回前交给 DragFinish ──
+      //
+      // 它是系统为这一次拖放临时分配的一块内存；不交还就泄漏。而且
+      // DragQueryFileW 只能在 DragFinish 之前调——反过来读会崩。
+      const HDROP drop = reinterpret_cast<HDROP>(wparam);
+      const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      std::vector<std::string> paths;
+      paths.reserve(count);
+      for (UINT i = 0; i < count; ++i) {
+        // 先问长度再分配：DragQueryFileW 在缓冲区不够时返回所需字符数
+        // （不含结尾 0），按它开正好。
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        if (length == 0) continue;
+        std::vector<wchar_t> buffer(static_cast<std::size_t>(length) + 1, L'\0');
+        const UINT copied = DragQueryFileW(drop, i, buffer.data(), length + 1);
+        if (copied == 0) continue;
+        paths.push_back(aipy::fsutil::toNativeUtf8(buffer.data()));
+      }
+      DragFinish(drop);
+      window->dropFiles(paths);
+      return 0;
+    }
+
     // 排帧定时器到点（见 `setTimer`）。它派发的是**最早的**那个一次性定时器：
     // 脚本每帧只排一个 16ms 定时器，而 `Window::timerFired` 从表头找第一个匹配
     // 的 id，所以这里只要「叫一次下一帧」就够。具体派给谁由窗口层决定——
@@ -1191,6 +1221,12 @@ bool createWindow(Window* window) {
   state->window = window;
   state->handle = handle;
   SetPropW(handle, kStateProp, state);
+
+  // ── 接受文件拖放 ──
+  //
+  // 只有调过 DragAcceptFiles 的窗口才会收到 WM_DROPFILES。它是按窗口开关，
+  // 不是全局设置——所以每个窗口都要单独开，而不是在类注册时开一次。
+  DragAcceptFiles(handle, TRUE);
 
   RECT client{};
   GetClientRect(handle, &client);
@@ -1387,6 +1423,34 @@ void frameInsets(void* handle, int* left, int* top, int* right, int* bottom) {
 
 void invalidate(void* handle) {
   InvalidateRect(static_cast<HWND>(handle), nullptr, FALSE);
+}
+
+void processMessages(void* handle) {
+  if (handle == nullptr) return;
+  HWND window = static_cast<HWND>(handle);
+  WindowState* state = stateOf(window);
+  if (state == nullptr || !state->running) return;
+
+  // `PM_REMOVE` + 有界：只消化当前已经排队的那些。不写成 `while` 直到队列
+  // 空——取消按钮按住时点击会源源不断，那样会把这个调用变成第二个消息
+  // 循环，阻塞任务反而推进不了。
+  //
+  // 只过滤本窗口的消息做不到：`WM_PAINT` 是投给窗口的，但定时器与后续消息
+  // 混在同一条队列里。所以按整条队列取，用 `IsDialogMessage` 之外的默认
+  // 派发——与 `runLoop` 完全同一条路，只是不等待。
+  MSG message;
+  int budget = 64;
+  while (budget > 0 && state->running &&
+         PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+    --budget;
+  }
+  // `invalidate()` 只挂脏区，真正的绘制在 `WM_PAINT` 里。上面那一轮可能
+  // 已经把脏区销掉了；但如果这一轮什么都没取到（消息还没投递过来），
+  // 进度条就一格都不动。所以这里再同步画一次——与 `WM_PAINT` 同一条
+  // `repaint`，代价是一帧（约 7ms），而它只在进度回调里被调用。
+  if (state->running) repaint(window, state);
 }
 
 void toggleMaximize(void* handle) {
@@ -1644,6 +1708,7 @@ void clientSize(void*, int* width, int* height, int* dpi) {
 }
 void setTitle(void*, const std::string&) {}
 void invalidate(void*) {}
+void processMessages(void*) {}
 void toggleMaximize(void*) {}
 void minimize(void*) {}
 bool isMaximized(void*) { return false; }

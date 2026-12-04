@@ -216,8 +216,11 @@ bool CodeGen::registerClassMethods(const Node& classNode) {
     collectGlobals(member, &declaredGlobal);
     // 普通类的 `self.x` 是真正的属性写，不是「模块级变量 x」（那是
     // Activity 展开后的形状）。所以预扫描不能把 self 属性当局部名。
+    //
+    // collectBindings 与 emit 那边的差别见 scope.cpp：这里要的是「全部
+    // 绑定」（`for` 变量、`with ... as` 都该是本方法的局部量）。
     std::vector<std::pair<std::string, const Node*>> assigned;
-    collectAssigned(member, false, &assigned);
+    collectBindings(member, false, &assigned);
     for (const auto& item : assigned) {
       if (declaredGlobal.count(item.first) != 0) continue;
       slotOfIn(&block, item.first);
@@ -449,9 +452,13 @@ bool CodeGen::registerFunction(const Node& node) {
   collectSelfAssigned(node, &selfAssigned);
   entry.selfAssigned = selfAssigned;
 
-  // 预扫描函数体里「会被赋值」的名字，先占好局部槽。见 scope.cpp 的解释。
+  // 预扫描函数体里「会被绑定」的名字，先占好局部槽。见 scope.cpp 的解释。
+  //
+  // 这里用 collectBindings 而不是 collectAssigned：`for` 变量与
+  // `with ... as` 的名字也要占局部槽，否则它们会落进全局槽、在函数之间
+  // 互相踩（症状见 scope.cpp 里 bindingTargets 的注释）。
   std::vector<std::pair<std::string, const Node*>> assigned;
-  collectAssigned(node, true, &assigned);
+  collectBindings(node, true, &assigned);
   for (const auto& item : assigned) {
     const std::string& name = item.first;
     if (declaredGlobal.count(name) != 0) continue;

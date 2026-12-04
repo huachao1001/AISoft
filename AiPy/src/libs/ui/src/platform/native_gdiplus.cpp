@@ -36,6 +36,15 @@
 #include <wrl/client.h>
 // SHCreateMemStream：把一段内存包成 IStream 给 WIC。它在 shlwapi.h 里。
 #include <shlwapi.h>
+// SHGetImageList / IImageList：jumbo（256×256）外壳图标只能从这里取。
+// 只靠 SHGFI_LARGEICON 拿到的永远是 32×32，放大到 96 就是糊的。
+//
+// 必须先有 `commctrl.h`：`commoncontrols.h` 里的 `IImageList` 依赖它定义的
+// `IMAGELISTDRAWPARAMS`，而 `WIN32_LEAN_AND_MEAN` 不会自动带进来。少了它
+// 的症状是一串「语法错误: 标识符 IMAGELISTDRAWPARAMS」——报错指向 SDK 头，
+// 与真正的原因隔了一层。
+#include <commctrl.h>
+#include <commoncontrols.h>
 // SHGetFileInfoW 与 SHFILEINFOW：系统外壳图标（黄色文件夹、按扩展名关联的
 // 文件图标）。它们在 shellapi.h 里；shlobj.h 不带它们（`WIN32_LEAN_AND_MEAN`
 // 下尤其如此）。
@@ -1052,14 +1061,54 @@ std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size) {
           stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder))) {
     return nullptr;
   }
-  ComPtr<IWICBitmapFrameDecode> frame;
-  if (FAILED(decoder->GetFrame(0, &frame))) return nullptr;
 
-  // 转到 32bppPRGBA：图标必须有 alpha，而源图可能是 24bpp。
+  // ── 取**最大**的那一帧，不是第 0 帧 ──
+  //
+  // `.ico` 是多尺寸容器：一个文件里同时有 16×16、32×32 … 256×256。WIC 的
+  // 第 0 帧恰好是**最小的**那个（尺寸升序），于是「窗口图标 / 任务栏图标」
+  // 拿到 16×16 再放大到 32 或 48——画面上就是一团糊。
+  //
+  // 正确方向是相反的：取最大的那张，让系统在需要小尺寸时**缩小**。缩小
+  // 是有信息损失的合理方向，放大则是凭空猜像素。
+  UINT frameCount = 1;
+  decoder->GetFrameCount(&frameCount);
+  UINT bestIndex = 0;
+  UINT bestArea = 0;
+  for (UINT i = 0; i < frameCount; ++i) {
+    ComPtr<IWICBitmapFrameDecode> candidate;
+    if (FAILED(decoder->GetFrame(i, &candidate))) continue;
+    UINT width = 0;
+    UINT height = 0;
+    if (FAILED(candidate->GetSize(&width, &height))) continue;
+    const UINT area = width * height;
+    if (area > bestArea) {
+      bestArea = area;
+      bestIndex = i;
+    }
+  }
+  ComPtr<IWICBitmapFrameDecode> frame;
+  if (FAILED(decoder->GetFrame(bestIndex, &frame))) return nullptr;
+
+  // 转到 32bppPBGRA：图标必须有 alpha，而源图可能是 24bpp。
+  //
+  // ── 必须是 PBGRA 而不是 PRGBA ──
+  //
+  // 两个名字只差一个字母，字节序却相反：
+  //
+  //   WIC 32bppPRGBA  内存里是 R,G,B,A
+  //   WIC 32bppPBGRA  内存里是 B,G,R,A
+  //
+  // 而下面目标位图是 GDI+ 的 `PixelFormat32bppPARGB`，在小端机器上的内存
+  // 布局正是 **B,G,R,A**。用 PRGBA 抄进去等于把红蓝对调——画面上的症状是
+  // 整张图标偏蓝、肤色发青，而 alpha、尺寸、透明区全部正确，所以脚本侧
+  // （`icon.source` / `icon.transparent`）完全看不出问题。
+  //
+  // 这个错误踩过一次：名字里的 "P" 是 premultiplied，字母顺序才是通道
+  // 顺序；两个方言（WIC 与 GDI+）对同一个布局用了两套写法。
   ComPtr<IWICFormatConverter> converter;
   if (FAILED(factory->CreateFormatConverter(&converter))) return nullptr;
   if (FAILED(converter->Initialize(
-          frame.Get(), GUID_WICPixelFormat32bppPRGBA, WICBitmapDitherTypeNone,
+          frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
           nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
     return nullptr;
   }
@@ -1081,7 +1130,9 @@ std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size) {
                               });
   if (!image) return nullptr;
 
-  // WIC 的 32bppPRGBA 是预乘 alpha，GDI+ 的 PixelFormat32bppPARGB 正是它。
+  // WIC 的 32bppPBGRA 是预乘 alpha、字节序 B,G,R,A，GDI+ 的
+  // `PixelFormat32bppPARGB` 在同一台小端机器上正是这个布局——所以下面可以
+  // 原样 memset 式拷贝。换成 PRGBA 就会红蓝互换（见上面 converter 的注释）。
   // 不能用 nothrow 版本的 new：Gdiplus::Bitmap 自带 operator new，而它
   // 没有 nothrow 重载。GdiplusBase 的 new 失败时返回 nullptr（不抛），
   // 所以下面那个判空仍然成立。
@@ -1144,8 +1195,32 @@ bool imageHasTransparency(const Image* image) {
   return found;
 }
 
+bool imagePixel(const Image* image, int x, int y, std::uint32_t* color) {
+  if (image == nullptr || image->bitmap == nullptr || color == nullptr) {
+    return false;
+  }
+  if (x < 0 || y < 0 || x >= image->width || y >= image->height) return false;
+
+  // 一次只读一个像素也要走 LockBits：`GetPixel` 在这条路径上慢一个量级，
+  // 而它的 `Color` 分量顺序要再转一次——一次转换就是一次出错机会。
+  Gdiplus::Rect lockRect(x, y, 1, 1);
+  Gdiplus::BitmapData data{};
+  if (image->bitmap->LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                              PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+    return false;
+  }
+  const auto* row = static_cast<const std::uint8_t*>(data.Scan0);
+  // 内存布局是 B,G,R,A（小端上的 32bppARGB），转回脚本用的 0xAARRGGBB。
+  const std::uint32_t blue = row[0];
+  const std::uint32_t green = row[1];
+  const std::uint32_t red = row[2];
+  const std::uint32_t alpha = row[3];
+  image->bitmap->UnlockBits(&data);
+  *color = (alpha << 24) | (red << 16) | (green << 8) | blue;
+  return true;
+}
+
 // HICON → Image。
-//
 // ── 为什么不能直接 `Gdiplus::Bitmap(icon)` ──
 //
 // 那个构造走的是 `FromHICON`，它只读 color 位图、**不读 AND mask**。而 shell
@@ -1276,28 +1351,78 @@ std::shared_ptr<Image> imageFromIcon(HICON icon) {
 // 用 `SHGFI_USEFILEATTRIBUTES` 是因为这里**没有真实文件**：示例里的树是
 // 虚拟结构（`源码/main.py` 并不在磁盘上）。不加这个标志时 shell 找不到路径、
 // 返回一个默认的空白图标。
+//
+// ── 为什么不能用 `SHGFI_LARGEICON` ──
+//
+// 那条路只给 **32×32**。首页那个 96×96 的图标把它放大三倍，画面上就是
+// 一团糊——而 `SHGFI_LARGEICON` 这个名字很容易让人以为它是「大图」。
+// 真正的 256×256 在 **jumbo** 图像列表里（Vista 起）：`SHGetImageList`
+// 拿到列表再按 jumbo 尺寸取，取不到才退回 32px 大图标。
+//
+// 方向必须是「取大的、缩小到需要的大小」：缩小有信息损失但每个像素都有
+// 依据，放大是凭空猜。这条对列表里 18px 的行图标同样成立（系统会替我们
+// 缩小，而不是我们自己拉大）。
 std::shared_ptr<Image> loadShellIcon(const std::string& kind, int size) {
   if (!ensureRuntime()) return nullptr;
   const int side = size > 0 ? size : 16;
-  // shell 只提供 16 / 32 两档；要更大的只能力大档再缩，问它 48 也是它自己
-  // 放大出来的。所以按「大于 16 就用大图标」选档。
-  const UINT flags = SHGFI_ICON | SHGFI_USEFILEATTRIBUTES |
-                     (side > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
 
-  SHFILEINFOW info{};
+  // 解析出要问的那条路径。三种 kind 各自拼一个「代表项」，因为 shell 只
+  // 按路径/属性查表，它不认识我们这边的 `folder` / `file:.py` 这种说法。
+  std::wstring path;
+  DWORD attributes = FILE_ATTRIBUTE_NORMAL;
   if (kind == "folder") {
-    ::SHGetFileInfoW(L"dir", FILE_ATTRIBUTE_DIRECTORY, &info, sizeof(info), flags);
+    path = L"dir";
+    attributes = FILE_ATTRIBUTE_DIRECTORY;
   } else if (kind == "file") {
-    ::SHGetFileInfoW(L"x", FILE_ATTRIBUTE_NORMAL, &info, sizeof(info), flags);
+    path = L"x";
   } else if (kind.size() > 5 && kind.compare(0, 5, "file:") == 0) {
     // 扩展名前面要有一个占位文件名：shell 只看后缀。
-    const std::wstring extension = toWide(kind.substr(5));
-    const std::wstring placeholder = L"x" + extension;
-    ::SHGetFileInfoW(placeholder.c_str(), FILE_ATTRIBUTE_NORMAL, &info,
-                     sizeof(info), flags);
+    path = L"x" + toWide(kind.substr(5));
   } else {
     // 不认识的 kind 明确失败，不退回「普通文件」：退回时画面上是一个空白
     // 文档图标，看起来与「文件」完全一样，而真正的错误（kind 拼错）被吞掉。
+    return nullptr;
+  }
+
+  const UINT basicFlags = SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX;
+
+  // ── 先试 jumbo（256×256）──
+  //
+  // `SHIL_JUMBO` 是 Vista 起的「超大图标」列表。要它的前提是先拿到系统
+  // 图像列表句柄（`SHIL_EXTRALARGE` 是 48×48，`SHIL_JUMBO` 是 256×256）。
+  // 请求的尺寸不超过 48 时用 extralarge 就够，能少一次大图解码。
+  if (side > 32) {
+    SHFILEINFOW probe{};
+    if (::SHGetFileInfoW(path.c_str(), attributes, &probe, sizeof(probe),
+                         basicFlags) != 0 &&
+        probe.iIcon >= 0) {
+      const int listKind = side > 48 ? SHIL_JUMBO : SHIL_EXTRALARGE;
+      IImageList* list = nullptr;
+      if (SUCCEEDED(::SHGetImageList(listKind, IID_IImageList,
+                                     reinterpret_cast<void**>(&list))) &&
+          list != nullptr) {
+        HICON icon = nullptr;
+        const HRESULT got = list->GetIcon(probe.iIcon, ILD_TRANSPARENT, &icon);
+        list->Release();
+        if (SUCCEEDED(got) && icon != nullptr) {
+          // `imageFromIcon` 会接管并销毁这个 HICON。
+          if (std::shared_ptr<Image> image = imageFromIcon(icon)) {
+            return image;
+          }
+        }
+      }
+    }
+  }
+
+  // ── 退回 32×32 / 16×16 ──
+  //
+  // 精简系统（没有 `SHGetImageList` 的 jumbo 列表）或请求本来就不大时走
+  // 这里。这也是 Vista 之前唯一的一条路。
+  const UINT flags =
+      SHGFI_ICON | SHGFI_USEFILEATTRIBUTES |
+      (side > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+  SHFILEINFOW info{};
+  if (::SHGetFileInfoW(path.c_str(), attributes, &info, sizeof(info), flags) == 0) {
     return nullptr;
   }
   if (info.hIcon == nullptr) return nullptr;
@@ -1393,6 +1518,7 @@ std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }
 std::shared_ptr<Image> loadShellIcon(const std::string&, int) { return nullptr; }
 Size imageSize(const Image*) { return Size{}; }
 bool imageHasTransparency(const Image*) { return false; }
+bool imagePixel(const Image*, int, int, std::uint32_t*) { return false; }
 void* platformIcon(const Image&) { return nullptr; }
 void* rasterizeIcon(const Icon&) { return nullptr; }
 void destroyPlatformIcon(void*) {}

@@ -115,6 +115,21 @@ inline std::string toNativeUtf8(const wchar_t* text) {
 // 存在但没有权限时返回 false，与 CPython 在多数情况下的表现一致。
 bool pathExists(const std::string& path, bool* isDirectory);
 
+// 转成绝对路径（相对路径按当前工作目录解析）。`path` 为空时返回当前工作目录
+// ——与 CPython 的 `os.path.abspath("")` 一致，也比返回空串有用。
+//
+// ── 为什么需要它 ──
+// `argv[0]` 由启动方式决定：从 cmd 里 `probe.exe` 启动时它是相对名，
+// 双击才是绝对路径。而写注册表、算临时目录这类调用方全都假定「指向自己的
+// 路径是绝对的」。这里统一补成绝对路径，让两边一致。
+//
+// 失败（系统拿不到当前目录）时原样返回——给一个空串比给一个看起来像绝对
+// 路径的假值好。
+std::string absolutePath(const std::string& path);
+
+// 当前工作目录。空串表示问不到（进程没有当前目录，极少见）。
+std::string currentDirectory();
+
 // 一次错误描述的格式：`原因` 或 `路径: 原因`。
 //
 // 统一在这里拼，是为了让脚本看到的所有错误长得一样

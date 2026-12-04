@@ -321,6 +321,8 @@ class Compiler:
         # 不会释放。用栈而不是单个槽号：with 可以嵌套任意层。
         self.with_stack = []
         self.imported = []             # 扩展模块名（`import text` 里的 text）
+        # `import os.filedialog as fd` 的 短名 → 真实模块名。见 import_statement。
+        self.module_aliases = {}
         self.extensions = []           # 用到的「模块.函数」限定名，顺序即 CALL_EXT 下标
         self.used_builtins = []        # 用到过的内建名，顺序即 CALL_BUILTIN 下标
 
@@ -620,16 +622,17 @@ class Compiler:
         return MethodFlattener(node, params[1:]).run()
 
     def assigned_names(self, node):
-        """模块级语句里被赋值的名字。只处理 SUPPORT.md 允许的形式。"""
-        names = []
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                names.extend(self.target_names(target))
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            names.extend(self.target_names(node.target))
-        elif isinstance(node, ast.AugAssign):
-            names.extend(self.target_names(node.target))
-        return names
+        """模块级语句里被赋值的名字。只处理 SUPPORT.md 允许的形式。
+
+        ── 为什么这里不收 `for` / `with ... as` ──
+
+        模块级预扫描只影响**全局槽的分配顺序**：模块级 `nameStore` 本来就
+        按需 `global_slot`，不需要提前占位。把 `for` 目标也收进来会让
+        `for a, b in ...` 的槽号提前，字节码随之改变——而那条「单文件脚本
+        与改动之前逐字节相同」的承诺就破了（`check_compiler_parity` 会红）。
+        函数里才需要预扫描，那里走 `binding_targets`。
+        """
+        return [name for _, name in self.plain_assigned_targets(node)]
 
     def target_names(self, target):
         if isinstance(target, ast.Name):
@@ -640,6 +643,62 @@ class Compiler:
                 names.extend(self.target_names(element))
             return names
         return []
+
+    def binding_targets(self, node):
+        """一条语句里**绑定名字**的目标（不递归进子语句）。
+
+        ── 为什么不止 Assign ──
+
+        `for` 的循环变量、`with ... as` 与 `except ... as` 的名字在 CPython
+        里都是本函数的局部量，与普通赋值同级。只收 Assign 时它们会落到全局
+        槽——单线程看不出问题，两个函数各用一个同名循环变量就开始互踩：
+
+          def inner():  for x in [100, 200]: ...
+          def outer():  for x in [1, 2]: inner()
+
+        实测 `outer` 打印 `outer 200`。症状是「数字莫名不对」，而源码里两个
+        `x` 都写得没错，所以只能在这里一次性对齐。
+
+        返回 [(诊断用的节点, 名字)]：`except ... as` 的名字不在子节点上，
+        单独补一条，节点用 handler 自己（诊断指到 `except` 那一行足够）。
+        """
+        out = []
+
+        def add(target):
+            for name in self.target_names(target):
+                out.append((target, name))
+
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                add(target)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            add(node.target)
+        elif isinstance(node, ast.AugAssign):
+            add(node.target)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            add(node.target)
+        elif isinstance(node, ast.withitem):
+            if node.optional_vars is not None:
+                add(node.optional_vars)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                out.append((node, node.name))
+        return out
+
+    def plain_assigned_targets(self, node):
+        """只收普通赋值（Assign / AnnAssign / AugAssign）。
+
+        ── 为什么与 binding_targets 分开 ──
+
+        两条判据的覆盖范围**故意不同**：`binding_targets` 决定「哪些名字占
+        局部槽」，`plain_assigned_targets` 决定「哪些算漏写 global」。
+        `for i in ...` 撞上模块级 `i` 是正常写法，报错会误伤每一个脚本；
+        而 `count = 5` 撞上模块级 `count` 几乎总是笔误。混成一个后，库自己
+        的示例（`with open(p) as f`）第一个打包不过。
+        """
+        return [item for item in self.binding_targets(node)
+                if not isinstance(node, (ast.For, ast.AsyncFor,
+                                         ast.withitem, ast.ExceptHandler))]
 
     # ── 函数 ──
 
@@ -740,18 +799,14 @@ class Compiler:
         # global 的笔误，该拒绝。
         preassigned = set()
         for child in self._scope_nodes(node):
-            if not isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                continue
-            targets = child.targets if isinstance(child, ast.Assign) else [child.target]
-            for target in targets:
-                for target_name in self.target_names(target):
-                    if target_name in declared_global or target_name in self_assigned:
-                        continue
-                    # `nonlocal x` 的 x 是外层的变量，不是本函数的局部量。
-                    if target_name in declared_nonlocal:
-                        continue
-                    block.slot_of(target_name)
-                    preassigned.add(target_name)
+            for _, target_name in self.binding_targets(child):
+                if target_name in declared_global or target_name in self_assigned:
+                    continue
+                # `nonlocal x` 的 x 是外层的变量，不是本函数的局部量。
+                if target_name in declared_nonlocal:
+                    continue
+                block.slot_of(target_name)
+                preassigned.add(target_name)
         block.preassigned = preassigned
 
         index = len(self.functions)
@@ -1209,25 +1264,22 @@ class Compiler:
             if slot < block.param_count:
                 params.add(param_name)
 
-        for child in ast.walk(node):
-            if isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
-                for target in targets:
-                    for assigned_name in self.target_names(target):
-                        if assigned_name in self_assigned:
-                            continue
-                        # `name in block.locals` 不能直接用来豁免：预扫描会
-                        # 把所有赋值目标都登记成局部，那样漏写 global 的笔误
-                        # 就再也查不出来了。参数才是真正的局部量。
-                        if assigned_name in declared_nonlocal:
-                            continue
-                        if assigned_name in self.globals and assigned_name not in declared_global \
-                                and assigned_name not in params:
-                            raise CompileError(
-                                '函数里给模块级变量 %s 赋值，但没有写 global 声明。'
-                                'CPython 会把它当成新的局部变量；要改模块级变量请先写 '
-                                '`global %s`' % (assigned_name, assigned_name),
-                                self.filename, child)
+        for child in self._scope_nodes(node):
+            for target, assigned_name in self.plain_assigned_targets(child):
+                if assigned_name in self_assigned:
+                    continue
+                # `name in block.locals` 不能直接用来豁免：预扫描会把
+                # 所有赋值目标都登记成局部，那样漏写 global 的笔误
+                # 就再也查不出来了。参数才是真正的局部量。
+                if assigned_name in declared_nonlocal:
+                    continue
+                if assigned_name in self.globals and assigned_name not in declared_global \
+                        and assigned_name not in params:
+                    raise CompileError(
+                        '函数里给模块级变量 %s 赋值，但没有写 global 声明。'
+                        'CPython 会把它当成新的局部变量；要改模块级变量请先写 '
+                        '`global %s`' % (assigned_name, assigned_name),
+                        self.filename, target)
 
         # 进入函数上下文编译函数体
         saved = self.block
@@ -2015,10 +2067,35 @@ class Compiler:
             for alias in node.names:
                 if alias.name not in self.imported:
                     self.imported.append(alias.name)
+                # ── `import os.filedialog as filedialog` ──
+                #
+                # 之后写 `filedialog.open(...)`，接收者是短名；而 `imported`
+                # 里记的是 `os.filedialog`。不做这条映射，`is_module` 判落空，
+                # 那次调用被编成普通方法调用——产物里根本没有那个扩展函数。
+                #
+                # 症状是「点了按钮什么也不发生，也不报错」：方法调用对字符串
+                # 取属性取不到就返回 None，而脚本没检查返回值。
+                if alias.asname:
+                    self.module_aliases[alias.asname] = alias.name
         else:
             module = node.module or ''
             if module and module not in self.imported:
                 self.imported.append(module)
+
+    def expand_module_alias(self, chain):
+        """把模块别名展开成真实点分名：`m.x` → `pkg.mod.x`。
+
+        只展开整段或别名的下一段（`m` / `m.x`），不展开 `mm.x`——`mm` 是
+        另一个名字，不是 `m` 后面多一个字母。
+        """
+        if not chain:
+            return chain
+        dot = chain.find('.')
+        head = chain if dot < 0 else chain[:dot]
+        target = self.module_aliases.get(head)
+        if target is None:
+            return chain
+        return target if dot < 0 else target + chain[dot:]
 
     # ── 表达式 ──
 
@@ -2655,7 +2732,8 @@ class Compiler:
             # 模块名可以是点分的（`os.path.exists`）：取接收者的完整属性链，
             # 再判断它是不是 import 过的模块（含点分前缀匹配——`import os`
             # 之后 `os.path` 就可用，与 CPython 一致）。
-            receiver_name = self.dotted_name(node.func.value)
+            receiver_name = self.expand_module_alias(
+                self.dotted_name(node.func.value))
             if receiver_name and self.is_module(receiver_name):
                 if node.keywords:
                     raise CompileError('不支持关键字传参；按位置传',

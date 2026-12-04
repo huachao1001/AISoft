@@ -271,11 +271,31 @@ void View::layoutChildren(const Rect& content) {
   // Frame 语义：子视图按自己的 x/y 摆放，尺寸由 measure 决定。没设 x/y 的
   // 默认落在左上角——所以「一个 View 套一个 View」就是铺满（子视图的
   // width/height 用 match 时）。
+  //
+  // ── `align` 在这一层也必须生效 ──
+  //
+  // XML 里的 `<FrameLayout>` 映射到的就是 `View`（见 layoutc 的词汇表），
+  // 而 `align` 是基类的属性。早先这里不看它，症状是「FrameLayout 卡片写了
+  // `align="center"` 却贴在左上角」——而同一个属性在 `LinearLayout` 里是
+  // 生效的，于是同一种写法有两种结果，排查时很容易怀疑是属性名拼错。
+  //
+  // 只在**没设 x/y** 时应用：显式坐标是「我就要放在这里」，比对齐意愿更具体。
   for (const ViewPtr& child : children_) {
     if (!child->visible) continue;
-    const int left = content.left + scale(child->x);
-    const int top = content.top + scale(child->y);
     const Size want = child->measure(Size{content.width(), content.height()});
+    int left = content.left + scale(child->x);
+    int top = content.top + scale(child->y);
+    if (!child->hasPosition) {
+      const int spareX = content.width() - want.width;
+      const int spareY = content.height() - want.height;
+      if (crossAlign == Align::kCenter) {
+        left = content.left + spareX / 2;
+        top = content.top + spareY / 2;
+      } else if (crossAlign == Align::kEnd) {
+        left = content.left + spareX;
+        top = content.top + spareY;
+      }
+    }
     child->layout(Rect{left, top, left + want.width, top + want.height});
   }
 }

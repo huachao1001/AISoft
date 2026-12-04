@@ -192,10 +192,15 @@ def main(argv):
                 exists, text = query_key('HKCU\\Software\\Classes\\' + key)
                 check('删完之后 %s 目标下没有残留项' % label,
                       MENU_ID not in text, text)
-            # `*\shell` 这一层本机原本没有（`*` 键下只有 OpenWithProgids），
-            # 所以它必须被清掉——这正是 deleteIfEmpty 的判据。
+            # `*\shell` 这一层如果是**本库建出来的**就必须被清掉——这正是
+            # deleteIfEmpty 的判据。但本机可能还有别的程序（这里是迅雷的
+            # `ThunderShell`）在同一层装了项，那种情况下整层本来就该留着。
+            # 所以判据是「这一层里没有我们的 id」，不是「这一层不存在」——
+            # 后者在一台装了迅雷的机器上恒失败，而失败信息看起来像本库的
+            # 缺陷（消息里出现的是别人的子键名）。
             exists, text = query_key('HKCU\\Software\\Classes\\*\\shell')
-            check('删完之后 *\\shell 这个空壳也被清掉', not exists, text)
+            check('删完之后 *\\shell 没有我们的空壳',
+                  (not exists) or (MENU_ID not in text), text)
 
         print()
         print('── 三个目标各归其位 ──')

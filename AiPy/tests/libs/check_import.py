@@ -202,6 +202,33 @@ def main(argv):
             '100\n'
             '14\n')
 
+        print('── import：模块别名 ──')
+        # `import X as Y` 之后通过 Y 取类/函数/常量。早先这条路径把别名
+        # 记成一个不存在的全局槽（本地模块没有「模块对象」），运行期读出来
+        # 是 None，症状是「这个类型没有方法 Point（接收者是 None）」。
+        expect_output(pcc, aipy_run, scratch, 'module_alias', [
+            ('shapes.py',
+             'SIDES = 4\n'
+             '\n'
+             'def area(n):\n'
+             '    return n * n\n'
+             '\n'
+             'class Point:\n'
+             '    def __init__(self, x, y):\n'
+             '        self.x = x\n'
+             '        self.y = y\n'
+             '    def norm(self):\n'
+             '        return self.x * self.x + self.y * self.y\n'),
+        ],
+            'import shapes as sh\n'
+            'print(sh.SIDES)\n'
+            'print(sh.area(5))\n'
+            'p = sh.Point(3, 4)\n'
+            'print(p.norm())\n',
+            '4\n'
+            '25\n'
+            '25\n')
+
         print('── import 后 from-import 同一个模块 ──')
         expect_output(pcc, aipy_run, scratch, 'mixed', [
             ('lib.py',

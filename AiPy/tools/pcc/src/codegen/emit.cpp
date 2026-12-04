@@ -181,10 +181,30 @@ int CodeGen::globalSlot(const std::string& name) {
   return static_cast<int>(globalOrder_.size()) - 1;
 }
 
+std::string CodeGen::expandModuleAliases(const std::string& chain) const {
+  const std::size_t dot = chain.find('.');
+  const std::string head = dot == std::string::npos ? chain : chain.substr(0, dot);
+  const auto it = moduleAliases_.find(head);
+  if (it == moduleAliases_.end()) return chain;
+  // 只有「整段就是别名」或「别名的下一段」才展开：`m` 与 `m.x` 展开，
+  // `mm.x` 不展开（`mm` 是另一个名字，不是 `m` 加上一个字母）。
+  return it->second + (dot == std::string::npos ? std::string()
+                                               : chain.substr(dot));
+}
+
 int CodeGen::functionIndex(const std::string& name) const {
   // 被装饰的名字运行期装的是装饰器返回值，不能按名解析成函数号。
   if (decoratedNames_.count(name) != 0) return -1;
   return rawFunctionIndex(name);
+}
+
+int CodeGen::qualifiedSlot(const std::string& name) {
+  for (std::size_t i = 0; i < globalOrder_.size(); ++i) {
+    if (globalOrder_[i] == name) return static_cast<int>(i);
+  }
+  globalOrder_.push_back(name);
+  globalsSet_.insert(name);
+  return static_cast<int>(globalOrder_.size()) - 1;
 }
 
 int CodeGen::rawFunctionIndex(const std::string& name) const {

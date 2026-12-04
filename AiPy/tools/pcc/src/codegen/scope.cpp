@@ -39,8 +39,13 @@ void walkBreadthFirst(const Node& root, Visit& visit) {
   }
 }
 
-// 一条赋值语句里被赋值的名字（不递归）。
-// Python 版在 register/compile 两处各写了一遍同样的三分支。
+// 一条语句里「普通赋值」的目标（不递归）。
+//
+// 只有这三种会参与「函数里改模块级变量却没写 global」的检查——那条检查是
+// 为了抓 `count = 5` 这类笔误。`for` / `with ... as` / `except ... as` 的
+// 名字不走这条判据：它们几乎总是想建一个局部量（`for i in ...`、
+// `with open(p) as f`），而模块级恰好有同名变量是极常见的情形。把它们也
+// 算进来，第一个跑不过的就是库自己的示例。
 void assignedTargets(const Node& node, std::vector<const Node*>* out) {
   switch (node.kind) {
     case Kind::Assign:
@@ -53,6 +58,43 @@ void assignedTargets(const Node& node, std::vector<const Node*>* out) {
       break;
     case Kind::AnnAssign:
       if (node.children.size() >= 3) out->push_back(node.children[0].get());
+      break;
+    default:
+      break;
+  }
+}
+
+// 局部槽预扫描要收的**全部**绑定目标（不递归）。
+//
+// ── 为什么比 assignedTargets 多三类 ──
+//
+// 函数里的名字靠预扫描占局部槽（见本文件头）。少收一类，那个名字就会被
+// `nameStore` 判成全局槽——单线程看着正常，两个函数各用一个同名循环变量
+// 时开始互相踩：
+//
+//   def inner():  for x in [100, 200]: ...
+//   def outer():  for x in [1, 2]: inner()
+//
+// 实测 `outer` 打印出 `outer 200`（CPython 是 1、2），因为内层把 `x` 写进
+// 了同一个全局槽。症状是「数字莫名其妙不对」，而源码里两个 `x` 都没错。
+//
+// ── 为什么这两类不并成一个函数 ──
+//
+// 上面那条只是「占槽」，`assignedTargets` 还要用于「漏写 global」的检查。
+// 那两条判据的覆盖范围**故意不同**：`for i in ...` 撞上模块级 `i` 是正常
+// 写法，报错会误伤每一个脚本；`count = 5` 撞上模块级 `count` 几乎总是笔误。
+// 混成一个函数的后果是库自己的示例先打包不过。
+void bindingTargets(const Node& node, std::vector<const Node*>* out) {
+  assignedTargets(node, out);
+  switch (node.kind) {
+    case Kind::For:
+    case Kind::AsyncFor:
+      // children[0] 是循环目标（名字，或解包用的元组/列表）。
+      if (!node.children.empty()) out->push_back(node.children[0].get());
+      break;
+    case Kind::WithItem:
+      // children = [管理器表达式, as 目标?]。没有 `as` 时只有一项。
+      if (node.children.size() > 1) out->push_back(node.children[1].get());
       break;
     default:
       break;
@@ -162,8 +204,36 @@ void CodeGen::collectAssigned(
     const Node& node, bool selfNames,
     std::vector<std::pair<std::string, const Node*>>* out) const {
   auto visit = [this, out, selfNames](const Node& current) {
+    // `except E as name:` 的 name 不在子节点里，它在 handler 的 text 上
+    // （parser 那一段写的就是这个形状）。漏了它，函数里的 `err` 会落到
+    // 全局槽——两个函数各 `except ... as err` 时，后跑的那个改掉前一个的
+    // 值。它只用于「占局部槽」，不进漏写 global 的检查（见 bindingTargets
+    // 的注释：那两类判据的覆盖范围故意不同）。
+    if (current.kind == Kind::ExceptHandler && current.hasExceptVar &&
+        !current.text.empty()) {
+      out->emplace_back(current.text, &current);
+    }
     std::vector<const Node*> targets;
     assignedTargets(current, &targets);
+    for (const Node* target : targets) {
+      for (const std::string& name : targetNames(*target, selfNames)) {
+        out->emplace_back(name, target);
+      }
+    }
+  };
+  walkBreadthFirst(node, visit);
+}
+
+void CodeGen::collectBindings(
+    const Node& node, bool selfNames,
+    std::vector<std::pair<std::string, const Node*>>* out) const {
+  auto visit = [this, out, selfNames](const Node& current) {
+    if (current.kind == Kind::ExceptHandler && current.hasExceptVar &&
+        !current.text.empty()) {
+      out->emplace_back(current.text, &current);
+    }
+    std::vector<const Node*> targets;
+    bindingTargets(current, &targets);
     for (const Node* target : targets) {
       for (const std::string& name : targetNames(*target, selfNames)) {
         out->emplace_back(name, target);

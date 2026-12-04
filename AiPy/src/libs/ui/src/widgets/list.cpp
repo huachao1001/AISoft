@@ -23,9 +23,19 @@ namespace ui {
 
 namespace {
 
-// 纵向列表里悬停药丸的内缩；横向时靠它把药丸与相邻项分开。
+// 悬停高亮的内缩量（相对项框）。
+//
+// ── 为什么交叉轴上是 0 ──
+//
+// 纵向列表的「交叉轴」是宽度：早先左右各缩 4px，画出来是一条比列表窄一圈
+// 的药丸，左右两边露出列表底色——看起来像「高亮没对齐列表」，而它每行都
+// 一样宽，用户第一眼就会注意那条缝。资源管理器的悬停是一条**通栏**横带，
+// 这里照它的样子来。
+//
+// 主轴（纵向列表里是高度）仍然缩 2px：相邻两行紧贴时，两条高亮会连成一片，
+// 分不清鼠标在哪一行。这是纯视觉呼吸，与宽度无关。
 constexpr int kHoverInsetMain = 2;
-constexpr int kHoverInsetCross = 4;
+constexpr int kHoverInsetCross = 0;
 
 }  // namespace
 
@@ -497,12 +507,35 @@ void RecyclerView::drawSelf(Canvas& canvas) {
       selectedRowPainted_ = row;
       canvas.fillRect(box, t.selBg);
     } else if (row == hoverRow_) {
+      // ── 悬停高亮铺满列表的整个宽度 ──
+      //
+      // 不用 `rowRect` 的横向范围：它从 `viewportRect()` 起算，而后者扣掉了
+      // 列表的 `pad_x`。于是高亮左右各差一个 padding（AiZip 是 12px），
+      // 画面上就是「高亮比列表窄一圈、两边各露一条白」。
+      //
+      // 资源管理器里悬停是一条通栏横带，这里照它的样子：横向从控件内框的
+      // 左右边缘起，纵向仍按行的矩形（含 `kHoverInsetMain` 的呼吸）。
       const int along = scale(horizontal() ? kHoverInsetCross : kHoverInsetMain);
       const int across = scale(horizontal() ? kHoverInsetMain : kHoverInsetCross);
-      const Rect pill = horizontal()
+      const Rect band = horizontal()
                             ? box.inset(along, across, along, across)
                             : box.inset(across, along, across, along);
-      if (!pill.isEmpty()) canvas.fillRoundRect(pill, scale(5), t.hover);
+      Rect pill = band;
+      if (!horizontal()) {
+        // 纵向列表：整行宽度都用，不跟 pad_x 走。
+        const Rect frame = contentRect();
+        pill = Rect{frame.left, band.top, frame.right, band.bottom};
+      }
+      if (!pill.isEmpty()) {
+        // 交叉轴上不内缩（通栏）时用直角：圆角在一条贴边的横带上会把四个角
+        // 各切掉一小块，看起来像「高亮比行窄一点」。缩进时才需要圆角把药丸
+        // 与周围分开。
+        if (across > 0) {
+          canvas.fillRoundRect(pill, scale(5), t.hover);
+        } else {
+          canvas.fillRect(pill, t.hover);
+        }
+      }
     }
   }
   canvas.popClip();

@@ -40,6 +40,21 @@ find_program(AIPY_PYTHON NAMES python3 python
              HINTS ENV PYTHON
              DOC "跑 tools/check_no_ui.py 的解释器")
 
+# AiZipKernel.dll 所在的目录。
+#
+# 它是另一个仓库（aizip_v2）的产物，所以不参与本项目构建：这里只记录一个
+# 位置，`aipy_lib_os_dll` 拿它去验证「脚本经 os.dll 真的能调到原生函数」。
+# 显式指定优先（`-DAIPY_AIZIP_KERNEL_DIR=...`），否则按两个仓库并排的约定。
+# 都找不到时那条测试会**失败**而不是跳过——没验证和验证通过不该长得一样。
+if(NOT DEFINED AIPY_AIZIP_KERNEL_DIR)
+  set(_aizip_guess ${CMAKE_CURRENT_SOURCE_DIR}/../aizip_v2/dist)
+  if(EXISTS ${_aizip_guess}/AiZipKernel.dll)
+    get_filename_component(AIPY_AIZIP_KERNEL_DIR ${_aizip_guess} ABSOLUTE)
+  else()
+    set(AIPY_AIZIP_KERNEL_DIR "")
+  endif()
+endif()
+
 if(NOT AIPY_PYTHON)
   # 问 conda 要它自己的解释器。`conda run` 会激活 base 环境再执行，
   # 所以拿到的 python 是可用的（不是只有 exe 没有标准库的半成品）。
@@ -235,6 +250,7 @@ add_executable(pcc
   tools/pcc/src/backend/peimage.cpp
   tools/pcc/src/backend/pylib.cpp
   tools/pcc/src/backend/link.cpp
+  tools/pcc/src/backend/resources.cpp
   tools/pcc/src/shell/disasm.cpp
   tools/pcc/src/shell/cli.cpp
 )
@@ -516,6 +532,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os/src/fn_listdir.cpp
   src/libs/os/src/fn_makedirs.cpp
   src/libs/os/src/fn_remove.cpp
+  src/libs/os/src/fn_rename.cpp
   # os.path：路径查询（模块名带点，符号前缀是 os_path）
   src/libs/os_path/src/module.cpp
   src/libs/os_path/src/fn_exists.cpp
@@ -523,6 +540,12 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_path/src/fn_isfile.cpp
   src/libs/os_path/src/fn_getsize.cpp
   src/libs/os_path/src/fn_expanduser.cpp
+  src/libs/os_path/src/fn_join.cpp
+  src/libs/os_path/src/fn_dirname.cpp
+  src/libs/os_path/src/fn_basename.cpp
+  src/libs/os_path/src/fn_splitdrive.cpp
+  src/libs/os_path/src/fn_getcwd.cpp
+  src/libs/os_path/src/fn_abspath.cpp
   # time
   src/libs/time/src/module.cpp
   src/libs/time/src/fn_time.cpp
@@ -560,6 +583,16 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_tray/src/fn_run.cpp
   src/libs/os_tray/src/fn_quit.cpp
   src/libs/os_tray/src/fn_notify.cpp
+  # os.filedialog：系统文件对话框、定位与默认程序打开（只有 Windows）
+  #
+  # 每个函数各占一个编译单元：只调 `reveal` 的脚本不该把三个对话框
+  # （连带 comdlg32 的导入表）拖进产物。
+  src/libs/os_filedialog/src/module.cpp
+  src/libs/os_filedialog/src/fn_open.cpp
+  src/libs/os_filedialog/src/fn_save.cpp
+  src/libs/os_filedialog/src/fn_folder.cpp
+  src/libs/os_filedialog/src/fn_reveal.cpp
+  src/libs/os_filedialog/src/fn_open_with.cpp
   # os.shellmenu：给资源管理器的右键菜单加项（注册表静态动词，只有 Windows）
   src/libs/os_shellmenu/src/module.cpp
   src/libs/os_shellmenu/src/shellmenu_target.cpp
@@ -570,7 +603,26 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_shellmenu/src/fn_remove.cpp
   src/libs/os_shellmenu/src/fn_has.cpp
   src/libs/os_shellmenu/src/fn_label.cpp
+  src/libs/os_shellmenu/src/fn_applies_to.cpp
   src/libs/os_shellmenu/src/fn_entries.cpp
+  # os.dll：按函数表调用本机共享库（AiZipKernel 这类扁平 C ABI 的唯一通道）
+  src/libs/os_dll/src/module.cpp
+  src/libs/os_dll/src/dll_load.cpp
+  src/libs/os_dll/src/dll_call.cpp
+  src/libs/os_dll/src/dll_box.cpp
+  src/libs/os_dll/src/dll_state.cpp
+  src/libs/os_dll/src/fn_load.cpp
+  src/libs/os_dll/src/fn_close.cpp
+  src/libs/os_dll/src/fn_symbol.cpp
+  src/libs/os_dll/src/fn_call.cpp
+  src/libs/os_dll/src/fn_error.cpp
+  src/libs/os_dll/src/fn_new_box.cpp
+  src/libs/os_dll/src/fn_box_int.cpp
+  src/libs/os_dll/src/fn_box_text.cpp
+  src/libs/os_dll/src/fn_free_box.cpp
+  src/libs/os_dll/src/fn_mutex.cpp
+  src/libs/os_dll/src/fn_mutex_release.cpp
+  src/libs/os_dll/src/dll_mutex.cpp
   # ui：属性驱动的自绘界面（View 树 + 原生窗口，GDI+ 后端）
   #
   # 分层按「谁改它」分，不按文件大小分：
@@ -674,6 +726,8 @@ target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/os_tray/include src/libs/os_fileassoc/include
          src/libs/os_shellmenu/include
+         src/libs/os_filedialog/src
+         src/libs/os_dll/include
          src/libs/threading/include src/libs/ui/include
   # ui 的源码分成 core/ widgets/ platform/ … 之后，内部头用
   # `#include "core/view_kit.h"` 这种从 src 起算的写法——一条相对路径
@@ -775,6 +829,8 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "os.fileassoc:os_fileassoc:"
   "os.tray:os_tray:gui"
   "os.shellmenu:os_shellmenu:"
+  "os.filedialog:os_filedialog:"
+  "os.dll:os_dll:"
   "ui:ui:gui")
 
 set(AIPY_SYSTEM_SPEC_FLAGS)
@@ -1262,7 +1318,7 @@ if(AIPY_BUILD_TESTS)
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
         fs os os.path time json sys threading os.tray os.fileassoc os.shellmenu
-        custom ui)
+        os.filedialog os.dll custom ui)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})
@@ -1276,7 +1332,10 @@ if(AIPY_BUILD_TESTS)
                COMMAND ${AIPY_PYTHON} ${script}
                        $<TARGET_FILE:pcc>
                        ${CMAKE_CURRENT_BINARY_DIR}
-                       $<TARGET_FILE_DIR:aipy_pylib_system>)
+                       $<TARGET_FILE_DIR:aipy_pylib_system>
+                       # 第四个参数只有 os.dll 用：AiZipKernel.dll 所在目录。
+                       # 其它库会忽略多余的位置参数。
+                       ${AIPY_AIZIP_KERNEL_DIR})
     endforeach()
 
     # 每份示例的链接都是**恰好**按需的：字节码里的扩展表 == 产物注册节。

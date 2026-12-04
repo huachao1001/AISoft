@@ -498,7 +498,8 @@ void TreeView::onRowPressed(int row, int windowX, int windowY) {
     invalidate();
     if (onSelect) onSelect(Value(static_cast<long long>(selected)));
   }
-  if (hasChildren(index)) toggleRow(index);
+  // 点行只选中、不折叠时，折叠只能由箭头那一半负责（上面已处理）。
+  if (toggleOnPress && hasChildren(index)) toggleRow(index);
 }
 
 // 松开时什么也不做：树的动作全在按下那一半。必须覆写——基类会按可见行号
@@ -577,6 +578,10 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
   if (name == "dir_suffix") {
     dirSuffix = value.isNone() ? std::string() : value.toString();
     rebuildRows();
+    return true;
+  }
+  if (name == "toggle_on_press") {
+    toggleOnPress = value.toBool();
     return true;
   }
   if (name == "items") {

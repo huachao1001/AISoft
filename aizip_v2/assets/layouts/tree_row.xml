@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  左侧目录树的一行：文件夹图标 + 名字。
+
+  ── 缩进与折叠箭头为什么不在这里 ──
+  `TreeView` 自己按行首空格算层级，并在行视图左侧画箭头与缩进（见
+  treeview.cpp 的 `rowLead`）。模板只描述「一项长什么样」，拿不到层级，
+  写进来就得自己算缩进，而算错的表现是「某几层对不齐」。
+
+  ── icon 宽度固定 ──
+  它必须与树的箭头格（`chevronSlot()`）接上，否则文字起点会跟着图标宽度
+  漂。18 与 row_height=30 协调：上下各留 6px。
+-->
+<LinearLayout orientation="horizontal" width="match" height="match"
+              gap="6" align="center">
+
+  <ImageView id="treeIcon" width="18" height="18" fit="contain"/>
+
+  <TextView id="treeName" text="" width="match" height="match"
+            font_size="13" ellipsis="true" text_align="0"/>
+
+</LinearLayout>

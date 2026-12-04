@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  安装界面：结构固定，文字与图标全部来自安装包清单。
+
+  三页叠在同一个窗口里，用可见性切换，不给每一步各开一个窗口——窗口会闪、
+  会跳位置，而用户看到的本来就是同一个任务。
+
+  颜色一律写十六进制：本库的 XML 属性走 `View::setProperty`，主题角色名
+  （如 `dialogBg`）不会被识别，解析失败等于「不画」。主题色由控件默认值给。
+
+  ── 版面 ──
+  窗口走「宽而矮」：安装向导要读的是路径，横向空间比纵向值钱。
+  纵向只有三段：头部（固定）→ 内容（吃掉剩余）→ 按钮条（固定）。
+
+  ── 交叉轴对齐不是文字对齐 ──
+  `LinearLayout` 的 `align` 作用于**交叉轴**：竖排容器上写 `align="center"`
+  会把每个子视图水平居中。想左对齐就别写它（默认就是 start），需要让一行
+  文字居中时用 `textAlign`。
+-->
+<LinearLayout orientation="vertical" paddingLeft="20" paddingRight="20"
+              paddingTop="16" paddingBottom="16" spacing="12" background="#F0F7FC">
+
+  <!-- 头部：三页共用。图标 + 标题 + 说明，视觉上是同一个程序。 -->
+  <LinearLayout orientation="horizontal" height="56" spacing="12">
+    <ImageView id="logo" width="52" height="52" fit="contain"/>
+    <LinearLayout orientation="vertical" width="match" spacing="2">
+      <TextView id="title" width="match" height="26" font_size="16" bold="true"
+                foreground="#202020"/>
+      <TextView id="description" width="match" height="20" foreground="#666666"/>
+    </LinearLayout>
+  </LinearLayout>
+
+  <!-- ===== 第一页：选择安装目录 ===== -->
+  <LinearLayout id="configPage" orientation="vertical" width="match" weight="1" spacing="10">
+
+    <!-- 目录一行：标签 + 输入框 + 浏览按钮。
+         输入框吃剩余宽度（width="match"），两个定宽的邻居由布局先扣掉，
+         所以浏览按钮始终落在右边界之内。 -->
+    <LinearLayout orientation="horizontal" height="36" spacing="10">
+      <TextView id="dirLabel" text="安装到" width="56" height="36" textAlign="right"
+                foreground="#666666"/>
+      <InputBox id="dir" width="match" height="36" padding="8"/>
+      <Button id="btnBrowse" text="浏览..." style="outline" width="72" height="36"/>
+    </LinearLayout>
+
+    <!-- 空白只用来把目录行与按钮条分开，不参与居中。 -->
+    <View width="match" height="1" weight="1"/>
+
+    <LinearLayout orientation="horizontal" height="36" spacing="10">
+      <View width="match" weight="1"/>
+      <Button id="btnCancel" text="退出" style="outline" width="96" height="36"/>
+      <Button id="btnInstall" text="安装" style="primary" width="96" height="36"/>
+    </LinearLayout>
+  </LinearLayout>
+
+  <!-- ===== 第二页：进度 ===== -->
+  <LinearLayout id="progressPage" orientation="vertical" width="match" weight="1" spacing="10">
+
+    <TextView id="progressText" width="match" height="20" foreground="#666666"/>
+    <ProgressBar id="bar" width="match" height="12"/>
+
+    <View width="match" height="1" weight="1"/>
+
+    <!-- 进度页不给按钮：安装已经跑起来，中途关闭只会留下半装状态。
+         留一个等高占位，三页切换时高度一致，窗口不跳。 -->
+    <View width="match" height="36"/>
+  </LinearLayout>
+
+  <!-- ===== 第三页：完成 ===== -->
+  <LinearLayout id="donePage" orientation="vertical" width="match" weight="1" spacing="10">
+
+    <TextView id="doneText" width="match" height="48" foreground="#202020"/>
+
+    <View width="match" height="1" weight="1"/>
+
+    <LinearLayout orientation="horizontal" height="36" spacing="10">
+      <View width="match" weight="1"/>
+      <Button id="btnOpen" text="打开程序" style="outline" width="110" height="36"/>
+      <Button id="btnFinish" text="完成" style="primary" width="110" height="36"/>
+    </LinearLayout>
+  </LinearLayout>
+
+</LinearLayout>

@@ -77,8 +77,16 @@ std::vector<std::string> targetNames();
 // 加一项（或覆盖同名项）。`id` 只能含字母、数字、下划线、点与连字符——
 // 它会变成注册表键名，空格和斜杠会让键路径分叉。
 // 返回空串表示成功，否则是可读原因。
+//
+// `appliesTo` 非空时写成 `AppliesTo` 值（AQS 查询），由外壳在弹菜单那一刻
+// 求值，决定这一项显示还是隐藏。原版 AiZip 的动态菜单靠 `IContextMenu`
+// 扩展做到「压缩包上只显示解压、普通文件上只显示压缩」；静态动词没有扩展
+// DLL，`AppliesTo` 是唯一能做到同一件事的机制。
+//
+// 空串表示「总是显示」（与不写这个值等价）。
 std::string addEntry(const std::string& id, const std::string& label,
-                     const std::string& command, const std::string& target);
+                     const std::string& command, const std::string& target,
+                     const std::string& appliesTo);
 
 // 删掉一项。不存在也算成功（幂等）。
 std::string removeEntry(const std::string& id, const std::string& target);
@@ -88,6 +96,14 @@ bool hasEntry(const std::string& id, const std::string& target);
 
 // 读回一项的菜单文字（空表示不存在）。
 std::string labelOf(const std::string& id, const std::string& target);
+
+// 读回一项的 `AppliesTo` 条件（空表示「总是显示」）。
+//
+// 单独暴露它的理由与 `labelOf` 相同：菜单是否按文件类型分组是**脚本层的
+// 决定**，而注册表里写成什么样只有读回来才能验。只验「装了 6 项」时，
+// 一个漏掉 `AppliesTo` 的实现照样全绿，而用户看到的是「所有文件上都有
+// 解压项」。
+std::string appliesToOf(const std::string& id, const std::string& target);
 
 // 枚举某个目标下**由本库登记**的全部项 id。
 //

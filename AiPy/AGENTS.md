@@ -120,6 +120,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
 | `src/libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
 | `src/libs/os_shellmenu` | `os.shellmenu` | 资源管理器右键菜单加项 |
+| `src/libs/os_filedialog` | `os.filedialog` | 系统文件对话框、资源管理器定位 |
 | `src/libs/ui` | `ui` | 属性驱动的自绘界面（View 树 + 原生窗口） |
 
 **路径/换行/错误描述的共用层不在这个目录里**，它在 `src/fsutil.cpp` +
@@ -1798,6 +1799,86 @@ os.shellmenu.remove("myzip")
 这条是踩出来的：第一版只删 `<id>`，`aipy_lib_os_shellmenu` 的
 「删完之后 `*\shell` 这个空壳也被清掉」当场红。
 
+### `os.filedialog`：系统文件对话框，不自己画文件浏览器
+
+```python
+import os.filedialog
+path  = os.filedialog.open("打开压缩包", ["压缩包", "*.zip;*.7z", "所有文件", "*.*"], "", False)
+paths = os.filedialog.open("选几个文件", [], "", True)      # 多选 → 列表
+dest  = os.filedialog.save("导出为", [], "", "a-export.zip")
+dir   = os.filedialog.folder("选一个目录", "")
+seen  = os.filedialog.reveal("C:\\out\\a.zip")                # 打开所在目录并选中
+```
+
+**三个「让用户挑路径」加一个「指给用户看」。** 前三个走 `GetOpenFileNameW` /
+`GetSaveFileNameW`；`reveal` 走 `SHOpenFolderAndSelectItems`（打开父目录并把
+目标高亮）。四者没有共用一行代码，但对脚本作者是同一件事：本程序产出了一个
+文件，现在要让用户选一个、或者看见它。分到两个模块里，写代码的人得记两个名字。
+
+**不用 `IFileDialog`（COM 版）。** `GetOpenFileNameW` 是老 API，但它不需要
+COM 初始化。AiPy 的交付模型是「一个 exe」，在没有 `CoInitialize` 的进程里调
+`IFileDialog` 得到 `CO_E_NOTINITIALIZED`——症状是「点按钮没反应」，没有任何
+错误消息（与 WIC 那一节同一个坑）。
+
+**选目录也用 `GetOpenFileNameW`，不用 `SHBrowseForFolder`。** 后者是 Win95
+时代的选择框：一棵树、点一下只选中不进去、外观与现在的资源管理器完全不同。
+`OFN_PICKFOLDERS`（`0x00200000`，SDK 里没有公开宏名）用的是同一个系统对话框。
+
+**过滤器是列表、成对出现**（名称、模式、名称、模式…）。不用
+`"文本文件|*.txt"` 那种分隔串：路径里本来就可能出现 `|`，那种写法要求一套
+转义规则，而本语言没有 `%` 格式化、没有反转义，规则表达不出来。元素个数是
+奇数时最后那个名字丢掉——留着的话 Windows 会把下一个名字当模式用。
+
+**返回值约定**：前三个取消时返回 `None`（取消不是错误，写成错误会让每个调用点
+都要判一次）；`reveal` 返回 `True`/`False`（它是一个动作，没有「取消」这第三种
+状态）。`open(multi=True)` 返回列表，单选返回一串——返回类型由那个参数决定，
+而不是让单选也包一层列表逼调用方写 `for`。
+
+**别让这个库的 `open` 和 `fs` 的裸名 `open` 撞上。** `fs` 用
+`AIPY_PYLIB_BUILTIN(fs, open, open)` 把 `open` 注册成**裸名**（脚本里直接写
+`open(p)`）。链接器早先按短名记「脚本用到了哪些裸名」，于是脚本里只要出现
+`open(...)`，就会给每个模块里叫 `open` 的函数都加一条
+`/INCLUDE:aipy_<模块>_bare_open`——`os.filedialog` 也有一个叫 `open` 的普通
+函数，于是去找 `aipy_os_filedialog_bare_open`，那个符号不存在，报 LNK2001，
+而错误里只有符号名，完全看不出根因。
+
+现在记成 `模块.函数`（`fs.open`），只在**那个模块**点它的裸名注册项。
+`aipy_lib_os_filedialog` 有一条专门的用例：同一个脚本里既写裸名 `open(...)`、
+也写 `os.filedialog.reveal(...)`，要求打包成功且两个模块都被链进来。
+
+### 函数里的绑定目标：`for` / `with ... as` / `except ... as` 也是局部量
+
+```python
+def inner():
+    for x in [100, 200]: ...     # x 是本函数的局部量
+
+def outer():
+    for x in [1, 2]:             # 同样的 x，另一个函数的局部量
+        inner()
+        print(x)                 # 实测曾打印 200（CPython 是 1、2）
+```
+
+**函数里的名字靠预扫描占局部槽**（见 `scope.cpp` 文件头）。预扫描原来只认
+`x = ...` 这一类赋值，于是 `for` 的循环变量、`with ... as` 的名字、
+`except ... as` 的名字被当成模块级变量写进**全局槽**——两个函数各用一个同名
+循环变量时开始互相踩。单线程、只用一个函数时完全看不出来，这正是它藏得住的
+原因。
+
+**「占局部槽」与「漏写 global 的检查」是两条判据，覆盖范围故意不同。**
+`for i in ...` 撞上模块级 `i` 是正常写法（`with open(p) as f` 更是），把它们
+也纳入漏写 global 的检查会误伤每一个脚本——库自己的示例第一个打包不过。
+所以分成 `collectBindings`（占槽，含全部绑定）与 `collectAssigned`（检查，
+只含普通赋值）。混成一个函数的后果我在修的时候实测到了。
+
+**模块级预扫描仍然只收普通赋值。** 模块级 `nameStore` 本来就按需 `globalSlot`，
+不需要提前占位；把 `for` 目标收进来会让 `for a, b in ...` 的槽号提前，字节码
+随之改变——而「单文件脚本与改动之前逐字节相同」那条承诺会破
+（`aipy_compiler_parity` 当场红）。
+
+判据是 `tests/scripts/scope_binding.py`：三种绑定各让两个函数用同一个名字、
+其中一个调用另一个，逐变量与 CPython 对拍。
+
+
 ## 铁律十二：`dist/` 是发布目录，不是构建目录
 
 `dist/` 里的每一样东西都是「拿到它就能用」的成品。判据只有一句：
@@ -1904,6 +1985,7 @@ cd build && ctest --output-on-failure
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
 | `aipy_lib_os_shellmenu` | `os.shellmenu`：函数级按需、三个目标各归其位、注册表能干净撤销（连 `*\shell` 空壳也清掉） |
+| `aipy_lib_os_filedialog` | `os.filedialog`：函数级按需（只调 reveal 不链三个对话框）、参数不够返回空值、裸名 `open` 与本库 `open` 同名共存 |
 | `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、回收视图（列表 / 树 / 网格 / 适配器基类 / 选中底色不错行）、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |

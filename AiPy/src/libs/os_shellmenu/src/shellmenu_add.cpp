@@ -18,7 +18,8 @@ namespace aipy {
 namespace os_shellmenu {
 
 std::string addEntry(const std::string& id, const std::string& label,
-                     const std::string& command, const std::string& target) {
+                     const std::string& command, const std::string& target,
+                     const std::string& appliesTo) {
   const std::string error = validateId(id);
   if (!error.empty()) return "invalid id '" + id + "': " + error;
 
@@ -51,6 +52,19 @@ std::string addEntry(const std::string& id, const std::string& label,
 
   std::string failure = winreg::writeString(key, std::string(), label);
   if (!failure.empty()) return failure;
+
+  // ── AppliesTo：按文件类型显示 / 隐藏 ──
+  //
+  // 写空串要显式删掉旧值：同一个 id 先按「总是显示」装过、再改成带条件的，
+  // 留着旧的 `AppliesTo` 会让新条件不生效；反过来（去掉条件）时留着它会让
+  // 菜单项在普通文件上永远不出现，而脚本那边看不出任何异常。
+  if (appliesTo.empty()) {
+    failure = winreg::deleteValue(key, std::string("AppliesTo"));
+  } else {
+    failure = winreg::writeString(key, std::string("AppliesTo"), appliesTo);
+  }
+  if (!failure.empty()) return failure;
+
   failure = winreg::writeString(key + "\\command", std::string(), command);
   if (!failure.empty()) return failure;
 

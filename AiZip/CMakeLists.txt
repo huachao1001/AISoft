@@ -213,7 +213,7 @@ add_custom_command(TARGET aizip_setup_stage POST_BUILD
 )
 
 aiinstaller_add_package(
-  INSTALLER AiSetup
+  INSTALLER "${AISETUP_INSTALLER_EXE}"
   MANIFEST  "${AIZIP_SETUP_MANIFEST}"
   ROOT      "${AIZIP_SETUP_ROOT}"
   OUTPUT    "${AIZIP_SETUP_OUTPUT}"

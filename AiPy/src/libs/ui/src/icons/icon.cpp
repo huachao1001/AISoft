@@ -81,6 +81,37 @@ void appendChevronRight(Path* path) {
   path->lineTo(9.5f, 17.5f);
 }
 
+// 带拐弯的上箭头（「上一级」）。形状是资源管理器的「向上一层」：
+// 一根竖杆从底部升到顶部，在顶处向左拐出，箭头头朝左。
+//
+// ── 为什么不用直的向上箭头 ──
+// 直箭头在 18px 下与树里的折叠箭头（chevron）撞车，用户会以为那是「收起」。
+// 拐弯的箭头只有「回上一层目录」这一个含义，形状本身就把语义说清了。
+//
+// 网格 24×24，墨迹横向落在 6..17：竖杆略偏右，给左指的箭头头留出空间，
+// 整体重心才在中间。
+void appendArrowUp(Path* path) {
+  // 竖杆：从底部升到顶部拐点
+  path->moveTo(17.0f, 19.5f);
+  path->lineTo(17.0f, 5.0f);
+  // 顶部向左拐：横杆
+  path->lineTo(7.5f, 5.0f);
+  // 左指箭头头
+  path->moveTo(11.5f, 1.0f);
+  path->lineTo(7.5f, 5.0f);
+  path->lineTo(11.5f, 9.0f);
+}
+
+// 直向左箭头：导航条的「返回」。原版是 `IconId::kArrowBack`（0xE72B），
+// 有系统字形时走字体，这份几何只是没装图标字体时的兜底。
+void appendArrowBack(Path* path) {
+  path->moveTo(20.0f, 12.0f);
+  path->lineTo(4.5f, 12.0f);
+  path->moveTo(10.5f, 5.5f);
+  path->lineTo(4.0f, 12.0f);
+  path->lineTo(10.5f, 18.5f);
+}
+
 void appendCheck(Path* path) {
   path->moveTo(5.5f, 12.5f);
   path->lineTo(9.5f, 16.5f);
@@ -162,8 +193,47 @@ void appendDocument(Path* path) {
   path->lineTo(18.0f, 8.0f);
 }
 
+// 「提取」：一个向下的箭头落进托盘——原版 `kExtract` 的语义。
+//
+// 为什么不是「盒子 + 箭头」那种更花的画法：18px 下三条边以内才认得出，
+// 多一笔就糊成一团。这组字形全部按 24 网格设计，实际渲染时按墨迹缩放到
+// 目标框（见 `Icon::drawInto`）。
+void appendExtract(Path* path) {
+  // 箭头：竖线 + 两侧斜边。
+  path->moveTo(12.0f, 4.0f);
+  path->lineTo(12.0f, 14.0f);
+  path->moveTo(8.0f, 10.5f);
+  path->lineTo(12.0f, 14.5f);
+  path->lineTo(16.0f, 10.5f);
+  // 托盘：一条底边 + 两侧短竖线（不闭合，避免与箭头糊在一起）。
+  path->moveTo(4.5f, 16.0f);
+  path->lineTo(4.5f, 19.5f);
+  path->lineTo(19.5f, 19.5f);
+  path->lineTo(19.5f, 16.0f);
+}
+
+// 「全部解压」：托盘 + 两道箭头——原版 `kExtractAll` 的语义。
+//
+// 与 `extract` 的差别是箭头的条数：多一条就够表达「全部」。图标不是
+// 标语，18px 下能分辨的只有「一个箭头」与「两个箭头」这一级区别。
+void appendExtractAll(Path* path) {
+  path->moveTo(9.0f, 4.0f);
+  path->lineTo(9.0f, 12.0f);
+  path->moveTo(6.5f, 9.0f);
+  path->lineTo(9.0f, 12.0f);
+  path->lineTo(11.5f, 9.0f);
+  path->moveTo(15.0f, 4.0f);
+  path->lineTo(15.0f, 12.0f);
+  path->moveTo(12.5f, 9.0f);
+  path->lineTo(15.0f, 12.0f);
+  path->lineTo(17.5f, 9.0f);
+  path->moveTo(4.5f, 16.0f);
+  path->lineTo(4.5f, 19.5f);
+  path->lineTo(19.5f, 19.5f);
+  path->lineTo(19.5f, 16.0f);
+}
+
 void appendSave(Path* path) {
-  // 软盘：右上角切一刀是它的辨识特征
   path->moveTo(5.0f, 5.0f);
   path->lineTo(16.5f, 5.0f);
   path->lineTo(19.0f, 7.5f);
@@ -266,6 +336,18 @@ const Symbol kSymbols[] = {
     {"close", 0xE8BB, &appendClose, false},
     {"chevron-down", 0xE70D, &appendChevronDown, false},
     {"chevron-right", 0xE76C, &appendChevronRight, false},
+    // 「上一级」：**码点写 0，走内置几何**。
+    //
+    // ── 为什么不借系统字形 ──
+    // 树里的折叠箭头用的是 `chevron-*`，而 `E74A`（直向上箭头）会与它撞车。
+    // 这个形状（拐弯的向上箭头）本身就在表达「退回到上一层」。
+    //
+    // 注意：导航条上的**返回按钮**用的是 `arrow-back`（直向左箭头），与这个
+    // 不同——原版 `BreadcrumbBar` 画的是 `IconId::kArrowBack`。两者是两件事：
+    // 一个在工具栏语境里表示「上一层」，一个在导航条里表示「后退」。
+    {"arrow-up", 0, &appendArrowUp, false},
+    // 直向左箭头：原版 `kArrowBack = 0xE72B`，导航条的返回按钮用它。
+    {"arrow-back", 0xE72B, &appendArrowBack, false},
     {"search", 0xE721, &appendSearch, false},
     {"settings", 0xE713, &appendGear, true},
     {"gear", 0xE713, &appendGear, true},
@@ -275,8 +357,29 @@ const Symbol kSymbols[] = {
     {"refresh", 0xE72C, &appendRefresh, false},
     {"home", 0xE80F, &appendHome, false},
     {"folder", 0xE8B7, &appendFolder, false},
+    // `folder-outline`：与 `folder` 同一套几何，但**永远走字形**。
+    //
+    // ── 为什么需要第二个名字 ──
+    // `folder` 会优先问 shell 要那个多色黄色文件夹（列表行里就该是它：
+    // 用户一眼认出「这是文件夹」靠的正是那个颜色）。但首页那个 96×96 的
+    // 大图标必须用字形——位图放大会糊，而且要能按主题着色（位图着不了）。
+    // 一个名字没法同时满足两处，所以分成两个。
+    {"folder-outline", 0xE8B7, &appendFolder, false},
     {"document", 0xE8A5, &appendDocument, false},
     {"save", 0xE74E, &appendSave, false},
+    // 「提取」与「全部解压」的码点**必须与原版 `AiUI::IconId` 一致**，
+    // 否则同一套按钮在两边长得不一样，而按钮文字是对的、只有图形不同
+    // ——那种差异最难被描述成一句话。
+    //
+    //   kExtract     → 0xE8DE
+    //   kExtractAll  → 0xE896
+    //
+    // 早先这两个值写反了（extract 用 0xE896、extract-all 用 0xE8B5），
+    // 于是「提取选中」显示成原版「全部解压」的图形，「全部解压」显示的是
+    // 一个不相干的字形。`fill=false` 只影响无语体时的兜底路径，有系统
+    // 字形时那套几何根本不会被画。
+    {"extract", 0xE8DE, &appendExtract, false},
+    {"extract-all", 0xE896, &appendExtractAll, false},
     {"more", 0xE712, &appendMore, false},
 };
 
@@ -342,6 +445,20 @@ const char* Icon::sourceName() const { return iconSourceName(source_); }
 bool Icon::transparent() const {
   if (source_ != Source::kBitmap || !image_) return false;
   return native::imageHasTransparency(image_.get());
+}
+
+// 读一个像素的颜色。非位图、越界、或平台层读不出来时返回 kNoColor。
+//
+// ── 为什么暴露像素 ──
+//
+// 红蓝互换那类缺陷**骗得过所有状态位**：`source` 是 bitmap、`transparent`
+// 为真、尺寸也对，只有颜色错。而那正是用户唯一会看见的东西。脚本层没有
+// 截图能力，所以「一个指定颜色的像素读回来还是那个颜色」是唯一能钉住它的
+// 判据。
+bool Icon::pixel(int x, int y, std::uint32_t* color) const {
+  if (color == nullptr) return false;
+  if (source_ != Source::kBitmap || !image_) return false;
+  return native::imagePixel(image_.get(), x, y, color);
 }
 
 // ── 造型 ──
@@ -410,7 +527,15 @@ IconPtr Icon::create(const std::string& name, std::string* error) {
   if (name == "folder" || name == "document" ||
       (name.size() > 5 && name.compare(0, 5, "file:") == 0)) {
     const std::string kind = name == "document" ? "file" : name;
-    if (IconPtr shell = Icon::fromImage(native::loadShellIcon(kind, 32))) {
+    // ── 为什么请求 256 而不是 32 ──
+    //
+    // 同一个图标会出现在 18px 的行里，也会出现在 96px 的首页上。取 32 再
+    // 放大到 96，画面上是一团糊；取 256 再缩到两处使用，两处都清楚。
+    //
+    // 「取大的、缩小」是唯一正确方向：缩小有信息损失但每个像素都有依据，
+    // 放大是凭空猜。这条与 `loadShellIcon` 里走 jumbo 图像列表是同一件事
+    // 的两端。
+    if (IconPtr shell = Icon::fromImage(native::loadShellIcon(kind, 256))) {
       shell->name_ = name;
       return shell;
     }

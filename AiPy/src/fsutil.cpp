@@ -5,6 +5,9 @@
 #include "aipy/fsutil.h"
 
 #include <cerrno>
+#include <cstdlib>
+#include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <sys/stat.h>
@@ -100,8 +103,48 @@ std::string reasonOf(int code) {
   }
 }
 
-const char* exceptionTypeOf(int code) {
-  switch (code) {
+// ── 绝对路径 ──
+
+std::string currentDirectory() {
+#if defined(_WIN32)
+  // 先问长度再分配：`MAX_PATH` 对长路径不够，而工作目录完全可能更长。
+  const DWORD needed = GetCurrentDirectoryW(0, nullptr);
+  if (needed == 0) return std::string();
+  std::wstring buffer(static_cast<std::size_t>(needed), L'\0');
+  const DWORD got = GetCurrentDirectoryW(needed, &buffer[0]);
+  if (got == 0 || got >= needed) return std::string();
+  buffer.resize(got);
+  return toNativeUtf8(buffer.c_str());
+#else
+  char buffer[4096];
+  if (getcwd(buffer, sizeof(buffer)) == nullptr) return std::string();
+  return std::string(buffer);
+#endif
+}
+
+std::string absolutePath(const std::string& path) {
+  if (path.empty()) return currentDirectory();
+#if defined(_WIN32)
+  const NativePath wide = toNativePath(path);
+  if (wide.empty()) return path;
+  // GetFullPathNameW 按当前工作目录解析相对路径，并规范化 `.` / `..`。
+  // 返回所需字符数（不含结尾 0）；先问一次再分配。
+  const DWORD needed = GetFullPathNameW(wide.c_str(), 0, nullptr, nullptr);
+  if (needed == 0) return path;
+  std::vector<wchar_t> buffer(static_cast<std::size_t>(needed) + 1, L'\0');
+  const DWORD written = GetFullPathNameW(wide.c_str(), needed + 1,
+                                        buffer.data(), nullptr);
+  if (written == 0) return path;
+  return toNativeUtf8(std::wstring(buffer.data(), written));
+#else
+  if (!path.empty() && path[0] == '/') return path;
+  char buffer[4096];
+  if (realpath(path.c_str(), buffer) == nullptr) return path;
+  return std::string(buffer);
+#endif
+}
+
+const char* exceptionTypeOf(int code) {  switch (code) {
     case ENOENT:
       return "FileNotFoundError";
     case EACCES:

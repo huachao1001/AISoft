@@ -66,7 +66,7 @@ bool CodeGen::nameRead(const std::string& name, const Node& node) {
     const auto it = aliasToGlobal_.find(name);
     if (it != aliasToGlobal_.end()) {
       emit("LOAD_GLOBAL", node);
-      emitU16(globalSlot(it->second));
+      emitU16(qualifiedSlot(it->second));
       return true;
     }
   }
@@ -143,13 +143,13 @@ bool CodeGen::expr(const Node& node) {
       // 全局槽。作为表达式读走这条，不需要运行期有「模块对象」这个东西——
       // 这也是本地模块不需要 VM 改动的全部原因。
       {
-        const std::string chain = dottedName(node);
+        const std::string chain = expandModuleAliases(dottedName(node));
         const std::size_t dot = chain.rfind('.');
         if (dot != std::string::npos) {
           const std::string owner = chain.substr(0, dot);
           if (modules_.count(owner) != 0) {
             emit("LOAD_GLOBAL", node);
-            emitU16(globalSlot(chain));
+            emitU16(qualifiedSlot(chain));
             return true;
           }
           // `from m import X` 之后 `X.attr`？X 是实例时走下面的通用路径；
@@ -790,7 +790,7 @@ bool CodeGen::call(const Node& node) {
           return failAt(diag::keywordArguments(), node);
         }
         emit("LOAD_GLOBAL", node);
-        emitU16(globalSlot(alias->second));
+        emitU16(qualifiedSlot(alias->second));
         for (std::size_t i = 0; i < total; ++i) {
           if (!expr(*node.children[1 + i])) return false;
         }
@@ -944,7 +944,7 @@ bool CodeGen::call(const Node& node) {
     //   2. 点分边界上的前缀匹配（`import os` 之后写 `os.path.exists`）
     // 第 2 条是 CPython 的真实行为：`import os` 之后 `os.path` 就可用，
     // 不需要单独 import 子模块。
-    const std::string receiverName = dottedName(receiver);
+    const std::string receiverName = expandModuleAliases(dottedName(receiver));
     // ── 本地模块：`import shop.model` 之后 `shop.model.make(1)` ──
     //
     // 与下面 pylib 那条长得一样，但走的是 CALL（表号）而不是 CALL_EXT：
@@ -962,7 +962,7 @@ bool CodeGen::call(const Node& node) {
           return failAt(diag::keywordArguments(), node);
         }
         emit("LOAD_GLOBAL", node);
-        emitU16(globalSlot(qualified));
+        emitU16(qualifiedSlot(qualified));
         for (std::size_t i = 0; i < total; ++i) {
           if (!expr(*node.children[1 + i])) return false;
         }

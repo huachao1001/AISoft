@@ -227,7 +227,22 @@ class CodeGen {
   int constIndexOfBytes(const std::string& value);
   int constIndexOfEllipsis();
   int globalSlot(const std::string& name);
+  // 读一个**已经带模块前缀**的全局名（`from m import X` 里的 `m.X`）。
+  //
+  // 不能直接用 globalSlot：它会再拼一次当前模块前缀，于是依赖模块里的
+  // `from a import X` 变成 `b.a.X`——一个从未被赋值的槽，读出来是 None。
+  // 症状是「这个类型没有方法 X（接收者是 None）」或 `'NoneType' object is
+  // not callable`，而报错指向调用点。主模块前缀为空时两条完全一样，
+  // 所以这个缺陷只在「依赖模块内部再 import」时露头。
+  int qualifiedSlot(const std::string& name);
   int functionIndex(const std::string& name) const;
+  // 把点分名开头的模块别名换成真实模块名：`import shop.model as m` 之后
+  // `m.make` 要解析成 `shop.model.make`。没有别名时原样返回。
+  //
+  // 只换**第一段**且只换一次：`m` → `shop.model`，`m.deep.x` →
+  // `shop.model.deep.x`。别名不会互相指向（`import a as b` 之后再
+  // `import b as c` 在本地模块里无法表达），所以不必迭代到不动点。
+  std::string expandModuleAliases(const std::string& chain) const;
   // 不做「被装饰就跳过」过滤的原始查表：装饰器应用处要拿到真正的函数号。
   int rawFunctionIndex(const std::string& name) const;
 
@@ -244,6 +259,12 @@ class CodeGen {
   // 按 `ast.walk` 的 BFS 顺序收集赋值目标：槽号顺序取决于它，
   // 换个遍历顺序就会产出不同的字节码。
   void collectAssigned(const Node& node, bool selfNames,
+                       std::vector<std::pair<std::string, const Node*>>* out)
+      const;
+  // 与 collectAssigned 同形，但把 `for` 变量、`with ... as`、`except ... as`
+  // 也算进来。它只用于**占局部槽**；漏写 global 的检查仍用 collectAssigned
+  // ——两条判据的覆盖范围故意不同，见 scope.cpp 里 bindingTargets 的注释。
+  void collectBindings(const Node& node, bool selfNames,
                        std::vector<std::pair<std::string, const Node*>>* out)
       const;
 
@@ -401,6 +422,15 @@ class CodeGen {
   // 别名里哪些指向**类**。`from shop.model import Point` 之后 `Point(1, 2)`
   // 要走 INSTANTIATE，而不能当成函数或扩展调用。
   std::set<std::string> aliasClasses_;
+  // 模块别名 → 真实模块名：`import shop.model as m` 写的是
+  // `moduleAliases_["m"] = "shop.model"`。
+  //
+  // 与 aliasToGlobal_ 是两件事：那张表记「这个短名对应哪个全局槽」，而
+  // 本地模块**没有**「模块对象」这样的槽——`shop.model` 只是个名字前缀。
+  // 把 `m` 也塞进 aliasToGlobal_ 会让 `m` 读成一个不存在的全局槽（运行期
+  // 得到 None），然后 `m.Thing()` 在那上面取属性。所以模块别名单独一张表，
+  // 由 dottedName 的解析方展开成真实模块名。
+  std::map<std::string, std::string> moduleAliases_;
   // pylib 的短名 → 限定名。`from os.fileassoc import register` 之后
   // `register(...)` 要编成 `os.fileassoc.register` 的 CALL_EXT，
   // 而不是一个叫 register 的裸名（裸名表里没有它）。

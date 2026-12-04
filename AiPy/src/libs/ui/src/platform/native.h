@@ -65,6 +65,17 @@ void frameInsets(void* handle, int* left, int* top, int* right, int* bottom);
 void setTitle(void* handle, const std::string& utf8Title);
 void invalidate(void* handle);
 
+// 处理当前排队的窗口消息，不阻塞。
+//
+// ── 为什么需要它 ──
+// 解压/压缩这类长任务是**同步**跑的：脚本在回调里阻塞，消息循环根本轮不到
+// 派发 `WM_PAINT`，于是进度框连"显示出来"都做不到——更别说进度条在动。
+// 每推进一轮就调一次这里，把 `WM_PAINT` 与取消按钮的点击消化掉。
+//
+// ── 为什么不是"跑到 WM_QUIT" ──
+// 那是 `runLoop`。这里必须**立即返回**，否则阻塞任务永远回不到自己的循环。
+void processMessages(void* handle);
+
 // 窗口动作
 void toggleMaximize(void* handle);
 void minimize(void* handle);
@@ -164,9 +175,12 @@ Size imageSize(const Image* image);
 // 看是「图标贴了一张黑底」，而 `source` 仍然是 `bitmap`、尺寸也对，脚本侧
 // 完全看不出。有了这一条，「透明区真的透明」就有了与渲染无关的判据。
 bool imageHasTransparency(const Image* image);
-
-// ── 系统外壳图标 ──
+// 读一个像素的颜色（ARGB）。越界或不是位图时返回 false。
 //
+// 存在的理由与 `imageHasTransparency` 同一条：颜色通道错位（红蓝互换）
+// 骗得过所有状态位，只有真的读一个像素能证明「读进来的颜色没被改过」。
+bool imagePixel(const Image* image, int x, int y, std::uint32_t* color);
+// ── 系统外壳图标 ──
 // `folder` 是资源管理器里那个**黄色文件夹**，`file` / `file:<ext>` 是按扩展名
 // 关联的文件类型图标（`.py` 与 `.svg` 长得不一样）。它们只能问 shell 要
 // （`SHGetFileInfoW`），拿回来是一张位图——字形做不出黄色文件夹，而那种

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  列表的一行：图标 + 名称 + 类型 + 大小 + 修改时间。
+
+  ── 图标与名称在同一个格子里 ──
+  原版列表的图标是「名称那一格里的前置图标」（`style.iconSize = 18`,
+  `style.padX = 16`），不是独立的一列。分成两列会多出一段固定宽度，
+  而图标与文字之间那段缝本该由 `icon_gap` 决定。
+
+  ── 列宽必须与 main.xml 的表头逐项相等 ──
+  110 / 100 / 160 这三个数字在两处各写一遍，改一处就必须改另一处。
+  这不是疏忽：ui 的 list 不支持列定义，表头是另一个独立容器，没有共享
+  宽度的机制。所以判断「有没有对齐」只能靠读 bounds——测试里就是那么做的。
+
+  ── 名称列用 weight 吃剩余 ──
+  固定宽度会让窗口放大后右边留一片空白，而名称恰恰是最需要宽度的那一列。
+-->
+<LinearLayout orientation="horizontal" width="match" height="match"
+              paddingLeft="12">
+
+  <!-- 名称格用 weight 吃剩余宽度。
+
+       ── 为什么不能同时写 width="match" ──
+       `match` 在主轴上是「吃掉其余兄弟剩下的空间」，它与 weight 走同一条
+       分配路径（见 group.cpp 的 `totalWeight` 那段）。两个都写时名称格会
+       把整行吃满，右边三列被挤到窗口外——画面上是「表头只剩名称」，而
+       列宽参数一个个都对，很容易去查错地方。 -->
+  <TextView id="name" text="" weight="1" height="match"
+            font_size="13" ellipsis="true" text_align="0"
+            icon_size="22" icon_gap="12" icon_placement="left"/>
+
+  <TextView id="type" text="" width="110" height="match" font_size="13"
+            text_align="0" ellipsis="true"/>
+
+  <TextView id="size" text="" width="100" height="match" font_size="13"
+            text_align="2" ellipsis="true"/>
+
+  <TextView id="mtime" text="" width="160" height="match" font_size="13"
+            text_align="2" ellipsis="true"/>
+
+</LinearLayout>

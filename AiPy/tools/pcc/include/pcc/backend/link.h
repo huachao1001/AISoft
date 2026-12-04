@@ -60,11 +60,16 @@ std::vector<ModuleFunctions> groupExtensions(
 //
 // `scratchDir` 用来放从 `.pylib` 解出来的原生库：链接器只接受文件路径。
 // 为空时退回 libraryDir（调用方应当总是给一个临时目录）。
+//
+// `resourceFile` 是预先写好的 `.res`（图标 + 版本信息），空串表示不带。
+// 链接器把 `.res` 与 `.obj` 同等对待，所以它只是命令行上的一个输入——
+// 不需要改 PE 节表。
 bool relink(const std::string& buildDir, const std::string& libraryDir,
             const std::vector<std::string>& modules,
             const std::string& output,
             const std::vector<std::string>& extensions, LinkResult* result,
             std::string* error, const std::string& scratchDir,
-            Subsystem subsystem = Subsystem::Console);
+            Subsystem subsystem = Subsystem::Console,
+            const std::string& resourceFile = {});
 
 }  // namespace pcc

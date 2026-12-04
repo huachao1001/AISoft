@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  进度对话框：一条大进度条 + 叠在上面的两行文字与关闭按钮。
+
+  ── 为什么根是 FrameLayout ──
+  进度条要铺满整块，文字与按钮叠在它上面。LinearLayout 会把子视图排队，
+  叠不了。FrameLayout 的子视图按各自的 x/y 落位，正是这里要的。
+
+  ── 为什么没有标题栏 ──
+  原版就是这样：整窗就是一条进度条，靠深浅两色拉开对比。所以这个 overlay
+  不带卡片、不带圆角，直接铺在窗口内容之上。
+-->
+<FrameLayout width="match" height="match" align="center">
+
+  <!-- 遮罩：进度期间不允许点到下面的东西 -->
+  <View id="mask" width="match" height="match" background="#66000000"/>
+
+  <FrameLayout width="560" height="176" background="#EEF2F8" borderRadius="6">
+
+  <!-- 铺满整块的进度条：轨道极浅、填充稍深，文字叠在上面仍然清楚 -->
+    <ProgressBar id="bar" width="match" height="match" value="0" track_height="0"
+                 track_color="#EDF2FB" fill_color="#BFD3F7"/>
+
+    <!-- 叠在进度条上的内容：左侧文字撑满余量，右侧关闭按钮 -->
+    <LinearLayout orientation="horizontal" width="match" height="match"
+                  paddingLeft="34">
+
+      <LinearLayout orientation="vertical" weight="1" height="wrap" align="center"
+                    paddingRight="12">
+
+        <!-- 主行：动作 + 文件名 -->
+        <TextView id="file" width="match" height="46" bold="true" font_size="20"
+                  text_align="1"/>
+        <!-- 副行：百分比与大小 -->
+        <TextView id="detail" width="match" height="34" marginTop="8"
+                  font_size="14" text_align="1"/>
+      </LinearLayout>
+
+      <Button id="btnCancel" icon="close" icon_placement="only" width="58"
+              height="52" icon_size="16"/>
+    </LinearLayout>
+
+  </FrameLayout>
+
+</FrameLayout>

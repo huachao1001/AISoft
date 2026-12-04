@@ -67,6 +67,13 @@ std::string labelOf(const std::string& id, const std::string& target) {
   return winreg::readString(prefix + "\\shell\\" + id, std::string());
 }
 
+std::string appliesToOf(const std::string& id, const std::string& target) {
+  if (!validateId(id).empty()) return std::string();
+  const std::string prefix = targetKey(target);
+  if (prefix.empty()) return std::string();
+  return winreg::readString(prefix + "\\shell\\" + id, std::string("AppliesTo"));
+}
+
 std::vector<std::string> entriesOf(const std::string& target) {
   const std::string prefix = targetKey(target);
   if (prefix.empty()) return {};

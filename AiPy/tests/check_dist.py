@@ -246,6 +246,102 @@ def check_merged_archive(dist, failures):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def check_exe_resources(dist, failures):
+    """`--icon` / `--version` 真的写进了产物。
+
+    ── 为什么必须验产物而不是验退出码 ──
+    `.res` 是链接器的输入，而链接器**不校验它的内部结构**：格式写错时它会
+    把整份数据搬进 `.rsrc`，链接成功、图标却不显示。所以判据只能是「产物
+    里有没有 `.rsrc` 节」+「版本号读出来对不对」。
+
+    ── 为什么版本号是最强的那条 ──
+    图标只能验「有 `.rsrc`」，而版本信息是结构化数据：能按字段读出来，就
+    证明整条 `.res`（头、条目、对齐）都被 CVTRES 正确解析了。图标组的偏移
+    错一格时版本号仍然能读对，所以两条一起验。
+    """
+    print()
+    print('=== 打包时写入图标与版本 ===')
+    work = tempfile.mkdtemp(prefix='aipy_res_')
+    try:
+        for name in os.listdir(dist):
+            source = os.path.join(dist, name)
+            target = os.path.join(work, name)
+            if os.path.isdir(source):
+                shutil.copytree(source, target)
+            else:
+                shutil.copy2(source, target)
+
+        # 造一份最小 .ico（1 张 1x1 的 32bpp 位图）。
+        icon = os.path.join(work, 'app.ico')
+        _write_tiny_ico(icon)
+
+        script = os.path.join(work, 'probe.py')
+        with io.open(script, 'w', encoding='utf-8', newline='\n') as handle:
+            handle.write('print("hello")\n')
+        exe = os.path.join(work, 'probe.exe')
+        built = run([os.path.join(work, 'pcc.exe'), '--exe', script, exe,
+                     '--lib-dir', work, '--icon', icon,
+                     '--version', '3.4.5.6', '--description', 'Probe'])
+        if built.returncode != 0:
+            failures.append('带资源的打包失败：%s'
+                            % (built.stderr.strip() or built.stdout.strip()))
+            print('  ✗ 打包失败')
+            return
+
+        with open(exe, 'rb') as handle:
+            image = handle.read()
+        if b'.rsrc' not in image:
+            failures.append('产物里没有 .rsrc 节（图标/版本没写进去）')
+            print('  ✗ 没有 .rsrc 节')
+            return
+        print('  ✓ 产物里有 .rsrc 节')
+
+        # 版本号在产物里是以 UTF-16 存的 `FileVersion` 值。
+        marker = '3.4.5.6'.encode('utf-16-le')
+        if marker not in image:
+            failures.append('产物里找不到版本号 3.4.5.6')
+            print('  ✗ 版本号没写进去')
+        else:
+            print('  ✓ 版本号 3.4.5.6 在产物里')
+
+        # 不带资源时产物必须**没有** `.rsrc`：那条路径要和以前一字不差。
+        plain = os.path.join(work, 'plain.exe')
+        built = run([os.path.join(work, 'pcc.exe'), '--exe', script, plain,
+                     '--lib-dir', work])
+        if built.returncode != 0:
+            failures.append('不带资源的打包失败：%s'
+                            % (built.stderr.strip() or built.stdout.strip()))
+            print('  ✗ 不带资源的打包失败')
+        else:
+            with open(plain, 'rb') as handle:
+                if b'.rsrc' in handle.read():
+                    failures.append('不带 --icon/--version 时也出现了 .rsrc 节')
+                    print('  ✗ 默认产物多了 .rsrc 节')
+                else:
+                    print('  ✓ 不带资源时没有 .rsrc 节')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _write_tiny_ico(path):
+    """写一张 2x2、32bpp 的 .ico：目录 6 + 1×16，位图是 40 字节头 + 像素 + 掩码。"""
+    import struct
+
+    width = height = 2
+    # BITMAPINFOHEADER：高度写两倍（颜色 + AND 掩码的惯例）。
+    header = struct.pack('<IiiHHIIiiII', 40, width, height * 2, 1, 32, 0,
+                         width * height * 4, 0, 0, 0, 0)
+    pixels = b'\x00\x00\xff\xff' * (width * height)  # BGRA 纯红
+    mask = b'\x00' * (((width + 31) // 32) * 4 * height)
+    bitmap = header + pixels + mask
+
+    directory = struct.pack('<HHH', 0, 1, 1)
+    entry = struct.pack('<BBBBHHII', width, height, 0, 0, 1, 32,
+                        len(bitmap), 22)  # 22 = 6 + 16
+    with open(path, 'wb') as handle:
+        handle.write(directory + entry + bitmap)
+
+
 def check_dist_only_usage(dist, failures):
     """拷到临时目录，只用 dist 打包并运行。"""
     print()
@@ -467,6 +563,7 @@ def main(argv):
     check_layout(dist, failures)
     check_core_archive(dist, failures)
     check_merged_archive(dist, failures)
+    check_exe_resources(dist, failures)
     check_dist_only_usage(dist, failures)
     check_double_click_behavior(dist, failures)
     check_no_developer_prompt(dist, failures)

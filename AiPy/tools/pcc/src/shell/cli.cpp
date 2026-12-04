@@ -7,6 +7,7 @@
 #include "pcc/backend/pack.h"
 #include "pcc/backend/peimage.h"
 #include "pcc/backend/pylib.h"
+#include "pcc/backend/resources.h"
 #include "pcc/codegen/codegen.h"
 #include "pcc/diagnostics.h"
 #include "pcc/frontend/lexer.h"
@@ -392,7 +393,9 @@ std::vector<std::pair<std::string, std::string>> collectResources(
 }
 
 int bundleMain(const std::string& source, const std::string& output,
-               const std::string& buildDir, std::string libraryDir) {
+               const std::string& buildDir, std::string libraryDir,
+               const std::string& iconPath, const std::string& version,
+               const std::string& description) {
   if (!fileExists(source)) {
     std::fprintf(stderr, "cannot find %s\n", source.c_str());
     return 2;
@@ -462,9 +465,27 @@ int bundleMain(const std::string& source, const std::string& output,
   // 该去改哪个开关。
   const Subsystem subsystem =
       program.hasActivity ? Subsystem::Gui : Subsystem::Console;
+
+  // ── 图标与版本信息写成 `.res` ──
+  //
+  // 必须在这里（`relink` 之前）：它是链接器的输入。`iconPath` / `version`
+  // 都由调用方从 `assets/` 里挑——pcc 不替脚本猜哪个文件是图标。
+  std::string resourceFile;
+  if (!iconPath.empty() || !version.empty()) {
+    resourceFile = joinPath(scratch, "app.res");
+    // 描述默认取 exe 文件名：属性对话框里那一行「文件说明」空着比写错好，
+    // 而 exe 名是作者已经决定的那个标识。
+    const std::string label =
+        description.empty() ? baseName(stripExtension(output)) : description;
+    if (!writeResourceScript(resourceFile, iconPath, version, label, &error)) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return 1;
+    }
+  }
+
   LinkResult linkResult;
   if (!relink(buildDir, libraryDir, modules, relinked, program.extensions,
-              &linkResult, &error, scratch, subsystem)) {
+              &linkResult, &error, scratch, subsystem, resourceFile)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
   }
@@ -828,6 +849,9 @@ int runCommandLine(const std::vector<std::string>& args) {
     std::vector<std::string> rest(args.begin() + 1, args.end());
     std::string buildDir;
     std::string libraryDir;
+    std::string iconPath;
+    std::string version;
+    std::string description;
     bool missing = false;
     takeOption(&rest, "--build-dir", &buildDir, &missing);
     if (missing) {
@@ -840,13 +864,39 @@ int runCommandLine(const std::vector<std::string>& args) {
       std::fprintf(stderr, "--lib-dir needs a path\n");
       return 2;
     }
+    // ── 图标与版本信息 ──
+    //
+    // 三个都不给时产物与以前逐字节相同（没有 `.res` 输入）。给图标是
+    // 最常见的那一条：没有它，每个 AiPy 产物在任务栏上都是同一个通用
+    // exe 图标，用户分不清哪个是哪个程序。
+    missing = false;
+    takeOption(&rest, "--icon", &iconPath, &missing);
+    if (missing) {
+      std::fprintf(stderr, "--icon needs a path\n");
+      return 2;
+    }
+    missing = false;
+    takeOption(&rest, "--version", &version, &missing);
+    if (missing) {
+      std::fprintf(stderr, "--version needs a value like 1.2.3.4\n");
+      return 2;
+    }
+    missing = false;
+    takeOption(&rest, "--description", &description, &missing);
+    if (missing) {
+      std::fprintf(stderr, "--description needs a value\n");
+      return 2;
+    }
     if (rest.size() < 2) {
       std::fprintf(stderr,
                    "usage: pcc --exe <script.py> <app.exe> "
-                   "[--build-dir <cmake build dir>] [--lib-dir <pylib dir>]\n");
+                   "[--build-dir <cmake build dir>] [--lib-dir <pylib dir>]\n"
+                   "       [--icon <app.ico>] [--version <1.2.3.4>] "
+                   "[--description <text>]\n");
       return 2;
     }
-    return bundleMain(rest[0], rest[1], buildDir, libraryDir);
+    return bundleMain(rest[0], rest[1], buildDir, libraryDir, iconPath, version,
+                      description);
   }
 
   if (args[0] == "--bundle") {

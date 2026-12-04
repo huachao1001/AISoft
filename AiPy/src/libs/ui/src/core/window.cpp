@@ -78,6 +78,11 @@ void Window::invalidate() {
   if (handle_ != nullptr) native::invalidate(handle_);
 }
 
+void Window::processMessages() {
+  if (handle_ == nullptr) return;
+  native::processMessages(handle_);
+}
+
 void Window::requestLayout() {
   impl_->dirty = true;
   invalidate();
@@ -293,6 +298,18 @@ void Window::dispatchClose() {
     return;
   }
   close();
+}
+
+// 文件拖放：把路径表交给脚本回调。
+//
+// ── 为什么参数是一个列表而不是多次调用 ──
+// 用户框选多个文件一起拖时，系统给的是一条消息带全部路径。拆开的话脚本
+// 无法知道「这是同一批」，而「一并压缩」正是要靠那个判断。
+void Window::dropFiles(const std::vector<std::string>& paths) {
+  if (!onDrop) return;
+  Value::List list;
+  for (const std::string& path : paths) list.push_back(Value(path));
+  onDrop(Value(std::move(list)));
 }
 
 void Window::dispatchResize(int width, int height) {

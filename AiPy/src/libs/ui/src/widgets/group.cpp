@@ -131,6 +131,11 @@ void GroupView::layoutChildren(const Rect& content) {
       // 和 weight 就成了两套互斥的规则，而脚本混用时得到的结果无法预测。
       const float share = child->weight > 0.0f ? child->weight : 1.0f;
       totalWeight += share;
+      // 弹性项自己的外边距也是固定开销，必须先扣掉：分配时算的是「剩下的
+      // 可用空间」，而外边距不属于可用空间。漏扣的症状是这一行总宽超出
+      // 父容器，最右边那个控件（浏览按钮）被右边界裁掉一截——
+      // 看起来像按钮被别的东西压住，其实是整行溢出了。
+      fixedTotal += marginStart + marginEnd;
       plans.push_back(Plan{child, 0, share});
     } else {
       fixedTotal += mainSize + marginStart + marginEnd;

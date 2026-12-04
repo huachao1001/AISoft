@@ -1,0 +1,46 @@
+; AiZipKernel.dll 的导出表。
+;
+; 导出的是**扁平 C ABI**，不是 7-Zip 的 CreateObject：
+; 调用方是脚本（经 AiPy 的 os.dll 按函数指针调用），脚本没有 COM 的
+; 概念，也没有结构体与出参指针的表达能力之外的东西。所以只导出
+; include/aizip_kernel.h 里声明的那些函数，签名全是
+; 「标量 / 宽字符串 / 出参指针 + int 返回值」。
+;
+; 用 .def 而不是 __declspec(dllexport)：7-Zip 的 STDAPI 不含 dllexport，
+; 改它的头会破坏「第三方源码一字不改」这条约定；而本文件里的导出函数
+; 头文件已加 AIZIP_API，两边一起列是为了让导出表能一眼看全。
+LIBRARY AiZipKernel
+EXPORTS
+  aizip_error
+  aizip_version
+  aizip_open
+  aizip_close
+  aizip_needs_password
+  aizip_entry_count
+  aizip_entry_path
+  aizip_entry_is_dir
+  aizip_entry_size
+  aizip_entry_pack_size
+  aizip_entry_encrypted
+  aizip_entry_mtime
+  aizip_entry_crc
+  aizip_entry_has_crc
+  aizip_entry_method
+  aizip_format_name
+  aizip_single_top_dir
+  aizip_is_archive_path
+  aizip_extract_begin
+  aizip_extract_step
+  aizip_extract_cancel
+  aizip_extract_end
+  aizip_extract_set_overwrite
+  aizip_extract_skipped
+  aizip_extract_wrong_password
+  aizip_compress_begin
+  aizip_compress_step
+  aizip_compress_cancel
+  aizip_compress_end
+  aizip_compress_set_level
+  aizip_compress_set_solid
+  aizip_compress_set_format
+  aizip_compress_set_volume

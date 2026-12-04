@@ -23,6 +23,9 @@
 #include <vector>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+
 #include <windows.h>
 #include <shellapi.h>
 #endif
@@ -73,23 +76,97 @@ ConsoleOwnership consoleOwnership() {
 #endif
 }
 
-// Windows 上不带控制台的 GUI 子系统产物没有 stderr 可写；统一走
-// OutputDebugString，命令行下 attach 到父控制台才看得见。
+// 错误一律走标准错误流，**不弹消息框**。
 //
-// 完全没有控制台时（双击 GUI 程序）再弹一个消息框：否则脚本报错后窗口
-// 什么都不显示，用户只知道「点了没反应」。
+// ── 为什么连「双击启动」也不弹 ──
+//
+// 弹窗接管了用户的注意力，却只说了一句话；而它挡在进程前面，让「把输出
+// 重定向到文件」「从脚本里调用」这些用法全部失效。一个只想记日志的自动化
+// 流程会卡在一个没人点的对话框上。
+//
+// ── 输出去向交给调用方 ──
+//
+// 写 stderr 而不自己造一个出口，是为了让「重定向」「管道」「控制台」三条
+// 路都按调用方的意思走。GUI 子系统产物默认没有绑定的标准流，这由
+// `attachParentConsoleIfNeeded` 在启动时补上（见下）——它只在调用方**没有**
+// 指定去处时才动手。
+//
+// 双击启动、又没有控制台可接时，CRT 会静默丢弃这次写入。这是「没有输出
+// 目的地」，不是程序缺陷：需要留证据的场景应该把 stderr 重定向到文件。
+//
+// ── 为什么不用 OutputDebugString 当唯一出口 ──
+//
+// 它只在装了调试器（或 DebugView）时可见。作为「辅助」可以，作为「唯一」
+// 等于把错误藏起来。
 void report(const std::string& text) {
-#if defined(_WIN32)
-  const std::wstring wide = toWide(text);
-  if (!wide.empty()) {
-    OutputDebugStringW((wide + L"\n").c_str());
-    if (consoleOwnership() == ConsoleOwnership::None) {
-      MessageBoxW(nullptr, wide.c_str(), L"AiPy", MB_OK | MB_ICONERROR);
-    }
-  }
-#endif
   std::fprintf(stderr, "%s\n", text.c_str());
   std::fflush(stderr);
+#if defined(_WIN32)
+  const std::wstring wide = toWide(text);
+  if (!wide.empty()) OutputDebugStringW((wide + L"\n").c_str());
+#endif
+}
+
+// 让 GUI 子系统的产物也能把输出写到启动它的那个控制台。
+//
+// ── 判据：先看标准流是不是已经有效 ──
+//
+// 调用方把 stderr 重定向到文件时，CRT 的 fd 2 指向那个文件，**必须原样
+// 保留**——那里正是用户要看的地方。早先无条件 `_dup2` 到 `CONOUT$`，把
+// 重定向整个覆盖掉了，症状是「重定向到文件后文件是空的」。
+//
+// 所以这里只在 fd 2 无效时才动手。Windows 上没有「快速判断句柄有效」的
+// 公开 API，用 `_get_osfhandle` + `GetFileType` 就够了：`FILE_TYPE_UNKNOWN`
+// 同时表示「无效句柄」与「真的未知设备」，而后者在本进程里不会出现。
+//
+// ── 没有控制台也没有重定向 ──
+//
+// 这就是双击启动的情形。`AttachConsole` 失败就返回：往一个不存在的句柄
+// 写，CRT 会静默丢弃，脚本照样跑完——错误信息确实看不到，但那是「没有
+// 输出目的地」，不是程序缺陷。要留证据得写日志文件，那是另一个决定。
+void attachParentConsoleIfNeeded() {
+#if defined(_WIN32)
+  const intptr_t existing = _get_osfhandle(2);
+  if (existing != -1) {
+    const DWORD type = GetFileType(reinterpret_cast<HANDLE>(existing));
+    if (type != FILE_TYPE_UNKNOWN && type != FILE_TYPE_CHAR) {
+      // 重定向到了文件或管道：调用方指定了去处，不要覆盖。
+      return;
+    }
+    if (type == FILE_TYPE_CHAR) {
+      // 已经接到控制台（控制台子系统产物）：同样不用动。
+      return;
+    }
+  }
+
+  if (consoleOwnership() == ConsoleOwnership::None) {
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+  }
+
+  // ── 为什么走 HANDLE → 文件描述符，而不是 freopen_s ──
+  //
+  // `freopen_s("CONOUT$")` 只替换「这个名字指向哪个 FILE」，而已有的 FILE
+  // 结构仍带着旧的无效 fd。`_open_osfhandle` + `_dup2` 直接覆盖 1/2/0
+  // 三个固定描述符号，才是真正把流向改过去。
+  const HANDLE out = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                 OPEN_EXISTING, 0, nullptr);
+  if (out != INVALID_HANDLE_VALUE) {
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(out), _O_TEXT);
+    if (fd >= 0) {
+      _dup2(fd, 1);
+      _dup2(fd, 2);
+    }
+  }
+
+  const HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                OPEN_EXISTING, 0, nullptr);
+  if (in != INVALID_HANDLE_VALUE) {
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(in), _O_TEXT);
+    if (fd >= 0) _dup2(fd, 0);
+  }
+#endif
 }
 
 // 用 C 文件 API 而不是 `std::ifstream` + `istreambuf_iterator`。
@@ -229,6 +306,9 @@ int main(int argc, char** argv) {
   // 必须是第一件事：感知等级只对**之后创建的窗口**生效，而脚本可能第一个
   // 动作就是 `ui.window()`。
   aipy::app::enableDpiAwareness();
+  // GUI 子系统产物没有控制台，先尽力接上父进程那个，否则后面的报错
+  // 与脚本的 print 都无处可去。
+  attachParentConsoleIfNeeded();
   useUtf8Console();
 
   // 脚本的 `print` 走 log sink。语言层默认写 stderr 并加 `[aipy]` 前缀

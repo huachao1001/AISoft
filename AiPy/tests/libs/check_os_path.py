@@ -95,6 +95,117 @@ print("missing " + str(os.path.getsize("no_such.txt")))
 print("different " + str(os.path.getsize("empty.txt") != os.path.getsize("no_such.txt")))
 '''
 
+# 路径操作全部是纯字符串，期望值能写死——这也是唯一能验边界的办法。
+#
+# 边界用例挑的都是「界面上一眼看见、但手写容易错」的：
+#   dirname("C:\\")  → "C:\\"（根往上还是根，否则面包屑会显示空）
+#   dirname("a.txt") → ""（纯相对名没有父目录，返回 "." 会让判据含糊）
+#   basename("C:\\a\\b\\") → "b"（尾部分隔符不该让名字变成空）
+#   join("C:\\a", "D:\\b") → "D:\\b"（绝对路径覆盖前面所有段）
+#   join("C:/a/", "b") → "C:/a/b"（分隔符跟第一段的风格）
+#   join(root, "docs", "guide.md") → 三段都参与（早先多传的实参被静默丢掉，
+#                                     症状是 open 报「没有访问权限」——那其实是
+#                                     一个目录）
+PATH_OPS = '''import os.path
+
+print("j_plain " + os.path.join("C:\\\\a", "b"))
+print("j_nested " + os.path.join("C:\\\\a", "b\\\\c"))
+print("j_forward " + os.path.join("C:/a/", "b"))
+print("j_absolute " + os.path.join("C:\\\\a", "D:\\\\b"))
+print("j_empty_second " + os.path.join("a", ""))
+print("j_empty_first " + os.path.join("", "b"))
+print("j_three " + os.path.join("C:\\\\a", "b", "c.txt"))
+print("j_four " + os.path.join("C:\\\\a", "b", "c", "d.txt"))
+print("j_three_mid_empty " + os.path.join("C:\\\\a", "", "c.txt"))
+print("j_three_absolute " + os.path.join("C:\\\\a", "D:\\\\b", "c"))
+
+print("d_file " + os.path.dirname("C:\\\\a\\\\b.txt"))
+print("d_trailing " + os.path.dirname("C:\\\\a\\\\b\\\\"))
+print("d_root " + os.path.dirname("C:\\\\"))
+print("d_relative " + os.path.dirname("a.txt"))
+print("d_drive " + os.path.dirname("C:\\\\a"))
+
+print("b_file " + os.path.basename("C:\\\\a\\\\b.txt"))
+print("b_trailing " + os.path.basename("C:\\\\a\\\\b\\\\"))
+print("b_relative " + os.path.basename("a.txt"))
+print("b_forward " + os.path.basename("C:/a/b.txt"))
+
+parts = os.path.splitdrive("C:\\\\a\\\\b.txt")
+print("s_drive " + parts[0] + "|" + parts[1])
+parts = os.path.splitdrive("C:\\\\")
+print("s_root " + parts[0] + "|" + parts[1])
+parts = os.path.splitdrive("a\\\\b.txt")
+print("s_none " + parts[0] + "|" + parts[1])
+
+# getcwd 只验「拿得到一个非空绝对路径」，具体值取决于测试进程在哪跑。
+cwd = os.path.getcwd()
+print("cwd_nonempty " + str(len(cwd) > 0))
+parts = os.path.splitdrive(cwd)
+print("cwd_has_drive " + str(len(parts[0]) > 0))
+
+# 往返：dirname + basename 能还原原串（去掉尾部分隔符）。
+sample = "C:\\\\Users\\\\me\\\\docs"
+print("round_trip " + str(os.path.join(os.path.dirname(sample),
+                                      os.path.basename(sample)) == sample))
+
+# ── abspath ──
+#
+# 判据全是「相对路径真的变成了绝对路径」，而不是某个写死的值——那取决于
+# 测试进程在哪跑。
+cwd = os.path.getcwd()
+absolute = os.path.abspath("a.txt")
+print("abs_is_absolute " + str(os.path.splitdrive(absolute)[0] != ""))
+print("abs_under_cwd " + str(absolute == os.path.join(cwd, "a.txt")))
+# 已经是绝对的：原样返回。
+print("abs_keeps " + str(os.path.abspath(cwd) == cwd))
+
+# ── 规范化 `.` 与 `..` ──
+#
+# 这两条是 abspath 与 join 的分界线：join 只拼串，abspath 必须把 `..`
+# 真的折掉。CPython 也是这个行为。
+parent = os.path.dirname(cwd)
+folded = os.path.abspath(os.path.join(cwd, ".."))
+print("abs_folds_dotdot " + str(folded == parent))
+dotted = os.path.abspath(os.path.join(cwd, ".", "x"))
+print("abs_folds_dot " + str(dotted == os.path.join(cwd, "x")))
+
+# 空串返回 cwd：CPython 的 `abspath("")` 就是这样。
+print("abs_empty_cwd " + str(os.path.abspath("") == cwd))
+'''
+
+PATH_OPS_EXPECTED = '''j_plain C:\\a\\b
+j_nested C:\\a\\b\\c
+j_forward C:/a/b
+j_absolute D:\\b
+j_empty_second a
+j_empty_first b
+j_three C:\\a\\b\\c.txt
+j_four C:\\a\\b\\c\\d.txt
+j_three_mid_empty C:\\a\\c.txt
+j_three_absolute D:\\b\\c
+d_file C:\\a
+d_trailing C:\\a
+d_root C:\\
+d_relative 
+d_drive C:\\
+b_file b.txt
+b_trailing b
+b_relative a.txt
+b_forward b.txt
+s_drive C:|\\a\\b.txt
+s_root C:|\\
+s_none |a\\b.txt
+cwd_nonempty True
+cwd_has_drive True
+round_trip True
+abs_is_absolute True
+abs_under_cwd True
+abs_keeps True
+abs_folds_dotdot True
+abs_folds_dot True
+abs_empty_cwd True
+'''
+
 
 def main(argv):
     parsed = libtest.parse_args(argv, 'check_os_path.py')
@@ -159,6 +270,12 @@ def main(argv):
                               built.stderr.strip() or built.stdout.strip())
             else:
                 libtest.check_linked(pcc, '只调 %s' % name, probe, expected)
+
+        print()
+        print('── 路径操作（纯字符串，不碰磁盘）──')
+        libtest.check_case(pcc, scratch, 'join/dirname/basename/splitdrive',
+                           'path_ops', PATH_OPS, PATH_OPS_EXPECTED,
+                           build_dir, lib_dir, cwd=work)
 
         print()
         print('── 示例 ──')

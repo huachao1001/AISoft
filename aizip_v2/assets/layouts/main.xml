@@ -1,0 +1,294 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  主窗口布局：顶栏（标题 + 窗口按钮）、工具栏、内容区、状态栏。
+
+  ── 根为什么是 FrameLayout ──
+  对话框（压缩/解压/进度/密码）是**盖住整个窗口**的一层，连标题栏与状态栏
+  都要盖住——那才是模态的样子。而 ui 是单窗口模型，没有第二套窗口可以开，
+  所以模态只能做在同一棵树里：根这一层 FrameLayout 装两部分，下面那份是
+  正常界面，上面那份（dialogHost）是对话框宿主，平时 visible=False。
+
+  ── visible=False 就是「不存在」 ──
+  隐藏的视图既不绘制也不参与命中测试（View::hitTest 第一句就是
+  `if (!visible) return`）。所以对话框收起时不可能吃掉主界面的点击，
+  展开时也不可能点到下面——模态不必额外写拦截逻辑。
+
+  ── 内容区是 FrameLayout ──
+  底层的「左树右列表」与上层的首页叠在同一块区域，按「有没有打开包」
+  二选一显示。
+
+  ── 表头与列表是两棵独立子树 ──
+  ui 的 list 没有表头也没有多列，所以表头是另一个同样列宽的横排容器，
+  摆在列表正上方。两边的列宽必须逐项相等，否则文字会对不齐。
+
+  ── system_frame = False ──
+  要自绘标题栏就必须关掉系统标题栏（脚本里设）。不关的话窗口顶部会并排
+  出现两条标题栏。
+-->
+<FrameLayout width="match" height="match">
+
+  <!-- ══════════ 正常界面 ══════════ -->
+  <LinearLayout orientation="vertical" width="match" height="match"
+                background="#F5F6F8">
+
+    <!-- ══════════ 标题栏（含工具栏）══════════
+
+         ── 为什么工具栏在标题栏里面 ──
+        标题栏的 `dragable="true"` 只作用于**它自己的矩形**。早先标题栏 36px、
+         工具栏另起一条 52px，于是窗口上半部分能拖的只有顶上那 36px，中间
+         那条 52px 的工具栏按不了拖动——用户会自然地按住工具栏上方空白去
+         拖窗口，那里却不动。
+
+         把工具栏放进来之后，整条 88px（36 + 52）都是拖动区。按钮本身仍然
+         可点：`Button::takesPress` 在命中链上先于标题栏拿到点击，`dragable`
+         只在没有控件接手的位置生效。
+
+         ── 为什么是「竖直容器里两条」而不是一条横排 ──
+         两者内容物的排布方向不同：标题行是横排（图标、标题、三个系统按钮），
+         工具栏也是横排（7 个按钮）。一条横排放不下两种排布，所以外面这层
+         只能是竖直的。
+
+         内层标题行仍然 `align="center"`：图标 16px、标题 13px 字，都要在
+         36px 里垂直居中。
+
+         ── 这里的 height="36" 是**首页**的高度 ──
+        启动时是首页（没有工具栏），所以首帧给 36。`set_browsing(True)` 会
+        把它改成 88（含工具栏），`set_browsing(False)` 再改回来。两处的数值
+        必须与 main.py 的 TITLE_BAR_HEIGHT_* 一致，否则启动瞬间会闪一下。 -->
+    <LinearLayout id="titleBar" orientation="vertical" width="match" height="36"
+                  background="#FFFFFF" dragable="true">
+
+      <!-- 标题行：图标 + 标题 + 三个系统按钮 -->
+      <LinearLayout id="titleRow" orientation="horizontal" width="match" height="36"
+                    paddingLeft="8" align="center">
+
+        <!-- 应用图标。原版用的是系统标题栏，图标由 Windows 画在左上角；
+             自绘标题栏就得自己补回这一格，否则标题栏比原版少一样东西。
+
+             ── 为什么外面套一层 LinearLayout 而不是直接放 TextView ──
+             `TextView` 只有 16px，而标题行 36px。FrameLayout 的子视图贴着
+             左上角摆（见 View::layoutChildren），所以直接放进去会贴顶；给
+             TextView 写 align="center" 也没用——那是「我在父容器里怎么摆」，
+             由父容器的 crossAlign 说了算，而标题行的 crossAlign 是 start。
+
+             用「撑满高度的竖排容器 + 里面一个 height=match 的 TextView」：
+             容器把整条高度交给 TextView，Label::drawSelf 会把图标放在内容区
+             正中间（它对文字与图标都做垂直居中）。这样图标跟着标题行高度走，
+             改高度不用再动这一格。
+
+             icon_placement="none" 是「只画图标」：文字不参与绘制，量出来的
+             宽度也正好是 icon_size（见 label.cpp 的 measureSelf）。
+
+             16px：系统标题栏的图标就是这个尺寸（高 DPI 下画出来是 1.5 倍，
+             ico 里 16/20/24/32… 每一档都有，后端取最接近的那一帧）。
+
+             marginRight=12 对应系统标题栏里图标与文字之间那段固定空白。 -->
+        <LinearLayout orientation="vertical" width="16" height="match"
+                      marginRight="12">
+          <TextView id="appIcon" icon="aizip.ico" icon_size="16"
+                    icon_placement="none" width="16" height="match"
+                    text_align="1"/>
+        </LinearLayout>
+
+        <TextView id="title" text="爱压" width="wrap" height="match"
+                  font_size="13" bold="true" text_align="0"/>
+
+        <!-- 弹簧：把三个按钮推到最右。weight 在横排里吃剩余宽度 -->
+        <View weight="1" height="1"/>
+
+        <Button id="btnMin" role="minimize" width="46" height="match"/>
+        <Button id="btnMax" role="maximize" width="46" height="match"/>
+        <Button id="btnClose" role="close" width="46" height="match"/>
+      </LinearLayout>
+
+    <!-- 工具栏
+         ── `dragable="true"` 为什么也要写在这里 ──
+         标题栏外层已经是 dragable，但 `resolveHit` 只在「这一层自己声明了
+         系统行为」时返回 caption；子容器不继承父的 dragable。工具栏铺满
+         整条宽度，不写的话它把标题栏那块拖动区整个盖住——用户按在工具栏
+         空白处拖窗口，窗口不动。
+
+         按钮仍然可点：原生命中测试在返回 HTCAPTION 之前会问
+         `wantsPointer`，按钮那一点回答「要交互」，于是留成 HTCLIENT。
+
+         ── 按钮规格照抄原版 ──
+         原版 `attachToolBar` 是 7 个按钮，每个都带 18px 图标 + 左侧文字
+         （`makeButtonSpec`：iconSize=18, padX=12, iconGap=6, height=32）。
+         顺序与分组也是原版的：刷新 | 提取选中、全部解压 | 添加、添加文件夹、
+         删除选中 | 导出压缩包。
+
+         ── 没有面包屑条 ──
+         早先这里是「导航条(48) + 工具栏(52)」两段，路径、返回、搜索都在
+         上面那条里。现在只保留工具栏这一条：那一行路径信息的价值不如它
+         占掉的高度，而搜索框本来就该和按钮同排。
+      -->
+      <LinearLayout id="toolBar" orientation="horizontal" width="match" height="52"
+                    paddingLeft="12" paddingRight="12" gap="8"
+                    background="#FFFFFF" align="center" dragable="true">
+
+        <Button id="btnRefresh" text="刷新" icon="refresh" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"/>
+        <Button id="btnExtractSel" text="提取选中" icon="extract" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"/>
+        <Button id="btnExtractAll" text="全部解压" icon="extract-all" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"/>
+        <Button id="btnAdd" text="添加" icon="add" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"/>
+        <!-- 「添加文件夹」用 `folder-outline` 而不是 `folder`：后者会向
+             shell 要那个多色黄色文件夹位图（列表行里对，一眼认出是目录），
+             而工具栏按钮在原版里是**单色字形**（`AiUI::IconId::kFolder`
+             = 0xE8B7，与 `folder-outline` 同一个码点）。用 `folder` 时按钮
+             上会多出一个彩色小图标，与其余七个单色图标不成一套。 -->
+        <Button id="btnAddFolder" text="添加文件夹" icon="folder-outline"
+                icon_size="18" icon_gap="6" height="32"
+                paddingLeft="12" paddingRight="12"/>
+        <Button id="btnDelete" text="删除选中" icon="delete" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"/>
+        <Button id="btnExport" text="导出压缩包" icon="save" icon_size="18"
+                icon_gap="6" height="32" paddingLeft="12" paddingRight="12"
+                style="primary"/>
+
+        <!-- ── 弹簧 + 搜索框 ──
+             弹簧吃剩余宽度，把搜索框推到最右，与那排按钮同一水平线
+             （都是 `height="32"`、都在同一个横排容器里，`align="center"`
+             负责纵向对齐）。
+
+             宽度 240：7 个按钮约 800 宽，默认 1180 窗口下还余 300 多，
+             240 的输入框放得下且不挤。 -->
+        <View weight="1" height="1"/>
+
+        <Input id="searchBox" width="240" height="32" cue="搜索本层文件"
+               font_size="13" tail_icon="search"
+               tail_icon_size="16" tail_icon_gap="8"
+               paddingLeft="10" paddingRight="10"/>
+      </LinearLayout>
+    </LinearLayout>
+
+
+
+    <!-- 内容区 -->
+    <FrameLayout id="content" weight="1">
+
+      <!-- 打开压缩包之后：左侧目录树 + 右侧表头与列表 -->
+      <LinearLayout id="browsePane" orientation="horizontal" width="match" height="match"
+                    visible="false">
+
+        <!-- ── 左侧目录树（原版 230px）──
+             包内浏览时它是「这个包里的目录结构」，一眼看到全貌；只靠面包屑
+             要一层层点回去，而树能直接跳到任意层。
+
+             ── 用 TreeView，不是 ListView 自己拼缩进 ──
+             箭头、缩进、折叠、懒加载、回收都在 `TreeView` 里，而且它与原版
+             `AiUI::TreeView` 是同一套行为（箭头朝右/朝下、点箭头折叠）。
+             自己用 ListView 拼缩进时画不出箭头，也没有折叠——那正是用户看到
+             「树里只有文字和图标」的原因。
+
+             ── toggle_on_press 关掉 ──
+             树的默认语义是「点行即折叠」（文件树如此）。这里是**导航**：点
+             一行就是进这一层，折叠只该由箭头负责，否则点目录会同时跳进去并
+             把它收起来。
+
+             row_height 用 30 而不是列表的 44：树是导航，密度该更高。
+             indent 用 14：原版 AiUI 的树也是 14。 -->
+        <TreeView id="tree" width="230" height="match" row_height="30"
+                  indent="14" pad_x="10" toggle_on_press="false"
+                  background="#FAFBFC" selected="-1"/>
+
+        <!-- 右侧：表头 + 列表 -->
+        <LinearLayout orientation="vertical" width="match" weight="1" height="match">
+
+          <!-- 表头。列宽必须与下面 row.xml 逐项一致
+               ── 四列，照抄原版 ──
+               原版 `kTitles` 是 {名称, 类型, 大小, 修改时间}，`kWidths` 是
+               {320, 110, 100, 160}，名称列 stretch 吃剩余宽度。 -->
+          <!-- ── paddingLeft 必须与 row.xml 的整行内边距相等 ──
+               三列固定宽度（110/100/160）在表头与行内各出现一次；两边的
+               **基准**对齐了，这三列才对齐。所以这里不补图标宽度——名称列
+               的图标是行内才有的，表头文字比行内文字靠左一点是可接受的，
+               而给表头加一段偏移会让后三列整体错位。 -->
+          <LinearLayout id="header" orientation="horizontal" width="match" height="40"
+                        paddingLeft="12" paddingRight="16" background="#FAFBFC"
+                        border_width="1" border_color="#E4E7EC">
+
+            <TextView id="h_name" text="名称" weight="1" height="40"
+                      font_size="12" bold="true" ellipsis="true" text_align="0"/>
+            <TextView id="h_type" text="类型" width="110" height="40" font_size="12"
+                      bold="true" text_align="0"/>
+            <TextView id="h_size" text="大小" width="100" height="40" font_size="12"
+                      bold="true" text_align="2"/>
+            <TextView id="h_mtime" text="修改时间" width="160" height="40" font_size="12"
+                      bold="true" text_align="2"/>
+          </LinearLayout>
+
+          <!-- ── 左内边距写在 row.xml，不靠 pad_x ──
+               `pad_x` 只作用于**默认**行视图（`ListView::createRowView` 给
+               Label 设 paddingLeft）。这里的行来自 `row_factory`，是 XML 建的
+               子树，列表不会去改它的内边距——写了 `pad_x` 也不生效，而症状
+               正是「设了 16 还是贴着左边」。 -->
+          <ListView id="list" width="match" weight="1" row_height="44"
+                    background="#FFFFFF" selected="-1"/>
+        </LinearLayout>
+      </LinearLayout>
+
+      <!-- 首页：没有打开包时铺满内容区。上下各一个弹性空白把中间的列压到
+           垂直中央（横排/竖排的 gravity 只管交叉轴，主轴要靠 weight 分配） -->
+      <LinearLayout id="homePane" orientation="vertical" width="match" height="match"
+                    align="center">
+
+        <View weight="1" height="1"/>
+
+        <LinearLayout orientation="vertical" width="wrap" height="wrap" align="center">
+          <!--
+            首页图标用**矢量字形**，不是位图。
+
+            ── 为什么必须是字形 ──
+            这个图标要铺 96×96。shell 的文件夹位图最大 256px，但那是有损的
+            放大件；字形的每一笔按目标尺寸重新渲染，任何尺寸都清楚。原版
+            `attachHome()` 也是这么做的（`icon->setIcon(kFolder)`）。
+
+            ── 颜色 ──
+            原版取「accent 往 body 收一点」：全强度 accent 在 96px 的大面积
+            上会与主按钮抢注意力。这里用一个中间蓝，效果相同（主题切换时
+            需要脚本重算，见 `main.py` 的 `apply_theme_colors`）。
+          -->
+          <TextView id="homeIcon" text="" height="96" width="96"
+                    icon="folder-outline" icon_size="96" icon_placement="none"
+                    foreground="#7BA3E0"/>
+
+          <!-- 首页这两行是**居中**的（`text_align="1"`）。
+               注意本库的对齐编号：0=居左、1=居中、2=居右——与「1 就是左」
+               的直觉相反。写错的症状是文字被推到框中间，而窄框里直接被裁掉
+               （表头那三列就是这么消失的）。 -->
+          <TextView id="homeTitle" text="拖拽压缩包到这里" height="34" marginTop="24"
+                    font_size="20" bold="true" text_align="1"/>
+          <TextView id="homeHint" text="也可以点下面的按钮，从磁盘里选一个"
+                    height="24" marginTop="6" font_size="13" text_align="1"/>
+
+          <Button id="btnHomeOpen" text="打开压缩包..." style="primary" width="148"
+                  height="36" marginTop="24"/>
+        </LinearLayout>
+
+        <View weight="1" height="1"/>
+      </LinearLayout>
+
+    </FrameLayout>
+
+    <!-- 状态栏 -->
+    <LinearLayout id="statusBar" orientation="horizontal" width="match" height="36"
+                  paddingLeft="12" paddingRight="12" background="#FFFFFF"
+                  border_width="1" border_color="#E4E7EC" align="center">
+      <TextView id="statusText" text="就绪" width="match" weight="1" height="36"
+                font_size="12"/>
+    </LinearLayout>
+
+  </LinearLayout>
+
+  <!-- ══════════ 对话框宿主 ══════════ -->
+  <!--
+    四份对话框都挂在这里，按需把一份的 visible 打开。放在最外层而不是内容区里，
+    是为了连标题栏和状态栏一起盖住——模态框压不住标题栏时，用户会去点那三个
+    窗口按钮，而那时主界面正被一次压缩占着。
+  -->
+  <FrameLayout id="dialogHost" width="match" height="match" visible="false"/>
+
+</FrameLayout>
