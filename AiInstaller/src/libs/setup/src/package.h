@@ -33,6 +33,18 @@ class Package {
   // 解压到 targetPath（父目录自动建）。返回空串表示成功。
   std::string extractFile(const File& file, const std::string& targetPath) const;
 
+  // 包里的这份文件与 targetPath 的内容是否**逐字节相同**。
+  //
+  // ── 为什么必须比内容，不能比大小 ──
+  // 重装时「大小相同就跳过」看起来是优化，实际会静默跳过该更新的文件：
+  // 实测两个版本的 dll 都是 179200 字节，只差 PE 时间戳 4 个
+  // 字节，于是重装之后跑的还是旧库。这类缺陷的症状是「改了代码、装了、
+  // 还是旧行为」，而所有环节都不报错。
+  //
+  // targetPath 不存在或读不了时返回 false（那就是「需要装」）。
+  // 安装包里没有这份文件时返回 false。
+  bool matchesTarget(const File& file, const std::string& targetPath) const;
+
   // 把安装器本体（去掉清单与压缩块）复制到 targetPath。
   std::string copySelfTo(const std::string& targetPath) const;
 

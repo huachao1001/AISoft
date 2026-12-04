@@ -561,9 +561,15 @@ def install_one_file(relative):
     size = setup.package_file_size(relative)
     if size < 0:
         return "安装包里没有文件：" + relative
-    # 大小相同就跳过：有些 dll 会被别的进程长期持有，重写必失败。
+    # ── 内容相同才跳过，不能只看大小 ──
+    # 按大小判断会静默跳过该更新的文件：两个版本的 dll 可以字节数完全相同、
+    # 内容不同（实测两个版本的 dll 都是 179200 字节，只差 PE 时间戳）。
+    # 症状是「改了代码、装了、还是旧行为」，而安装过程一切正常。
+    #
+    # 先问大小是最便宜的排除（不同就必然不一样），相同再让 setup 解压比对。
     if os.path.exists(target) and os.path.getsize(target) == size:
-        return ""
+        if setup.package_matches(relative, target):
+            return ""
     result = setup.package_extract(relative, target)
     if result == "":
         return ""

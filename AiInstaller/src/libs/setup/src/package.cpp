@@ -431,6 +431,72 @@ std::string Package::extractFile(const File& file, const std::string& targetPath
   return {};
 }
 
+bool Package::matchesTarget(const File& file,
+                            const std::string& targetPath) const {
+  if (!packaged_ || payloadSize_ == 0) return false;
+  // 大小是最便宜的排除：不同就必然不一样，省掉一次解压。
+  // 但**相同不能作为判据**——这正是原来的 bug。
+  HANDLE target = ::CreateFileW(detail::toWide(targetPath).c_str(), GENERIC_READ,
+                                FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (target == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER targetSize{};
+  const bool sized = ::GetFileSizeEx(target, &targetSize) != 0;
+  if (!sized || static_cast<std::uint64_t>(targetSize.QuadPart) != file.size) {
+    ::CloseHandle(target);
+    return false;
+  }
+
+  std::vector<std::uint8_t> packed;
+  HANDLE source = ::CreateFileW(detail::toWide(selfPath_).c_str(), GENERIC_READ,
+                                FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (source == INVALID_HANDLE_VALUE) {
+    ::CloseHandle(target);
+    return false;
+  }
+  const bool read =
+      readRange(source, payloadBase_ + file.offset,
+                static_cast<std::size_t>(file.packedSize), packed);
+  ::CloseHandle(source);
+  if (!read) {
+    ::CloseHandle(target);
+    return false;
+  }
+
+  std::vector<std::uint8_t> raw;
+  if (!decompressBlock(packed.data(), packed.size(),
+                       static_cast<std::size_t>(file.size), raw)) {
+    ::CloseHandle(target);
+    return false;
+  }
+
+  // 分块比较：安装包里的文件最大可以到几十 MB，一次读进内存没必要。
+  std::size_t at = 0;
+  bool same = true;
+  std::vector<std::uint8_t> chunk(64 * 1024);
+  while (at < raw.size()) {
+    const std::size_t want =
+        std::min<std::size_t>(chunk.size(), raw.size() - at);
+    DWORD got = 0;
+    if (!::ReadFile(target, chunk.data(), static_cast<DWORD>(want), &got, nullptr) ||
+        got != want) {
+      same = false;
+      break;
+    }
+    for (std::size_t i = 0; i < want; ++i) {
+      if (chunk[i] != raw[at + i]) {
+        same = false;
+        break;
+      }
+    }
+    if (!same) break;
+    at += want;
+  }
+  ::CloseHandle(target);
+  return same;
+}
+
 std::uint64_t Package::bundleStartOfSelf() const {
   // 数据右边界 = 清单起点 + 清单 + 压缩块 + trailer。
   return dataOffset_ + manifestSize_ + payloadSize_ + kTrailerSize;

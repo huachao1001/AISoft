@@ -114,6 +114,7 @@ add_library(aipy_pylib_setup STATIC
   ${SETUP_PYLIB_ROOT}/src/fn_package_manifest.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_has_payload.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_file_size.cpp
+  ${SETUP_PYLIB_ROOT}/src/fn_package_matches.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_files.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_extract.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_copy_self_to.cpp
