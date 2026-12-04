@@ -56,9 +56,11 @@
   <!-- ===== 第二页：进度 ===== -->
   <LinearLayout id="progressPage" orientation="vertical" width="match" weight="1" spacing="10">
 
-    <TextView id="progressText" width="match" height="20" foreground="#666666"/>
+    <!-- 文案在进度条**下方**：先看到走到哪，再看到在做什么。
+         百分比单独占一行右侧空间，不和数据行挤。 -->
+    <View width="match" height="1" weight="1"/>
     <ProgressBar id="bar" width="match" height="12"/>
-
+    <TextView id="progressText" width="match" height="20" foreground="#666666"/>
     <View width="match" height="1" weight="1"/>
 
     <!-- 进度页不给按钮：安装已经跑起来，中途关闭只会留下半装状态。

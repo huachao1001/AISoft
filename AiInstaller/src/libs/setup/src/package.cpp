@@ -356,11 +356,17 @@ bool Package::openSelf(std::string& error) {
 
   // 压缩块必须全部落在载荷区内。不校验的后果是解压时才报「数据截断」，
   // 而那时文件已经写了一半。
+  //
+  // 载荷为空是合法的：卸载工具就是把清单追加到安装器副本末尾、剥掉载荷得到
+  // 的。它的清单仍带着原包的偏移，按载荷校验必然越界——而卸载只删文件，
+  // 从不读压缩块。
   const std::uint64_t payloadSize = dataSize - manifestSize;
-  for (const File& file : files) {
-    if (file.offset > payloadSize || file.packedSize > payloadSize - file.offset) {
-      error = "安装包内文件越界：" + file.path;
-      return false;
+  if (payloadSize > 0) {
+    for (const File& file : files) {
+      if (file.offset > payloadSize || file.packedSize > payloadSize - file.offset) {
+        error = "安装包内文件越界：" + file.path;
+        return false;
+      }
     }
   }
 
@@ -494,6 +500,15 @@ std::string Package::copySelfTo(const std::string& targetPath) const {
   return {};
 }
 
+// 清单里的 `file.<n>.path` 条数。读取端拿它和 trailer 里的文件数对账，
+// 两边不一致就整包拒绝——所以写 trailer 时必须给出真实条数。
+std::uint64_t countManifestFiles(const std::string& manifestText) {
+  std::vector<File> files;
+  std::string error;
+  if (!parseManifestFiles(manifestText, files, error)) return 0;
+  return static_cast<std::uint64_t>(files.size());
+}
+
 std::string embedManifestIn(const std::string& exePath,
                             const std::string& manifestText) {
   if (exePath.empty()) return "卸载程序路径为空";
@@ -551,7 +566,9 @@ std::string embedManifestIn(const std::string& exePath,
   putU32(12, static_cast<std::uint32_t>(manifestText.size()));
   putU64(16, insertAt);
   putU64(24, static_cast<std::uint64_t>(manifestText.size()));
-  putU64(32, 0);
+  // 文件数必须与清单里的 `file.<n>` 条数一致：读取端用它对账，写 0 会被
+  // 判成「文件数与清单不符」，卸载工具一启动就报错。
+  putU64(32, countManifestFiles(manifestText));
   block.insert(block.end(), newTrailer, newTrailer + kTrailerSize);
 
   image.insert(image.begin() + static_cast<std::ptrdiff_t>(insertAt), block.begin(),

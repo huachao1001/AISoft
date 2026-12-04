@@ -51,6 +51,8 @@ SCOPE_ALL = False
 # 静默模式（无人值守）：不建界面、不弹模态框，也不允许配置模块拉起 GUI。
 QUIET = False
 WORKING = False
+# 当前任务：安装还是卸载。完成页文案与标题都依赖它。
+TASK_KIND = "install"
 
 PROGRESS_VALUE = 0.0
 PROGRESS_TEXT = ""
@@ -147,9 +149,11 @@ def read_commands(sections, section, prefix):
 def load_manifest():
     """读清单。
 
-    两条来源：安装包正文（安装器自己），以及安装目录里的 `.aisetup.ini`
-    （卸载副本）。后者是必需的——卸载副本本身不带载荷，读不到自己末尾的
-    清单，而它要知道「删哪些文件、执行哪些卸载命令」。
+    两条来源：安装包正文（安装器自己），以及卸载工具自己末尾的清单。
+
+    卸载工具是安装器的一份副本，清单被 `embed_manifest` 追加在它末尾，
+    所以它本身就是一个**载荷为空的合法安装包**——`package_manifest()` 一次
+    就能同时服务于「安装包」和「卸载工具」两种身份。
     """
     global MANIFEST_TEXT, APP, UI, COMMANDS, UNINSTALL_COMMANDS, FILES, CONFIG_MODULE
 
@@ -157,6 +161,7 @@ def load_manifest():
     if MANIFEST_TEXT is None:
         MANIFEST_TEXT = ""
     if MANIFEST_TEXT == "":
+        # 兼容旧版本装出来的目录：那时候清单落在明文文件里。
         record = os.path.join(self_dir(), MANIFEST_NAME)
         if os.path.exists(record):
             handle = open(record, "r")
@@ -305,13 +310,20 @@ def set_text(name, text):
 def build_window():
     global WIN, ROOT, PAGES
 
-    WIN = ui.window(UI["window_title"])
+    # 卸载是同一个窗口、同一份布局，只有标题不同：让用户确认自己在卸什么。
+    title = UI["window_title"]
+    if TASK_KIND == "uninstall":
+        title = "卸载 " + APP["display_name"]
+    WIN = ui.window(title)
     # 宽而矮：向导要读的是路径，横向空间比纵向值钱。
     WIN.width = 720
     WIN.height = 210
     WIN.resizable = False
     WIN.maximizable = False
-    WIN.close = request_close
+    # 关窗回调走 `on("close", ...)`，别用 `WIN.close = fn`：`close` 同时是
+    # 「关闭窗口」这个方法名，赋值之后 `WIN.close()` 调到的是回调自己，
+    # 于是无限递归——症状是关窗后进程不退、一个核 100%。
+    WIN.on("close", request_close)
 
     ROOT = ui.load("setup")
     PAGES = {
@@ -320,11 +332,17 @@ def build_window():
         "donePage": find("donePage"),
     }
 
-    set_text("title", UI["title"])
-    description = find("description")
-    if description is not None:
-        description.text = UI["description"]
-        description.visible = UI["description"] != ""
+    if TASK_KIND == "uninstall":
+        set_text("title", "卸载 " + APP["display_name"])
+        description = find("description")
+        if description is not None:
+            description.visible = False
+    else:
+        set_text("title", UI["title"])
+        description = find("description")
+        if description is not None:
+            description.text = UI["description"]
+            description.visible = UI["description"] != ""
 
     # 清单指定的图标随包携带；`ui.icon` 从产物资源区取，不落盘。
     if UI["icon"] != "":
@@ -415,8 +433,9 @@ def report(fraction, text):
 
 def start_task(kind):
     global WORKING, RESULT_DONE, RESULT_OK, RESULT_MESSAGE
-    global PROGRESS_VALUE, PROGRESS_TEXT
+    global PROGRESS_VALUE, PROGRESS_TEXT, TASK_KIND
 
+    TASK_KIND = kind
     WORKING = True
     RESULT_DONE = False
     RESULT_OK = True
@@ -425,6 +444,8 @@ def start_task(kind):
     PROGRESS_TEXT = "正在准备..."
     show_stage("progressPage")
     update_progress_bar()
+    # 先让这一帧真的画出来，再开工。安装往往不到一秒，面板还没绘制就跳到
+    # 完成页的话，用户看到的是「闪了一下」——他会怀疑到底装没装。
     WIN.after(60, poll_progress)
 
     thread = threading.Thread("run_task_body", kind)
@@ -458,9 +479,9 @@ def poll_progress(ev=None):
 
 def on_work_finished():
     global WORKING, PROGRESS_VALUE, PROGRESS_TEXT
-    WORKING = False
 
     if RESULT_OK == False:
+        WORKING = False
         PROGRESS_VALUE = 0.0
         setup.show_message(UI["window_title"], RESULT_MESSAGE, True)
         # 卸载失败也直接关窗：留在界面上没有可做的事，而文件已经删了一部分。
@@ -470,10 +491,29 @@ def on_work_finished():
         show_stage("configPage")
         return
 
+    # ── 让进度页至少被看见一次 ──
+    #
+    # 三个文件加几条命令常常不到一秒就跑完；直接把窗口翻到完成页，用户只
+    # 看到「闪了一下」，会怀疑到底装成功没有。所以先把进度条走满并显示
+    # 「完成」，再留一小段时间让人看清，然后才翻页。
     PROGRESS_VALUE = 1.0
     PROGRESS_TEXT = "完成"
     update_progress_bar()
-    set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
+    WIN.after(400, show_done_page)
+
+
+def show_done_page(ev=None):
+    global WORKING
+    WORKING = False
+    if TASK_KIND == "uninstall":
+        set_text("doneText", "「" + APP["display_name"] + "」已经卸载完成。")
+        # 卸载没有「打开程序」可点：程序文件已经删了。
+        open_button = find("btnOpen")
+        if open_button is not None:
+            open_button.visible = False
+        set_text("btnFinish", "关闭")
+    else:
+        set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
     show_stage("donePage")
 
 
@@ -502,21 +542,18 @@ def start_install():
     start_task("install")
 
 
-def write_manifest_copy(directory):
-    """把打包清单另存一份给卸载工具用。
-
-    它是卸载时唯一知道「删哪些文件、执行哪些命令」的东西，所以必须在第一
-    个文件落盘之前写好——装到一半失败时，用户仍然能用卸载工具清干净。
-    """
+def prepare_directory(directory):
+    """创建安装目录。清单随后嵌进卸载程序，不在这里落盘。"""
     if os.makedirs(directory) == False:
         return "无法创建安装目录：" + directory
-    path = os.path.join(directory, MANIFEST_NAME)
-    handle = open(path, "w")
-    if handle is None:
-        return "无法写入安装记录：" + path
-    handle.write(MANIFEST_TEXT)
-    handle.close()
     return ""
+
+
+def embed_manifest_into(uninstaller):
+    """把打包清单追加到卸载程序末尾。返回空串表示成功。"""
+    if MANIFEST_TEXT == "":
+        return "安装包没有清单"
+    return setup.embed_manifest(uninstaller, MANIFEST_TEXT)
 
 
 def install_one_file(relative):
@@ -542,11 +579,11 @@ def do_install():
     if directory == "":
         return False, "安装目录为空"
 
-    total = len(FILES) + len(COMMANDS) + 5
+    total = len(FILES) + len(COMMANDS) + 6
     done = 0
 
     report(0.0, "正在准备安装目录...")
-    error = write_manifest_copy(directory)
+    error = prepare_directory(directory)
     if error != "":
         return False, error
     done += 1
@@ -564,12 +601,20 @@ def do_install():
         return False, "无法生成卸载工具"
     done += 1
 
+    # 紧接着把清单嵌进去：副本先有了，才能往它末尾追加。
+    report(float(done) / float(total), "正在写入卸载记录...")
+    error = embed_manifest_into(uninstaller)
+    if error != "":
+        return False, error
+    done += 1
+
     # 配置模块先于命令执行：右键菜单/文件关联是「程序已就位」之后才能注册的
     # 系统集成，而清单命令常常依赖它已经写好（比如往上追加值）。
     if CONFIG_MODULE != "":
         report(float(done) / float(total), "正在登记系统集成...")
-        # 静默安装必须要求「在安装器进程内完成」：模块可能选择启动主程序去
-        # 注册菜单，那会在无人值守的机器上留下一个关不掉的 GUI 进程。
+        # 传 QUIET 是在协商「别拉起 GUI」：模块可能选择启动主程序去注册菜单，
+        # 那会在无人值守的机器上留下一个关不掉的进程。模块不认这个标志也无妨，
+        # 它只是被忽略。
         error = setup.apply_config(directory, host_exe(), CONFIG_MODULE, SCOPE_ALL,
                                    QUIET)
         if error != "":
@@ -654,7 +699,7 @@ def run_uninstall():
     顺序：撤销系统集成 → 删文件 → 删安装记录 → 安排自删。
     先撤集成再删文件：注册表先断掉指向，界面不会出现「点开报错」的窗口。
     """
-    global TARGET_DIR, SCOPE_ALL
+    global TARGET_DIR, SCOPE_ALL, TASK_KIND
 
     TARGET_DIR = self_dir()
     SCOPE_ALL = setup.installed_scope(APP["display_name"], TARGET_DIR, False)
@@ -666,7 +711,12 @@ def run_uninstall():
         # 静默卸载没人能点按钮：直接跑完就退出，不建窗口。
         run_uninstall_silent()
         return
+    # 卸载也要窗口：`start_task` 会往进度页写文案，没有窗口时
+    # `find()` 全返回 None，进度与结果都无处显示。
+    TASK_KIND = "uninstall"
+    build_window()
     start_task("uninstall")
+    WIN.show()
 
 
 def run_uninstall_silent():
@@ -715,7 +765,8 @@ def do_uninstall():
                 # 被别的进程占着就挂到重启，不因为一个文件就中断卸载。
                 setup.delete_on_reboot(path)
 
-    # 安装记录只服务于本次卸载，先删掉，免得重跑时读到过期内容。
+    # 旧版本把清单写成明文文件；新版本嵌在卸载程序里。清理残留，免得
+    # 重装一次之后目录里还留着上一代的记录。
     record = os.path.join(directory, MANIFEST_NAME)
     if os.path.exists(record):
         try:
@@ -781,6 +832,18 @@ def main():
         return
 
     if has_arg("--uninstall"):
+        run_uninstall()
+        return
+
+    # ── 双击卸载工具：进卸载，不要当安装包 ──
+    #
+    # 卸载工具就是安装器本体的副本，只不过清单里没有载荷。用户双击它时命令行
+    # 一个参数都没有，只看参数会把它当安装包、再弹一次安装界面——他就永远
+    # 找不到「卸载」。
+    #
+    # 判据用「有没有可安装的文件」而不是文件名：真正的安装包一定带载荷。
+    # 清单里全是 install=0 的素材包除外，那种包本来也不该装东西。
+    if setup.package_has_payload() == False:
         run_uninstall()
         return
 

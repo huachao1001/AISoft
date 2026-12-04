@@ -19,3 +19,7 @@ CMakeUserPresets.json
 Thumbs.db
 desktop.ini
 .codegraph/
+
+# Python 字节码
+*.pyc
+__pycache__/

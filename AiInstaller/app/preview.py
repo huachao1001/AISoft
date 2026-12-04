@@ -3,19 +3,23 @@
 # ── 它是干什么的 ──
 #
 # 用**同一份** `assets/setup.xml` 建出真实的窗口，填入一份假清单，然后让
-# 「安装」按钮走模拟进度、「浏览」按钮调真实目录对话框。改界面时看它，
-# 不必打一个真安装包，也不会往磁盘上写任何东西。
+# 「安装」按钮走一遍**接近真实节奏**的模拟流程。改界面时看它，不必打真安装
+# 包，也不会往磁盘上写任何东西。
 #
 # 为什么不做成独立的一套布局：那样预览与真安装器会各改一次，而「预览好看、
 # 真装难看」正是这类工具最常见的失效方式。
 #
 # ── 怎么用 ──
 #
-#   AiInstallerPreview.exe
+#   AiSetupPreview.exe                    配置页，点「安装」看完整流程
+#   AiSetupPreview.exe --page=progress    直接停在进度页
+#   AiSetupPreview.exe --page=done        直接停在完成页
+#   AiSetupPreview.exe --check-browse     启动即弹目录对话框（验证接线）
 #
-# 三个页面靠按钮切换：安装 → 进度（模拟）→ 完成；取消/完成关窗。
-# 浏览按钮会真的弹出选目录对话框——如果这里能弹、正式安装器不能弹，
-# 问题就不在对话框本身。
+# ── 模拟的节奏 ──
+#
+# 每一步的耗时按「这一步真的在干什么」来定：解压大文件慢、写注册表快。
+# 全用同一个间隔的话，进度条看起来像在走秒表，而不是在装东西。
 import os.filedialog
 import sys
 import ui
@@ -45,13 +49,18 @@ DIR_TEXT = "D:\\AISoft\\Example"
 WORKING = False
 PROGRESS = 0.0
 PROGRESS_TEXT = ""
+
+# (文案, 占多少进度, 停留多久毫秒)。秒数照真实安装的观感给：
+# 解压 1.4 MB 的 exe 要等一会儿，写注册表几乎瞬间。
 STEPS = [
-    "正在准备安装目录...",
-    "正在解压 Example.exe",
-    "正在解压 config\\settings.ini",
-    "正在生成卸载工具...",
-    "正在登记系统集成...",
-    "正在登记卸载入口...",
+    ("正在准备安装目录...", 0.04, 220),
+    ("正在解压 Example.exe", 0.30, 900),
+    ("正在解压 config\\settings.ini", 0.10, 320),
+    ("正在解压 assets\\logo.png", 0.08, 260),
+    ("正在生成卸载工具...", 0.08, 380),
+    ("正在登记系统集成...", 0.14, 620),
+    ("正在登记卸载入口...", 0.06, 240),
+    ("正在收尾...", 0.10, 300),
 ]
 
 
@@ -173,27 +182,49 @@ def start_clicked(ev=None):
     PROGRESS_TEXT = "正在准备..."
     show_stage("progressPage")
     update_progress_bar()
-    WIN.after(180, step_tick)
+    WIN.after(120, step_tick)
 
 
 def step_tick(ev=None):
-    """每 180ms 推进一步，走到 100% 就翻到完成页。"""
+    """按 STEPS 的顺序推进：文案换了才停够那一步的时长。
+
+    进度值直接来自「已完成步骤的权重之和」，所以进度条的长度与文案是同一
+    组数据算出来的——不会出现「进度 90% 却还写着准备目录」这种对不上。
+    """
     global PROGRESS, PROGRESS_TEXT, WORKING
 
-    step = int(PROGRESS * len(STEPS))
-    if step >= len(STEPS):
-        WORKING = False
-        PROGRESS = 1.0
-        PROGRESS_TEXT = "完成"
+    done = 0.0
+    for index in range(len(STEPS)):
+        weight = STEPS[index][1]
+        if PROGRESS < done + weight - 1e-9:
+            # 还在这一步：更新文案并停这一步的时长，然后推进到它的末尾。
+            PROGRESS_TEXT = STEPS[index][0]
+            PROGRESS = done + weight
+            update_progress_bar()
+            WIN.after(STEPS[index][2], step_tick)
+            return
+        done += weight
+
+    # 全部走完。
+    WORKING = False
+    PROGRESS = 1.0
+    PROGRESS_TEXT = "完成"
+    update_progress_bar()
+    set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
+    show_stage("donePage")
+
+
+def show_page(name):
+    """`--page=progress|done` 直接停在某一页，便于逐页核对版面。"""
+    global PROGRESS, PROGRESS_TEXT
+    if name == "progress":
+        PROGRESS = 0.62
+        PROGRESS_TEXT = "正在解压 Example.exe"
         update_progress_bar()
+        show_stage("progressPage")
+    elif name == "done":
         set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
         show_stage("donePage")
-        return
-
-    PROGRESS_TEXT = STEPS[step]
-    PROGRESS = float(step + 1) / float(len(STEPS))
-    update_progress_bar()
-    WIN.after(180, step_tick)
 
 
 def auto_browse(ev=None):
@@ -204,19 +235,6 @@ def auto_browse(ev=None):
     对话框，验证就白做了。
     """
     browse_clicked(None)
-
-
-def show_page(name):
-    """`--page=progress|done` 直接停在某一页，便于逐页核对版面。"""
-    global PROGRESS, PROGRESS_TEXT
-    if name == "progress":
-        PROGRESS = 0.55
-        PROGRESS_TEXT = "正在解压 Example.exe"
-        update_progress_bar()
-        show_stage("progressPage")
-    elif name == "done":
-        set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
-        show_stage("donePage")
 
 
 def main():
@@ -235,7 +253,3 @@ def main():
 
 
 main()
-
-
-
-
