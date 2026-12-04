@@ -137,9 +137,21 @@ std::wstring compressTargetName(const std::vector<AiUI::ShellSelectionItem>& sel
 
 }  // namespace
 
-AiUI::ShellMenuResult aiuiBuildShellMenu(const std::vector<AiUI::ShellSelectionItem>& selection) {
-  AiUI::ShellMenuResult result;
+AiUI::ShellMenuResult aiuiBuildShellMenu(const std::vector<AiUI::ShellSelectionItem>& selection) {  AiUI::ShellMenuResult result;
   if (selection.empty()) return result;
+
+  // ── 「用爱压打开...」永远在第一项 ──
+  //
+  // 它不依赖后缀：用户想把任何东西交给爱压，都从这里进。不带 arguments 表示
+  // 「就用这个路径启动」——压缩包就打开浏览，其它文件由 `open_path` 按内容
+  // 判断、认不出来就提示「这不是压缩文件」（见 perform_pending 的分流）。
+  //
+  // ── 为什么它后面**不**加分隔线 ──
+  // 它就是本程序的第一个动作，和下面的解压/压缩属于同一组。加了线之后它被
+  // 单独隔出来，看起来像另一个程序的菜单项，用户报的就是这个。
+  //
+  // 多选时这一项指向第一个选中项：打开动作只对「一个文件」有明确语义。
+  result.items.push_back({L"用爱压打开...", L"", false});
 
   bool allArchives = true;
   for (const auto& item : selection) {
@@ -152,7 +164,6 @@ AiUI::ShellMenuResult aiuiBuildShellMenu(const std::vector<AiUI::ShellSelectionI
   // 之前的写法是"只要选中里有压缩包就只给解压"，混选时解压项又不成立，
   // 结果右键菜单整个是空的。
   if (allArchives && selection.size() == 1) {
-    result.items.push_back({L"打开压缩文件", L"", false});
     // 「解压到...」是要用户自己选位置的通用入口，放在带具体目录名的那项之前
     result.items.push_back({L"解压到...", L"-extract", false});
     // 解压到同名子目录：目录名取压缩包主名，自动创建。

@@ -271,6 +271,19 @@
         <View weight="1" height="1"/>
       </LinearLayout>
 
+      <!-- 对话框宿主：内容区最后一个子视图，压得住上面两块。
+
+           ── 为什么放在内容区里，而不是最外层 ──
+           放在最外层的 FrameLayout 里会连**标题栏与状态栏一起盖住**：用户看
+           不见窗口标题，也点不到最小化/关闭，而那时主界面正被一次压缩占着
+           ——看起来像「整个程序卡死」。放在内容区里，遮罩只覆盖会受影响的
+           区域，标题栏与状态栏照常可见可点。
+
+           ── 为什么排在最后 ──
+           `FrameLayout` 按子视图顺序叠放，后加的在上层；排在这里才压得住
+           browsePane 与 homePane。 -->
+      <FrameLayout id="dialogHost" width="match" height="match" visible="false"/>
+
     </FrameLayout>
 
     <!-- 状态栏 -->
@@ -282,13 +295,5 @@
     </LinearLayout>
 
   </LinearLayout>
-
-  <!-- ══════════ 对话框宿主 ══════════ -->
-  <!--
-    四份对话框都挂在这里，按需把一份的 visible 打开。放在最外层而不是内容区里，
-    是为了连标题栏和状态栏一起盖住——模态框压不住标题栏时，用户会去点那三个
-    窗口按钮，而那时主界面正被一次压缩占着。
-  -->
-  <FrameLayout id="dialogHost" width="match" height="match" visible="false"/>
 
 </FrameLayout>

@@ -41,6 +41,13 @@ def build_fixture(root):
     # 让 `open_with` 自然失败来避免弹窗。那是拿一个假类型规避测试环境问题，
     # 而真实用户根本不会遇到——夹具应该长得像真实用户的东西。
     write_text(os.path.join(src, "notes.txt"), "notes\n")
+    # ── 一个没有扩展名的文件 ──
+    # 真实包里很常见（README、LICENSE、Makefile）。而「按扩展名要图标」这条
+    # 路会拼出 `file:`，ui 认不出就抛异常——`bind_view` 被从中间掐断，后面
+    # 的类型/大小/时间停在上一行（用户报的「串台」）。
+    #
+    # 夹具必须真的包含它：只造有扩展名的文件时，那条路一次都走不到。
+    write_text(os.path.join(src, "README"), "no extension here\n")
 
     kernel = Kernel("")
     archive = os.path.join(root, "fixture.7z")
@@ -102,21 +109,56 @@ def main():
     check("home visible", app.home_pane.visible, False)
     check("format", app.archive.format_name(), "7Z")
 
-    # 包里全部内容在 src/ 下，所以进去应该直接看到 readme.txt 与 docs。
+    # 包里全部内容在 src/ 下，所以进去应该直接看到 README、docs 与两个 txt。
     print("── 根层（顶层目录已折叠）──")
     names = []
     for row in app.rows:
         names.append(row["display"])
     print("     rows:", names)
-    check("root count", len(app.rows), 3)
+    check("root count", len(app.rows), 4)
     check("dir first", app.rows[0]["is_dir"], True)
     check("dir name", app.rows[0]["display"], "docs")
-    # 目录在前，其余按名字排：`notes.txt` < `readme.txt`。
+    # 目录在前，其余按**小写**名字排（排序键是 `path.lower()`）：
+    # `notes.txt` < `readme`（README）< `readme.txt`（更短的前缀更小）。
     check("notes file", app.rows[1]["display"], "notes.txt")
-    check("file name", app.rows[2]["display"], "readme.txt")
+    check("no-ext file", app.rows[2]["display"], "README")
+    check("no-ext is file", app.rows[2]["is_dir"], False)
+    check("file name", app.rows[3]["display"], "readme.txt")
     # 期望 7 而不是 6：`fs.open(..., "w")` 是文本模式，Windows 上 `\n` 会被
     # 写成 CRLF，所以"hello\n"落盘是 7 字节。内核报的是盘上的真实大小。
-    check("file size formatted", app.rows[2]["size"], 7)
+    check("file size formatted", app.rows[3]["size"], 7)
+
+    # ── 列表画出来的必须与数据逐行一致 ──
+    #
+    # 用户报的是「文件与文件夹串台、图标也错」。根因是 `bind_view` 先算一项
+    # 写一项，而「没有扩展名的文件」会让图标那一行抛异常（`file:` 不是合法
+    # 名字），于是后面三项（类型/大小/时间）**停在上一行绑过的值**——名称是
+    # 新的，其余是别人的。
+    #
+    # 判据必须是「画面上的那一行」而不是数据里的那一行：数据一直是对的。
+    # `row_view(i)` 拿到的是这一帧真的绑在第 i 行上的视图。
+    print("── 列表实际绑定的内容 ──")
+    app.win.layout()
+    drawn_types = []
+    i = 0
+    while i < len(app.rows):
+        view = app.list.row_view(i)
+        if view is None:
+            drawn_types.append("<无视图>")
+        else:
+            drawn_types.append(view.find("type").text)
+        i = i + 1
+    print("     types:", drawn_types)
+    check("每一行都有视图", drawn_types.count("<无视图>"), 0)
+    # 四行分别为：目录 / notes.txt / README（无扩展名）/ readme.txt —— 每行的
+    # 类型都必须与数据一致。串台时那条没扩展名的行会是上一行的值或空串。
+    check("row0 painted", drawn_types[0], "文件夹")
+    check("row1 painted", drawn_types[1], "TXT 文件")
+    check("row2 painted", drawn_types[2], "文件")
+    check("row3 painted", drawn_types[3], "TXT 文件")
+    # 大小栏：目录留空、文件是格式化过的体积。串台时这里会是上一行的数字。
+    view2 = app.list.row_view(2)
+    check("row2 painted size", view2.find("size").text, "19 B")
 
     print("── 进入 docs ──")
     app.navigate("docs")

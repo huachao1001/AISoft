@@ -219,6 +219,18 @@ class ContextMenu final : public IContextMenu, public IShellExtInit {
     const UINT capacity = lastCmd - firstCmd + 1;
     if (items.size() > capacity) items.resize(capacity);
 
+    // ── 记下这一轮的起始命令 id ──
+    //
+    // `InvokeCommand` 收到的 `lpVerb` 是**绝对命令 id**（`firstCmd + 下标`），
+    // 而 items 是按 0 开始的下标索引。不减去 `firstCmd` 就是把两者当成同一个
+    // 东西——资源管理器给的 firstCmd 通常不是 0，于是每一下点击都错位一项：
+    // 点「压缩到 xxx.zip」实际执行的是第一项「用爱压打开...」（参数为空，被
+    // 当成打开那个普通文件 → 提示「这不是压缩文件」）。
+    //
+    // 这个错位在菜单上完全看不出来，只有真的点下去才暴露，所以必须在这里
+    // 记住它、在 InvokeCommand 里减掉。
+    firstCommand_ = firstCmd;
+
     // 每项都带上宿主程序图标：菜单里一眼能认出是谁
     HBITMAP icon = iconBitmap();
     for (size_t i = 0; i < items.size(); ++i) {
@@ -245,6 +257,9 @@ class ContextMenu final : public IContextMenu, public IShellExtInit {
 
     const UINT cmd = LOWORD(info->lpVerb);
     if (cmd >= kMaxItems) return E_INVALIDARG;
+    // 绝对 id → items 下标。见 QueryContextMenu 里 firstCommand_ 的注释。
+    if (cmd < firstCommand_) return E_INVALIDARG;
+    const UINT index = cmd - firstCommand_;
 
     std::vector<AiUI::ShellMenuItem> items;
     try {
@@ -252,9 +267,9 @@ class ContextMenu final : public IContextMenu, public IShellExtInit {
     } catch (...) {
       return E_FAIL;
     }
-    if (cmd >= items.size()) return E_INVALIDARG;
+    if (index >= items.size()) return E_INVALIDARG;
 
-    return RunCommand(items[cmd].arguments);
+    return RunCommand(items[index].arguments);
   }
 
   IFACEMETHODIMP GetCommandString(UINT_PTR, UINT, UINT*, LPSTR, UINT) override {
@@ -323,6 +338,9 @@ class ContextMenu final : public IContextMenu, public IShellExtInit {
 
   LONG refs_ = 1;
   std::vector<AiUI::ShellSelectionItem> selection_;
+  // 这一轮 QueryContextMenu 拿到的起始命令 id。`InvokeCommand` 的 lpVerb 是
+  // 绝对 id，减掉它才是 items 下标（见 QueryContextMenu 里的注释）。
+  UINT firstCommand_ = 0;
   // 菜单图标：由本对象持有，菜单关闭后才释放
   HBITMAP icon_ = nullptr;
   bool iconLoaded_ = false;

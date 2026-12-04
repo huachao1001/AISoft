@@ -208,6 +208,36 @@ def main():
     click(clean, clean.root.find("btnExport"))
     check("export asked for target", len(asked), 1)
 
+    # ── 12. 工具栏自适应：窄窗口转纯图标，搜索框不出界 ──
+    #
+    # ── 为什么必须建真窗口 ──
+    # 判据是客户区宽度（`client_size`），而它在窗口建好之前恒为 0。只调
+    # `win.layout()` 测的是「按初始设计值排版」这条退路，测不到真实的
+    # DPI 换算——150% 屏上 1180 设计值会变成 1770 物理像素，阈值判断一旦
+    # 忘了换算，这条就会漏。
+    print("── 工具栏自适应 ──")
+    for case in ((1180, False), (860, True)):
+        narrow = main_module.AiZipApp()
+        narrow.win.width = case[0]
+        if not narrow.win.create():
+            print("  FAIL create window for width " + str(case[0]))
+            continue
+        narrow.on_resize(None)
+        bar = narrow.root.find("toolBar").bounds
+        search = narrow.root.find("searchBox").bounds
+        export = narrow.root.find("btnExport").bounds
+        print("  width " + str(case[0]) + " client " +
+              str(narrow.win.client_size()) +
+              " compact=" + str(narrow.toolbar_compact))
+        check(str(case[0]) + " compact mode", narrow.toolbar_compact, case[1])
+        # 判据是「搜索框与最右按钮都还在工具栏里」，不是某个具体宽度：
+        # 换 DPI、改按钮文案都会动宽度，而这条关系不变。
+        check(str(case[0]) + " search inside toolbar",
+              search[2] <= bar[2], True)
+        check(str(case[0]) + " export inside toolbar",
+              export[2] <= bar[2], True)
+        narrow.shutdown()
+
     clean.shutdown()
     app.shutdown()
     print("done")

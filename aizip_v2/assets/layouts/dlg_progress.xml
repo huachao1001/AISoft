@@ -25,8 +25,17 @@
     <LinearLayout orientation="horizontal" width="match" height="match"
                   paddingLeft="34">
 
-      <LinearLayout orientation="vertical" weight="1" height="wrap" align="center"
+      <!-- ── 文字块靠上下两个弹簧居中 ──
+           这一层必须是 `match` 高度：`align` 是「本容器怎么排自己的子项」，
+           不是「我这一块在父容器里怎么摆」，所以写在竖排容器上的
+           `align="center"` 只会影响它自己的子项（而子项都是 match 宽，
+           看不出效果）——文字于是贴着卡片顶边。用弹簧是唯一能同时保持
+           「文字居中、关闭按钮贴顶」的写法：父容器只有一个 crossAlign，
+           给不出逐子项的对齐。 -->
+      <LinearLayout orientation="vertical" weight="1" height="match"
                     paddingRight="12">
+
+        <View weight="1" height="1"/>
 
         <!-- 主行：动作 + 文件名 -->
         <TextView id="file" width="match" height="46" bold="true" font_size="20"
@@ -34,6 +43,8 @@
         <!-- 副行：百分比与大小 -->
         <TextView id="detail" width="match" height="34" marginTop="8"
                   font_size="14" text_align="1"/>
+
+        <View weight="1" height="1"/>
       </LinearLayout>
 
       <Button id="btnCancel" icon="close" icon_placement="only" width="58"

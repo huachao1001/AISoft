@@ -38,6 +38,8 @@ SELFTESTS = (
     'selftest_layout',
     'selftest_buttons',
     'selftest_open_large',
+    'selftest_open_magic',
+    'selftest_startup',
     'selftest_toolbar_icons',
     'selftest_show',
     # selftest_shell 会真的写注册表并卸载，默认不跑——见 --shell。

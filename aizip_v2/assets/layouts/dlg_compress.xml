@@ -15,18 +15,23 @@
   ── 尺寸 ──
   690×270 与 AiZip 一致。内容高度不够撑满时由中间那个弹簧吃掉，按钮行
   永远贴底，不会被挤出客户区。
+
+  ── 根必须是 FrameLayout ──
+  遮罩与卡片是**叠放**关系，不是上下排队。写成竖直 LinearLayout 时，
+  `match` 的遮罩会在主轴上吃掉全部剩余高度，卡片被挤到窗口下半部；再把
+  卡片内层写成 `wrap`，弹簧就分不到空间，按钮也不贴底。两种症状叠在一起
+  看起来像「弹窗跑到屏幕下面去了」。
 -->
-<LinearLayout orientation="vertical" width="match" height="match"
-              background="#F5F6F8">
+<FrameLayout width="match" height="match" align="center">
 
   <!-- 遮罩：吃掉落在空白处的点击，否则「模态」只是一句空话 -->
   <View id="mask" width="match" height="match" background="#66000000"/>
 
-  <!-- 卡片：居中偏上的位置靠上下两个弹簧分配 -->
-  <LinearLayout orientation="vertical" width="690" height="wrap"
+  <!-- 卡片：由根容器的 align 居中 -->
+  <LinearLayout id="card" orientation="vertical" width="690" height="270"
                 background="#FFFFFF" borderRadius="8" align="center">
 
-    <LinearLayout orientation="vertical" width="match" height="wrap"
+    <LinearLayout orientation="vertical" width="match" height="match"
                   paddingLeft="12" paddingRight="18" paddingTop="18"
                   paddingBottom="18" gap="10">
 
@@ -84,4 +89,4 @@
     </LinearLayout>
   </LinearLayout>
 
-</LinearLayout>
+</FrameLayout>

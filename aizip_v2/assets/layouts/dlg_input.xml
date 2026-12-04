@@ -2,16 +2,19 @@
 <!--
   单行输入对话框：一行说明 + 输入框 + 底部按钮。
   密码模式由脚本设 `edit.password = True`，布局本身不区分用途。
+
+  ── 根必须是 FrameLayout ──
+  遮罩与卡片是叠放关系。竖直 LinearLayout 里 `match` 遮罩会吃掉剩余高度，
+  卡片被挤到窗口下半部。
 -->
-<LinearLayout orientation="vertical" width="match" height="match"
-              background="#F5F6F8">
+<FrameLayout width="match" height="match" align="center">
 
   <View id="mask" width="match" height="match" background="#66000000"/>
 
-  <LinearLayout orientation="vertical" width="380" height="168"
+  <LinearLayout id="card" orientation="vertical" width="380" height="168"
                 background="#FFFFFF" borderRadius="8" align="center">
 
-    <LinearLayout orientation="vertical" width="match" height="wrap" padding="16">
+    <LinearLayout orientation="vertical" width="match" height="match" padding="16">
 
       <TextView id="label" width="match" height="20" font_size="12"/>
 
@@ -30,4 +33,4 @@
     </LinearLayout>
   </LinearLayout>
 
-</LinearLayout>
+</FrameLayout>

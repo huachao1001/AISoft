@@ -5,8 +5,15 @@ ui 是单窗口模型：一个进程一个 Window、一个消息循环。开第�
 新问题——独立的生命周期、独立的 DPI 处理、父窗口怎么禁用、两个窗口谁先画。
 而这里四个对话框的形状都很简单（一块遮罩 + 一张卡片 + 几个控件）。
 
-所以它们共用主窗口根布局里那个 `dialogHost`：一次只挂一份，收起时
+所以它们共用主窗口内容区里那个 `dialogHost`：一次只挂一份，收起时
 `visible = False`——隐藏的视图既不画也不参与命中测试，模态因此天然成立。
+
+── 为什么遮罩只盖内容区、而且要半透明 ──
+`dialogHost` 在内容区里，标题栏与状态栏不受影响（用户仍看得见窗口标题、
+也点得到最小化/关闭）。遮罩用 `#66000000`（40% 黑）而不是不透明色：既压暗
+底下的内容表明「现在不能操作它」，又能看见底下是什么，不至于整块变成空白。
+弹窗根布局**不要再铺底色**——根上那层 `#F5F6F8` 会连同遮罩一起刷成不透明，
+效果就是「整个内容区被换掉」，而用户要的是「内容还在、只是被压暗」。
 
 ── 为什么是「类 + 回调」而不是「函数返回结果」 ──
 本语言没有闭包，也不能阻塞等待用户输入（`show()` 之后控制流进了消息循环）。
@@ -267,6 +274,32 @@ class InputDialog:
 
     def on_cancel(self, event):
         self.on_done = None
+        self.app.hide_dialog()
+
+
+class MessageDialog:
+    """纯告知：一句话 + 一个确定按钮。
+
+    ── 为什么不用系统 `MessageBox` ──
+    系统消息框的字体、按钮、配色都跟本程序其余界面不一样，而且它由系统模态
+    驱动（会卡住本进程的消息循环）。弹窗已经是独立窗口了，多这一个类型只是
+    一份布局，换来外观一致。
+
+    ── 为什么没有回调 ──
+    它只告知，没有「用户选了什么」要带回来。调用方弹完就结束。
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.root = ui.load("layouts/dlg_message")
+        self.message = self.root.find("message")
+        self.root.find("btnOk").on_click = self.on_ok
+
+    def open(self, text):
+        self.message.text = text
+        self.app.show_dialog(self.root)
+
+    def on_ok(self, event):
         self.app.hide_dialog()
 
 

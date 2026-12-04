@@ -126,6 +126,253 @@ def build_config_dll(dist):
     return True
 
 
+def check_menu_model(vcvars, include):
+    """直接调 `aiuiBuildShellMenu`，校验右键菜单的文案与顺序。
+
+    ── 为什么在打包时验 ──
+    菜单文字是纯字符串计算，跑起来只能靠「右键一下」看。而那要多一次安装、
+    多一次资源管理器重启，还只能看一眼。这里把模型单独编成一个小程序（它
+    不依赖任何外部头，见的 `shell_menu_model.cpp` 就是被编进 dll 的同一份
+    源码），跑一遍断言。
+
+    ── 判据是「第一项永远是用爱压打开」 ──
+    用户的要求是「不管是否关联过的文件都要出现」。所以对压缩包、普通文件、
+    目录、exe、混选五种选择各查一遍：第一项必须是它，而且旧文案
+    「打开压缩文件」一个字都不能剩。只验压缩包那一种的话，一个「只在压缩包
+    上显示」的实现也能通过。
+
+    返回 (通过, 输出)。
+    """
+    probe = os.path.join(ROOT, '.stage', 'probe_menu.cpp')
+    if os.path.exists(probe):
+        os.remove(probe)
+    os.makedirs(os.path.dirname(probe), exist_ok=True)
+    # 探针正文放在这里而不是单独一个文件：它只在打包时用一次，多一个源文件
+    # 反而让人以为它是交付物的一部分。
+    body = (
+        '#include <cstdio>\n'
+        '#include <string>\n'
+        '#include <vector>\n'
+        '#include <windows.h>\n'
+        'namespace AiUI {\n'
+        'struct ShellSelectionItem { std::wstring path; bool isDirectory = false; };\n'
+        'struct ShellMenuItem { std::wstring label; std::wstring arguments;\n'
+        '                       bool separatorAfter = false; };\n'
+        'struct ShellMenuResult { std::vector<ShellMenuItem> items; };\n'
+        '}\n'
+        'AiUI::ShellMenuResult aiuiBuildShellMenu(\n'
+        '    const std::vector<AiUI::ShellSelectionItem>&);\n'
+        'static void dump(const char* title,\n'
+        '                 const std::vector<AiUI::ShellSelectionItem>& sel) {\n'
+        '  const AiUI::ShellMenuResult r = aiuiBuildShellMenu(sel);\n'
+        '  std::printf("[%s] %d\\n", title, static_cast<int>(r.items.size()));\n'
+        '  for (const auto& it : r.items) {\n'
+        '    char text[1024] = {};\n'
+        '    ::WideCharToMultiByte(CP_UTF8, 0, it.label.c_str(), -1, text,\n'
+        '                          sizeof(text), nullptr, nullptr);\n'
+        '    std::printf("  %s|%ls|%s\\n", text, it.arguments.c_str(),\n'
+        '                it.separatorAfter ? "sep" : "nosep");\n'
+        '  }\n'
+        '}\n'
+        'int main() {\n'
+        '  AiUI::ShellSelectionItem a; a.path = L"C:\\\\t\\\\a.zip";\n'
+        '  dump("archive", {a});\n'
+        '  AiUI::ShellSelectionItem f; f.path = L"C:\\\\t\\\\n.txt";\n'
+        '  dump("plain", {f});\n'
+        '  AiUI::ShellSelectionItem d; d.path = L"C:\\\\t\\\\dir";\n'
+        '  d.isDirectory = true;\n'
+        '  dump("dir", {d});\n'
+        '  AiUI::ShellSelectionItem e; e.path = L"C:\\\\t\\\\s.exe";\n'
+        '  dump("exe", {e});\n'
+        '  AiUI::ShellSelectionItem a2; a2.path = L"C:\\\\t\\\\a.zip";\n'
+        '  AiUI::ShellSelectionItem b2; b2.path = L"C:\\\\t\\\\b.txt";\n'
+        '  dump("mixed", {a2, b2});\n'
+        '  return 0;\n'
+        '}\n'
+    )
+    handle = open(probe, 'w', encoding='utf-8')
+    handle.write(body)
+    handle.close()
+
+    exe = os.path.join(ROOT, '.stage', 'probe_menu.exe')
+    inner = ('call "{vcvars}" >nul && cl /nologo /EHsc /std:c++17 /utf-8 '
+             '/DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX '
+             '"{probe}" "{model}" /Fe:"{exe}"').format(
+                 vcvars=vcvars, probe=probe,
+                 model=os.path.join(ROOT, 'config', 'shell_menu_model.cpp'),
+                 exe=exe)
+    built = subprocess.run('cmd /c "' + inner + '"', capture_output=True,
+                           text=True, cwd=os.path.join(ROOT, '.stage'))
+    if built.returncode != 0 or not os.path.exists(exe):
+        return (False, '探针编译失败：\n' + built.stdout + built.stderr)
+
+    run = subprocess.run([exe], capture_output=True, text=True)
+    output = run.stdout
+    if run.returncode != 0:
+        return (False, '探针运行失败：\n' + output + run.stderr)
+
+    # ── 判据 ──
+    problems = []
+    if '打开压缩文件' in output:
+        problems.append('旧文案「打开压缩文件」仍然存在')
+
+    # ── 命令 id 必须减掉 firstCmd ──
+    # 踩过的缺陷：`InvokeCommand` 把 `LOWORD(lpVerb)` 直接当 items 下标用，
+    # 而它是**绝对命令 id**（`firstCmd + 下标`）。资源管理器给的 firstCmd 通常
+    # 不是 0，于是每次点击都错位一项——点「压缩到 xxx.zip」执行的是第一项
+    # 「用爱压打开...」，用户看到的是「这不是压缩文件」。
+    #
+    # 这条只能做源码级检查：真正点菜单要真资源管理器。判据是「外壳里出现了
+    # firstCommand_ 的减法」，把那一行删掉就会被抓住。
+    shell = os.path.join(ROOT, 'config', 'shell_menu_com.cpp')
+    if os.path.exists(shell):
+        text = open(shell, encoding='utf-8').read()
+        if 'cmd - firstCommand_' not in text:
+            problems.append('shell_menu_com.cpp 没有把绝对命令 id 减成下标'
+                            '（InvokeCommand 会错位，点压缩却执行打开）')
+        if 'firstCommand_ = firstCmd' not in text:
+            problems.append('shell_menu_com.cpp 没有记录 firstCmd')
+    else:
+        problems.append('缺少 config/shell_menu_com.cpp')
+    # 每一组的第二行（第一项）都必须是「用爱压打开...」
+    groups = ('archive', 'plain', 'dir', 'exe', 'mixed')
+    for name in groups:
+        marker = '[' + name + ']'
+        if marker not in output:
+            problems.append('缺少分组 ' + name)
+            continue
+        after = output.split(marker, 1)[1].splitlines()
+        # 第一行是条目数，第二行是第一项
+        first_item = ''
+        for line in after[1:]:
+            if line.strip().startswith('用爱压') or line.strip():
+                first_item = line.strip()
+                break
+        if not first_item.startswith('用爱压打开...'):
+            problems.append(name + ' 的第一项不是「用爱压打开...」：' + first_item)
+        # ── 第一项后面不能有分隔线 ──
+        # 用户报的是「用爱压打开被一条线隔开了、像另一个程序的菜单项」。
+        # `separatorAfter` 就是那条线；漏了这一项时，一个「文案对、但把第一
+        # 项单独分组」的实现也能通过前面的判据。
+        elif not first_item.endswith('|nosep'):
+            problems.append(name + ' 的「用爱压打开...」后面不该有分隔线：' +
+                            first_item)
+    if problems:
+        return (False, '\n'.join(problems) + '\n\n完整输出：\n' + output)
+    return (True, output)
+
+
+def check_menu_invoke(vcvars, dist):
+    """用真实 dll 走一遍 COM：点「压缩到 xxx.zip」必须真的产出 zip。
+
+    ── 为什么必须这一条 ──
+    命令 id 错位在菜单上完全看不出来：文案对、分组对、图标对。实测过的那一版
+    把绝对 id 当下标，`firstCmd=7` 时点压缩项得到 id=8，而列表只有 3 项，于是
+    `InvokeCommand` 直接 E_INVALIDARG——用户看到的是「点了没反应」或「找不到
+    要压缩的文件」。
+
+    ── 为什么不用资源管理器 ──
+    那要重启 shell、还要人手点。这里直接 `LoadLibrary` 取类厂、自己喂一个
+    CF_HDROP 的 IDataObject，然后按 `firstCmd + 下标` 调 InvokeCommand——
+    这正是外壳的行为，而且 firstCmd 用 7（非 0），错位的实现必然露馅。
+
+    返回 (通过, 输出)。
+    """
+    probe = os.path.join(ROOT, 'config', 'probe_com.cpp')
+    if not os.path.exists(probe):
+        return (False, '缺少 config/probe_com.cpp')
+    dll = os.path.join(dist, 'AiZipConfig.dll')
+    exe = os.path.join(dist, 'AiZip.exe')
+    for path in (dll, exe):
+        if not os.path.exists(path):
+            return (False, '缺少 ' + path)
+
+    work = os.path.join(ROOT, '.stage', 'com_probe')
+    if not os.path.isdir(work):
+        os.makedirs(work)
+    target = os.path.join(work, 'payload.txt')
+    handle = open(target, 'w', encoding='utf-8')
+    handle.write('menu invoke probe\n')
+    handle.close()
+    produced = os.path.join(work, 'payload.zip')
+    if os.path.exists(produced):
+        os.remove(produced)
+
+    built = os.path.join(work, 'probe_com.exe')
+    inner = ('call "{vcvars}" >nul && cl /nologo /EHsc /std:c++17 /utf-8 '
+             '/DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX '
+             '"{probe}" /Fe:"{out}" ole32.lib oleaut32.lib uuid.lib '
+             'shell32.lib shlwapi.lib user32.lib advapi32.lib').format(
+                 vcvars=vcvars, probe=probe, out=built)
+    result = subprocess.run('cmd /c "' + inner + '"', capture_output=True,
+                            text=True, cwd=work)
+    if result.returncode != 0 or not os.path.exists(built):
+        return (False, '探针编译失败：\n' + result.stdout + result.stderr)
+
+    # 「压缩到 xxx.zip」是清单里的索引 1（0 是「用爱压打开...」）。
+    # 先起一次 _blank 看一眼菜单，确认索引没变；再真点。
+    #
+    # ── 为什么要临时改 AppPath ──
+    # 组件启动的是注册表 CLSID\AppPath 指的那个 exe。测试期间那可能指向已安装
+    # 的旧版本（甚至一个不存在的路径），那样测的就不是这次打出来的产物。
+    # 临时把 HKCU 那份指到 dist 的 exe，测完恢复——只动 HKCU，不碰 HKLM，
+    # 也不需要管理员。
+    import winreg
+    app_key = ('Software\\Classes\\CLSID\\'
+               '{7B1F2C3A-5D4E-4F60-9A8B-1C2D3E4F5A6B}\\AppPath')
+    previous = None
+    had_key = False
+    try:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, app_key) as key:
+                previous, _kind = winreg.QueryValueEx(key, '')
+                had_key = True
+        except OSError:
+            had_key = False
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, app_key) as key:
+            winreg.SetValueEx(key, '', 0, winreg.REG_SZ, exe)
+
+        listing = subprocess.run([built, dll, target, '-1'], capture_output=True,
+                                text=True)
+        text = listing.stdout
+        index = -1
+        for line in text.splitlines():
+            if '压缩到' in line:
+                head = line.split(']')[0].strip().lstrip('[')
+                if head.isdigit():
+                    index = int(head)
+                break
+        if index < 0:
+            return (False, '菜单里找不到「压缩到」，完整输出：\n' + text)
+
+        invoke = subprocess.run([built, dll, target, str(index)],
+                                capture_output=True, text=True)
+        print('    ' + invoke.stdout.replace('\n', '\n    ').rstrip())
+
+        # 外挂进程是异步起的，给它一点时间落盘。轮询而不是死等：大多数时候
+        # 几十毫秒就好了。
+        import time
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline and not os.path.exists(produced):
+            time.sleep(0.2)
+
+        if not os.path.exists(produced):
+            return (False, '点了「压缩到」但没有产出 payload.zip'
+                           '（命令 id 很可能错位）。输出：\n' + invoke.stdout +
+                           invoke.stderr)
+        return (True, invoke.stdout)
+    finally:
+        # 恢复原来的 AppPath：测试不该改变用户的安装状态。
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, app_key) as key:
+                if had_key and previous is not None:
+                    winreg.SetValueEx(key, '', 0, winreg.REG_SZ, previous)
+                else:
+                    winreg.DeleteValue(key, '')
+        except OSError:
+            pass
+
+
 def find_pcc():
     from_env = os.environ.get('AIPY_PCC', '')
     if from_env and os.path.exists(from_env):
@@ -262,6 +509,20 @@ def main():
     # 机器上也能跑，缺编译器时跳过它。
     if not build_config_dll(dist):
         print('提示：未能生成 AiZipConfig.dll（卸载入口），其余产物已就绪。')
+    else:
+        # 菜单文案是纯字符串计算，这里花一秒编个小探针跑一遍：等用户右键
+        # 才发现「文案没改」的代价高得多。
+        ok, detail = check_menu_model(find_vcvars(), find_config_abi())
+        print('  右键菜单文案：' + ('ok' if ok else 'FAIL'))
+        if not ok:
+            print(detail)
+            return 1
+        # 文案对不代表点下去对。真的按外壳的方式调一次 InvokeCommand。
+        ok, detail = check_menu_invoke(find_vcvars(), dist)
+        print('  右键菜单动作：' + ('ok' if ok else 'FAIL'))
+        if not ok:
+            print(detail)
+            return 1
 
     # ── 安装包 ──
     #

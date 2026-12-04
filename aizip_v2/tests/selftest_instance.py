@@ -123,6 +123,30 @@ def main():
     check("action", result[0], "-extract-to-folder")
     check("folder name", launch.extract_folder_name(result[1][0]), "pkg")
 
+    # ── 主窗口开着时，转发来的请求必须被执行 ──
+    #
+    # 用户报的是「点了爱压压缩没反应」。右键每次都起一个新进程，第二个进程
+    # 抢不到单实例锁，就把请求写进收件箱退出——而收件箱早先**只在启动阶段
+    # 被读过一次**。所以主窗口开着时（最常见的情形）请求永远躺在那儿。
+    #
+    # 判据：写进收件箱 → 调一次 drain_forwarded → 磁盘上真的出现产物。
+    print("── 转发请求被执行 ──")
+    import src.instance as instance
+    forwarded_root = os.path.join(root, "forwarded")
+    if not os.path.isdir(forwarded_root):
+        os.makedirs(forwarded_root)
+    forward_src = os.path.join(forwarded_root, "fwd.txt")
+    write_text(forward_src, "forwarded\n")
+    # 先清掉可能残留的请求，免得别的用例干扰。
+    instance.drain()
+    forwarded = instance.forward(launch.ACTION_QUICK_ZIP, [forward_src], True)
+    check("forward written", forwarded, True)
+    main_module.drain_forwarded(app)
+    forward_zip = os.path.join(forwarded_root, "fwd.zip")
+    check("forwarded zip produced", os.path.exists(forward_zip), True)
+    # 读过之后收件箱必须是空的（否则会反复执行同一个请求）。
+    check("inbox drained", len(instance.drain()), 0)
+
     app.shutdown()
     print("done")
 

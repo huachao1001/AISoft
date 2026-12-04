@@ -100,6 +100,59 @@ check("docs a", docs[0]["path"], "a.txt")
 check("docs deep inferred", docs[1]["path"], "deep")
 check("docs deep is_dir", docs[1]["is_dir"], True)
 
+print("── children_of: 同名与大小写 ──")
+# ── 为什么这三条要单独验 ──
+#
+# 用户报的是「文件与文件夹串台、还会同时出现同名的一条文件和一个文件夹」。
+# 根因在去重键：早先用原样名字比较，而压缩包里的路径**区分大小写**——
+# `Docs/a.txt` 与 `docs/b.txt` 可以共存，界面上就变成两条看着同名的项。
+# 另外同一个名字既是文件又是目录时（zip/tar 都允许），早先是「谁先到谁定
+# is_dir」，于是内核给出的顺序决定它显示成什么，点进去还可能失败。
+#
+# 判据拆成三条，缺一条都能让错的实现通过：
+#   1. 大小写不同的一对 —— 只剩一条；
+#   2. 同名文件 + 同名目录 —— 按目录显示（能进得去）；
+#   3. 进那个目录 —— 两种大小写的子项都要列出来。
+def fake(path, is_dir, size=1):
+    return {"path": path, "is_dir": is_dir, "size": size, "pack_size": 1,
+            "encrypted": False, "mtime": 0, "crc": 0, "has_crc": False,
+            "method": ""}
+
+case_clash = util.children_of([
+    fake("Docs/a.txt", False),
+    fake("docs/b.txt", False),
+], "")
+check("case clash one entry", len(case_clash), 1)
+check("case clash is dir", case_clash[0]["is_dir"], True)
+check("case clash keeps name", case_clash[0]["path"], "Docs")
+# 进去之后两种大小写的子项都要在（前缀比较也必须忽略大小写）。
+inside = util.children_of([
+    fake("Docs/a.txt", False),
+    fake("docs/b.txt", False),
+], "Docs")
+check("case clash children", len(inside), 2)
+
+same_name = util.children_of([
+    fake("docs", False, 10),
+    fake("docs/", True),
+    fake("docs/a.txt", False),
+], "")
+check("file+dir one entry", len(same_name), 1)
+check("file+dir prefers dir", same_name[0]["is_dir"], True)
+# 反过来（目录先到、文件后到）也必须一样：内核给的顺序不由我们控制。
+same_name_rev = util.children_of([
+    fake("docs/", True),
+    fake("docs", False, 10),
+    fake("docs/a.txt", False),
+], "")
+check("file+dir reversed", same_name_rev[0]["is_dir"], True)
+# 目录条目丢了 is_dir 标记、只带尾斜杠时，路径深处有东西也要判成目录。
+slash_only = util.children_of([
+    fake("docs/", False),
+    fake("docs/a.txt", False),
+], "")
+check("slash implies dir", slash_only[0]["is_dir"], True)
+
 print("── all_directories ──")
 # ── 为什么这一条单独验 ──
 #

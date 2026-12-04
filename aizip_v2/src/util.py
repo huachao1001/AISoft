@@ -169,6 +169,24 @@ def archive_join_dir(parent, name):
     return parent + "/" + name
 
 
+def lower(text):
+    """小写。本语言没有 `str.lower`，手写一遍（与 src/main.py 那个同一条规则）。
+
+    ── 为什么要单独有一份 ──
+    `util` 不能 import `main`（main 会 import util），所以这个三行的工具
+    只能各放一处。它只处理 ASCII：压缩包路径的大小写差异几乎只出现在
+    英文名上，而手写非 ASCII 的大小写映射需要一张 Unicode 表。
+    """
+    out = ""
+    for i in range(len(text)):
+        ch = text[i]
+        if ch >= "A" and ch <= "Z":
+            out = out + chr(ord(ch) + 32)
+        else:
+            out = out + ch
+    return out
+
+
 def strip_top_dir(entries):
     """把条目按「公共顶层目录」折叠成一层。
 
@@ -219,14 +237,33 @@ def children_of(entries, directory):
     `foo/a.txt` 文件条目，而界面列出「当前目录的直接子项」时两者都要有。
     目录条目本身可能不存在（有些格式不写空目录），所以还要从文件路径里
     推断出缺失的中间目录。
+
+    ── 去重键必须忽略大小写 ──
+    压缩包里的路径是**区分大小写**的：`Docs/a.txt` 与 `docs/b.txt` 可以
+    同时存在。而界面看起来必须像一个文件夹（Windows 不区分大小写），于是
+    早先按原样比较时，同一层出现两条「Docs / docs」，用户看到的是两个同名
+    项——其中一个点进去是另一个的内容。
+
+    所以键是小写后的名字；先遇到的那条定下显示名，后面只补它的目录性。
+
+    ── 同名文件与同名目录：目录赢 ──
+    `docs`（文件）与 `docs/`（目录）在 zip 里可以共存（tar 也允许）。早先
+    是「谁先到谁定 is_dir」，而内核给出的顺序不由我们控制——同一个包可能
+    这次显示成文件、下次显示成目录，点进去还会失败。这里统一成「只要有一
+    条说它是目录，它就按目录显示」：目录能展开、能进，而一个同名的孤零零
+    文件在界面里没有第二条路可走。
     """
     prefix = "" if directory == "" else directory + "/"
+    # 前缀比较也忽略大小写：目录名可能来自另一条大小写不同的条目
+    # （`Docs/a.txt` 与 `docs/b.txt`），严格比较会把其中一半的子项丢掉。
+    # `lower` 是逐字符 1:1 映射，所以 `len(prefix)` 对原串同样成立。
+    prefix_lookup = lower(prefix)
     seen = {}
     order = []
 
     for entry in entries:
         path = entry["path"]
-        if not path.startswith(prefix):
+        if not lower(path).startswith(prefix_lookup):
             continue
         rest = path[len(prefix):]
         # 目录条目常带尾斜杠（`docs/`）。去掉它，否则同一个目录会以
@@ -239,17 +276,30 @@ def children_of(entries, directory):
         if slash < 0:
             # 直接子项：文件，或正好是目录条目。
             key = rest
-            if key in seen:
+            lookup = lower(key)
+            if lookup in seen:
+                # 同名的另一条：只把「是不是目录」按目录优先合并。
+                if entry["is_dir"] and not seen[lookup]["is_dir"]:
+                    # 路径也要换成这条目录条目的写法：进去时按 `名字/` 前缀
+                    # 匹配子项，用文件的写法（大小写不同）会一条都找不到。
+                    seen[lookup]["is_dir"] = True
+                    seen[lookup]["path"] = rest
+                    # 目录条目本身没有可用的大小/时间，取这一条的。
+                    seen[lookup]["mtime"] = entry["mtime"]
                 continue
-            seen[key] = dict(entry)
-            seen[key]["path"] = rest
-            order.append(key)
+            item = dict(entry)
+            item["path"] = rest
+            seen[lookup] = item
+            order.append(lookup)
         else:
             # 更深一层的路径：它隐含了一个中间目录。
             key = rest[:slash]
-            if key in seen:
+            lookup = lower(key)
+            if lookup in seen:
+                # 已经有一条同名项（可能是文件）：路径深处有东西，它就是目录。
+                seen[lookup]["is_dir"] = True
                 continue
-            seen[key] = {
+            seen[lookup] = {
                 "path": key,
                 "is_dir": True,
                 "size": 0,
@@ -260,11 +310,11 @@ def children_of(entries, directory):
                 "has_crc": False,
                 "method": "",
             }
-            order.append(key)
+            order.append(lookup)
 
     out = []
-    for key in order:
-        out.append(seen[key])
+    for lookup in order:
+        out.append(seen[lookup])
     # 目录在前，其余按名字排。与资源管理器一致，也是「想找的那个目录
     # 一定在顶上」的唯一排法。
     out.sort(key=lambda item: (0 if item["is_dir"] else 1, item["path"].lower()))

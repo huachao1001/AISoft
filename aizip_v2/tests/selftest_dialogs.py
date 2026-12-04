@@ -30,6 +30,53 @@ def check(label, got, want):
         print("  FAIL " + label + " got " + str(got) + " want " + str(want))
 
 
+def card_of(root):
+    """对话框卡片：三份表单框都有 id="card"；进度框的卡片就是进度条本身。"""
+    card = root.find("card")
+    if card is None:
+        card = root.find("bar")
+    return card
+
+
+def check_dialog_geometry(app, root, name, card_w, card_h, control_ids):
+    """卡片必须居中、遮罩只铺满宿主、控件落在卡片内、底部按钮贴底。
+
+    ── 为什么要逐条验，而不是只看「有没有显示」 ──
+    根写成竖直 LinearLayout 时遮罩会吃掉剩余高度，卡片被挤到窗口下半部、
+    甚至越过下边界。那时每个控件都「存在、可见、宽高正常」，只有坐标是错的
+    ——脚本读 `visible` 与尺寸全都通过，所以判据只能是几何。
+
+    ── 为什么遮罩对齐的是宿主、不是整窗 ──
+    `dialogHost` 在内容区里，遮罩就该正好是那块的矩形。标题栏与工具栏不归它
+    管——早先那张盖住整窗的遮罩把用户唯一还能操作的几块也压暗了。所以判据
+    写成「等于宿主 bounds」，写死 `[0, 0, w, h]` 会把这条新语义当成回归。
+    """
+    host = app.dialog_host
+    win = host.bounds
+    win_w = win[2] - win[0]
+    win_h = win[3] - win[1]
+    card = card_of(root)
+    box = card.bounds
+    print("  card " + str(box))
+    check(name + " mask covers content", root.find("mask").bounds, win)
+    check(name + " card width", box[2] - box[0], card_w)
+    check(name + " card height", box[3] - box[1], card_h)
+    check(name + " card centered x", box[0], win[0] + (win_w - card_w) // 2)
+    check(name + " card centered y", box[1], win[1] + (win_h - card_h) // 2)
+
+    for one in control_ids:
+        v = root.find(one)
+        if v is None:
+            print("  FAIL " + name + " missing " + one)
+            continue
+        b = v.bounds
+        inside = (b[0] >= box[0] and b[1] >= box[1] and
+                  b[2] <= box[2] and b[3] <= box[3])
+        check(name + " " + one + " inside card", inside, True)
+        if b[2] - b[0] <= 0 or b[3] - b[1] <= 0:
+            print("  FAIL " + name + " zero-size " + one + " " + str(b))
+
+
 def build_source(root):
     src = os.path.join(root, "myfiles")
     deep = os.path.join(src, "sub")
@@ -63,6 +110,12 @@ def main():
 
     app = main_module.AiZipApp()
 
+    # ── 这一段验的是 overlay 那条路 ──
+    # 默认已经改成独立窗口，而这里要断言的恰恰是「遮罩只盖内容区、卡片在
+    # 内容区居中」——那些只有 overlay 才成立。独立窗口那条路由
+    # check_modal_window_mode 单独验。
+    main_module.DIALOG_AS_WINDOW["on"] = False
+
     print("── 压缩对话框 ──")
     app.ensure_dialogs()
     dialog = app.compress_dialog
@@ -73,6 +126,9 @@ def main():
     print("     path:", dialog.path.text)
     suffix_ok = dialog.path.text.endswith(".7z")
     check("default ext", suffix_ok, True)
+    check_dialog_geometry(app, dialog.root, "compress", 690, 270,
+                          ["path", "btnBrowse", "formatGroup", "level",
+                           "volume", "password", "btnOk", "btnCancel"])
 
     # 切成 ZIP，扩展名必须跟着换。
     dialog.format_group.checked_index = 0
@@ -110,6 +166,8 @@ def main():
     app.extract_dialog.open(out_dir, app.start_extract)
     check("extract dialog shown", app.dialog_host.visible, True)
     check("target prefilled", app.extract_dialog.target.text, out_dir)
+    check_dialog_geometry(app, app.extract_dialog.root, "extract", 560, 164,
+                          ["target", "btnBrowse", "btnOk", "btnCancel"])
 
     print("── 确定 → 真的解 ──")
     app.extract_dialog.on_ok(None)
@@ -131,6 +189,8 @@ def main():
     check("input dialog shown", app.dialog_host.visible, True)
     check("label", app.input_dialog.label.text, "测试密码")
     check("password mode", app.input_dialog.edit.password, True)
+    check_dialog_geometry(app, app.input_dialog.root, "input", 380, 168,
+                          ["label", "edit", "btnOk", "btnCancel"])
     app.input_dialog.edit.text = "secret"
     app.input_dialog.on_ok(None)
     check("dialog closed", app.dialog_host.visible, False)
@@ -142,11 +202,100 @@ def main():
     app.progress_dialog.update(50, 200, "half.txt")
     check("bar value", app.progress_dialog.bar.value, 0.25)
     print("     detail:", app.progress_dialog.detail.text)
+    check_dialog_geometry(app, app.progress_dialog.root, "progress", 560, 176,
+                          ["bar", "file", "detail", "btnCancel"])
+    # ── 文字垂直居中、关闭按钮贴顶 ──
+    # 文字块是「弹簧 + 两行 + 弹簧」，所以它的中心该与进度条中心重合；
+    # 关闭按钮在右上角，不参与居中。用「中心差」做判据，而不是写死 y 值：
+    # DPI 与行高变化时绝对值会动，而这条关系不变。
+    bar = app.progress_dialog.bar.bounds
+    file_box = app.progress_dialog.file.bounds
+    detail_box = app.progress_dialog.detail.bounds
+    cancel_box = app.root.find("dialogHost").find("btnCancel").bounds
+    text_mid = (file_box[1] + detail_box[3]) // 2
+    check("progress text vertically centered", text_mid,
+          (bar[1] + bar[3]) // 2)
+    check("progress cancel pinned to top", cancel_box[1], bar[1])
     app.progress_dialog.close()
     check("progress closed", app.dialog_host.visible, False)
 
+    check_modal_window_mode(app)
+
     app.shutdown()
     print("done")
+
+
+def check_modal_window_mode(app):
+    """独立窗口模式：弹窗是真的第二个窗口、模态、点确定/× 之后状态干净。
+
+    ── 为什么要专门验这一节 ──
+    这条路有好几处只在运行期才露出来的缺陷，而且症状几乎都是「程序看起来
+    还在跑，但点什么都不响应」或者偶发崩溃：
+
+    * 遮罩是给 overlay 用的，独立窗口里必须藏起来，否则整块刷黑；
+    * 模态要真的禁用主窗口——独立窗口不会像 overlay 那样被遮罩挡住点击；
+    * 点 × 必须清掉弹窗状态，否则 `dialog_open()` 永远为真；
+    * 点「确定」是在窗口自己的点击回调里销毁窗口的，状态**不能当场释放**。
+
+    前三条都不会让测试红，只会让人以为卡死；最后一条是随机的访问违例。
+    """
+    print("── 独立窗口模式 ──")
+    main_module.DIALOG_AS_WINDOW["on"] = True
+    original = main_module.DIALOG_WINDOW["win"]
+    try:
+        app.input_dialog.open("独立窗口", "", False, None)
+        win = main_module.DIALOG_WINDOW["win"]
+        check("dialog window created", win is not None, True)
+        check("mask hidden in window mode",
+              app.input_dialog.root.find("mask").visible, False)
+        check("main window disabled while modal", app.win.enabled, False)
+        check("dialog_open sees window mode", main_module.dialog_open(app), True)
+
+        # 模拟用户点标题栏的 ×
+        main_module.dialog_window_closing(None)
+        check("window cleared after close", main_module.DIALOG_WINDOW["win"], None)
+        check("main window enabled again", app.win.enabled, True)
+        check("dialog_open false after close", main_module.dialog_open(app), False)
+
+        # ── 点「确定」：在派发内部销毁窗口 ──
+        # 崩溃取决于内存有没有被复用，单次通过说明不了什么，所以来回十轮。
+        survived = True
+        for i in range(10):
+            got = {}
+            app.input_dialog.open("确定", "v" + str(i), False, make_recorder(got))
+            win = main_module.DIALOG_WINDOW["win"]
+            if win is None:
+                survived = False
+                break
+            box = app.input_dialog.root.find("btnOk").bounds
+            cx = (box[0] + box[2]) // 2
+            cy = (box[1] + box[3]) // 2
+            win.mouse_down(cx, cy)
+            win.mouse_up(cx, cy)
+            app.win.process_messages()
+            if got.get("value") != "v" + str(i):
+                survived = False
+                break
+            if main_module.DIALOG_WINDOW["win"] is not None:
+                survived = False
+                break
+        check("ten confirm cycles survived", survived, True)
+        # 崩溃会让进程直接消失，所以「跑到这里」本身已经说明没崩。这条
+        # 判据补的是「销毁弹窗没有连带破坏主窗口的状态」：它的模态开关
+        # 必须回正、属性仍然读得出来。
+        check("main enabled after cycles", app.win.enabled, True)
+        check("main dpi readable after cycles", app.win.dpi() > 0, True)
+    finally:
+        # 复位：后面的用例（以及同一进程里的下一次运行）仍按默认的 overlay 走。
+        main_module.DIALOG_AS_WINDOW["on"] = False
+        main_module.DIALOG_WINDOW["win"] = original
+        main_module.DIALOG_WINDOW["app"] = None
+        main_module.DIALOG_WINDOW["on_close"] = None
+        app.hide_dialog()
+        # 遮罩在独立窗口那条路上被藏过，下一次 overlay 用例还要用它。
+        mask = app.input_dialog.root.find("mask")
+        if mask is not None:
+            mask.visible = True
 
 
 RECORD = {}

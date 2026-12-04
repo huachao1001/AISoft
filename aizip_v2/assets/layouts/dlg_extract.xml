@@ -4,16 +4,20 @@
 
   内容高度约 116，窗口按 164 开，多出的余量由按钮行上方的弹性空白吸收，
   按钮永远贴着底部而不是被挤出客户区。
+
+  ── 根必须是 FrameLayout ──
+  遮罩与卡片叠放，不是上下排队。竖直 LinearLayout 里 `match` 的遮罩会吃掉
+  剩余高度，卡片被推到窗口下半部、甚至越过下边界——看起来像「这个弹窗没
+  居中」。
 -->
-<LinearLayout orientation="vertical" width="match" height="match"
-              background="#F5F6F8">
+<FrameLayout width="match" height="match" align="center">
 
   <View id="mask" width="match" height="match" background="#66000000"/>
 
-  <LinearLayout orientation="vertical" width="560" height="164"
+  <LinearLayout id="card" orientation="vertical" width="560" height="164"
                 background="#FFFFFF" borderRadius="8" align="center">
 
-    <LinearLayout orientation="vertical" width="match" height="wrap" padding="16">
+    <LinearLayout orientation="vertical" width="match" height="match" padding="16">
 
       <TextView text="目标路径(T)" width="match" height="18" font_size="12"/>
 
@@ -37,4 +41,4 @@
     </LinearLayout>
   </LinearLayout>
 
-</LinearLayout>
+</FrameLayout>

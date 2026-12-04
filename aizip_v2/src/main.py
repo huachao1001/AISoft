@@ -51,6 +51,15 @@ TITLE_BAR_HEIGHT_HOME = 36
 # 「列表比预期矮一截」——很难想到是这里的加法。
 TITLE_BAR_HEIGHT_BROWSING = 88
 
+# 工具栏「图标 + 文字」排得下的最小窗口宽度（实测：7 个按钮 + 240 搜索框
+# 需要 1091）。窄于它就转成「只图标」，否则搜索框会被推出客户区。
+#
+# ── 为什么阈值要比窗口最小宽度大 ──
+# 最小宽度是 860，而正常态要 1091——那段区间里必然有一种排法放不下。若把
+# 最小宽度提到 1091，用户在小屏上就再也缩不窄；所以选「窄了换排法」，
+# 与原版 `AiUI::ButtonBar` 同一条规则（实测只图标 764 就够）。
+TOOLBAR_NORMAL_MIN_WIDTH = 1091
+
 # 打开包内文件时，超过这个大小才弹进度框。
 #
 # ── 为什么是 1MB ──
@@ -58,6 +67,90 @@ TITLE_BAR_HEIGHT_BROWSING = 88
 # 一闪而过，比不弹更让人怀疑程序出了什么事；而几百 MB 的文件要等十几秒，
 # 那时没有反馈，用户会以为卡死。
 LARGE_FILE_BYTES = 1024 * 1024
+
+# 独立窗口弹窗的窗口对象（None = 当前没有）。
+#
+# ── 为什么放在模块级而不是实例成员 ──
+# VM 的 `kMakeClass` 给类成员留了 64 个槽的硬编码数组，`AiZipApp` 已经用满
+# ——再加一个字段，运行期就报「类成员过多」而不是编译期报错。这两个都是
+# 「全局策略」而非「这个实例的状态」，放模块级正合适。
+DIALOG_WINDOW = {"win": None, "app": None, "on_close": None}
+
+# 弹窗用独立小窗（True）还是内容区 overlay（False）。
+#
+# 默认独立窗口：用户要的是「弹窗就是另一个窗口」——它能拖到别的屏幕、能
+# 单独最小化、不会再盖住本页。overlay 那条路保留着，因为它在「窗口很多、
+# 不想再多一个任务栏项」时有价值，而且它不受 owner/消息循环这些平台差异
+# 影响。为什么是模块级常量：见上面的注释。
+DIALOG_AS_WINDOW = {"on": True}
+
+# 启动方式：这一轮是「右键菜单的一键动作」还是「打开一个包来浏览」。
+#
+# ── 为什么要分开 ──
+# 右键「解压到当前目录」「压缩到 xxx.zip」这些动作，用户要看的只是一个进度框。
+# 做完他期望窗口消失，而不是顺带看见主界面弹出来。早先所有动作都走
+# `win.show()`，于是「右键解压」会先闪一下主窗口、再打开刚解出来的包——
+# 用户点的是「解压」，却得到了一个文件浏览器。
+#
+# `auto_close` 为真时：动作结束后主窗口直接关掉，整个进程退出；期间弹窗
+# 照常显示（它是独立窗口，不依赖主窗口可见）。
+#
+# 为什么是模块级字典：`AiZipApp` 的类体成员数已经贴到 VM 的 64 槽上限，
+# 再加字段会报「类成员过多」（见 DIALOG_WINDOW 的注释）。
+RUN_STATE = {"auto_close": False, "oneshot": False}
+
+# 主窗口轮询收件箱的间隔（毫秒）。
+#
+# 用户在资源管理器里点右键、选菜单之后，最期待的是「马上就动」。定 200ms
+# 是因为它既是人能感知的「立刻」，又不会让空闲进程每秒醒来 20 次去读一个
+# 绝大多数时候为空的目录。
+FORWARD_POLL_MS = 200
+
+
+def dialog_window_closing(event):
+    """独立窗口弹窗被点了 ×：当作用户取消，然后收起弹窗。
+
+    ── 为什么必须接这条 ──
+    `Window::dispatchClose` 有回调时只调回调、**不关窗口**，所以这里得自己
+    收尾。而漏掉这一步的症状很隐蔽：窗口关掉了，`DIALOG_WINDOW` 里还留着
+    它，`dialog_open()` 于是一直为真——整个主界面点不动，只能重启程序。
+
+    ── 为什么先收起再回调 ──
+    回调（比如进度框那份）会接着读自己的状态。留在「弹窗还挂着」这一刻
+    去跑它，等于让取消逻辑和收尾逻辑交错。先收干净，回调看到的就是一个
+    确定的界面状态。
+    """
+    app = DIALOG_WINDOW["app"]
+    callback = DIALOG_WINDOW["on_close"]
+    if app is not None:
+        app.hide_dialog()
+    if callback is not None:
+        callback()
+
+
+def dialog_open(app):
+    """有弹窗挂着时为真：主界面上的动作要忽略。
+
+    ── 为什么需要这条守卫 ──
+    弹窗宿主挪进内容区之后，标题栏与工具栏**不再被遮罩盖住**。而在进度框
+    期间，`ProgressDialog.update` 会调 `win.process_messages()` 泵消息——
+    用户在工具栏上点一下，那个 `on_click` 会当场派发进来。于是一次压缩
+    还没跑完，又起了一次压缩（或者刷新会关掉正在读的包）。
+
+    遮罩保证「点不到内容区」，这条保证「点得到的那几块也不做事」。两者
+    合起来才是完整的模态。
+
+    ── 为什么是模块级函数而不是方法 ──
+    `AiZipApp` 的类体成员数顶到 VM 的 64 槽上限了（见上面的常量注释），
+    再加一个方法就报「类成员过多」。这个判断只读一个字段，放外面没有代价。
+
+    ── 两种显示方式都要算 ──
+    独立窗口模式下 `dialog_host.visible` 永远是假，只查它等于这道守卫在那种
+    模式下整条失效。所以两处都问。
+    """
+    if app.dialog_host.visible:
+        return True
+    return DIALOG_WINDOW["win"] is not None
 
 
 class EntryAdapter(ui.adapter()):
@@ -87,26 +180,58 @@ class EntryAdapter(ui.adapter()):
         size = view.find("size")
         mtime = view.find("mtime")
 
-        name.text = item["display"]
-        # 图标与名称在同一个格子里：目录走 shell 的黄色文件夹，文件按
-        # 扩展名问 shell 要关联图标（与资源管理器里那张一致）。
-        if item["is_dir"]:
-            name.icon = ui.icon("folder")
-        else:
-            name.icon = ui.icon("file:" + extension_of(item["path"]))
-        kind.text = type_name_for(item["path"], item["is_dir"])
+        # ── 先把这一行的五项全部算好，再一次性写进视图 ──
+        #
+        # 早先是「算一项写一项」，而图标那一行会抛：没有扩展名的文件拼出来
+        # 是 `file:`，`ui.icon` 认不出它、当场报错。异常把 `bind_view` 从
+        # 中间掐断之后，后面三项**保留着这个视图上一次绑的那一行**——
+        # 画面上的症状正是用户报的「文件与文件夹串台、图标也错」：名称是
+        # 新的，类型/大小/时间是上一行的。
+        #
+        # 所以顺序必须是「先全部算完，再全部写入」。任何一项算不出来都只
+        # 影响它自己，不会让整行停在半路。
+        display = item["display"]
+        icon = icon_for(item)
+        kind_text = type_name_for(item["path"], item["is_dir"])
         if item["is_dir"]:
             # 目录没有大小可言，留空比写「0 B」干净——0 会被读成「空目录」。
-            size.text = ""
+            size_text = ""
         else:
-            size.text = util.format_size(item["size"])
-        mtime.text = util.format_time(item["mtime"])
+            size_text = util.format_size(item["size"])
+        mtime_text = util.format_time(item["mtime"])
+
+        name.text = display
+        # 图标与名称在同一个格子里：目录走 shell 的黄色文件夹，文件按
+        # 扩展名问 shell 要关联图标（与资源管理器里那张一致）。
+        name.icon = icon
+        kind.text = kind_text
+        size.text = size_text
+        mtime.text = mtime_text
 
     def recycle_view(self, view, index):
         # 复用的视图会带着上一行的状态（文字、图标）。bind_view 每次都会
         # 重设全部四项，所以这里不必逐项清空；留空是刻意的——一个假装
         # 清状态的实现只会掩盖「bind_view 漏了一项」。
         pass
+
+
+def icon_for(item):
+    """一行该显示的图标。
+
+    ── 为什么不能直接 `ui.icon("file:" + 扩展名)` ──
+    没有扩展名时那是 `file:`，而 `ui` 按「`file:` 后面必须还有东西」判定，
+    于是走到「不认识的名字」分支**抛异常**。异常发生在 `bind_view` 中途，
+    后面几项保持上一行的值——用户看到「图标与类型串台」的根源就在这里。
+
+    `document` 是内置的「泛化文件」图标，正好是这种情况该显示的：资源管理器
+    里无后缀文件用的也是泛化图标。
+    """
+    if item["is_dir"]:
+        return ui.icon("folder")
+    ext = extension_of(item["path"])
+    if ext == "":
+        return ui.icon("document")
+    return ui.icon("file:" + ext)
 
 
 def type_name_for(path, is_dir):
@@ -341,6 +466,7 @@ class AiZipApp:
         self.extract_dialog = None
         self.input_dialog = None
         self.progress_dialog = None
+        self.message_dialog = None
         self.active_dialog = None
         self.pending_extract_dir = ""
         # 启动时带来的动作与路径（命令行/右键菜单）。空表示「没有预先指令」，
@@ -371,6 +497,10 @@ class AiZipApp:
         # 启动即首页：工具栏与面包屑要收起来（原版 `refreshStage` 同一条）。
         self.set_browsing(False)
 
+        # 首帧就要定一次工具栏排法：默认 1180 够宽，但脚本可以被改小
+        # 初始尺寸（或高 DPI 下客户区更窄），那时等用户拖动才修正会闪一下。
+        self.on_resize(None)
+
     # ── 对话框宿主 ──
 
     def ensure_dialogs(self):
@@ -380,15 +510,33 @@ class AiZipApp:
             self.extract_dialog = dialogs.ExtractDialog(self)
             self.input_dialog = dialogs.InputDialog(self)
             self.progress_dialog = dialogs.ProgressDialog(self)
+            self.message_dialog = dialogs.MessageDialog(self)
 
     def show_dialog(self, dialog_root):
-        """把一份对话框挂进宿主并显示。
+        """把一份对话框显示出来。
+
+        ── 默认走独立窗口 ──
+        `DIALOG_AS_WINDOW["on"]` 为真时开一个独立小窗（`ui.window` +
+        `present()`）；为假时挂进内容区的 `dialogHost`。
+
+        ── 为什么默认是独立窗口 ──
+        用户明确要求「弹窗是新窗口，不要在界面里再弹一个内部界面」。独立
+        窗口还顺带解决了几件事：能拖到另一块屏幕、能单独最小化、不再需要
+        遮罩去挡主界面。
+
+        ── overlay 为什么还留着 ──
+        它不受 owner / 消息循环这些平台行为影响，是「最坏情况下也能用」的
+        那条路——独立窗口建窗失败时 `show_dialog_window` 会自动退回来。
 
         ── 为什么每次都要清空再挂 ──
         四份布局各自是一棵树，同一时刻只该有一份在 `dialogHost` 里。留着旧
         的那份会让它继续参与命中测试——即使不可见也要遍历一遍，而更糟的是
-        `find(id)` 可能摸到上一个对话框的控件。
+        `find(id)` 可能摸到上一个对话框的控件。独立窗口那条路每次新建窗口，
+        所以那棵树是新的；但 overlay 那条必须显式清。
         """
+        if DIALOG_AS_WINDOW["on"]:
+            self.show_dialog_window(dialog_root)
+            return
         self.dialog_host.clear()
         self.dialog_host.add(dialog_root)
         self.dialog_host.visible = True
@@ -396,7 +544,86 @@ class AiZipApp:
         self.win.layout()
         self.win.invalidate()
 
+    def show_dialog_window(self, dialog_root):
+        """把弹窗做成独立小窗：建窗、显示，但不进自己的消息循环。
+
+        ── 为什么不能给它跑 `show()` ──
+        一个线程只有一条消息队列。弹窗自己跑循环，主窗口就冻住了——压缩时
+        用户看不到进度、也点不到取消。所以它用 `present()`（建窗 + 显示），
+        消息交给主窗口那条循环派发。
+
+        ── 尺寸从哪来 ──
+        弹窗布局的根是 `match/match` 的遮罩 + 一张固定尺寸的卡片。独立窗口时
+        遮罩没有意义（窗本来就是那一块），所以窗口尺寸取**卡片的固定尺寸**：
+        它写在四份布局里，脚本不重复一遍数字。
+
+        ── 遮罩要藏起来 ──
+        窗口就开成卡片那么大，遮罩铺满整块会连同卡片边缘一起刷黑。它存在的
+        理由只是「压暗底下的主界面」，而这里底下没有主界面。
+        """
+        box = dialog_root.find("card")
+        if box is None:
+            box = dialog_root.find("bar")
+        width = 560
+        height = 176
+        if box is not None:
+            width = box.width
+            height = box.height
+            # 设计值是 int；-1/-2（wrap/match）不能当窗口尺寸用，退回默认。
+            if width is None or width < 0:
+                width = 560
+            if height is None or height < 0:
+                height = 176
+        mask = dialog_root.find("mask")
+        if mask is not None:
+            mask.visible = False
+        win = ui.window("AiZip")
+        win.width = width
+        win.height = height
+        win.min_width = width
+        win.min_height = height
+        win.resizable = False
+        win.maximizable = False
+        win.set_content(dialog_root)
+        app_icon = ui.icon("aizip.ico")
+        if app_icon is not None:
+            win.icon = app_icon
+        # 挂到主窗口下面：点主窗口时弹窗不会沉到后面（否则用户会以为程序卡住）。
+        win.owner = self.win
+        # 点 × 等于取消。不接这条的话窗口是关掉了，但 `DIALOG_WINDOW` 还留着
+        # 它，`dialog_open()` 一直为真——主界面从此点不动。见 dialog_window_closing。
+        DIALOG_WINDOW["win"] = win
+        DIALOG_WINDOW["app"] = self
+        DIALOG_WINDOW["on_close"] = None
+        win.close = dialog_window_closing
+        self.active_dialog = dialog_root
+        if not win.present():
+            # 建窗失败就退回 overlay：宁可显示得不对，也不能让用户点了没反应。
+            DIALOG_WINDOW["win"] = None
+            DIALOG_WINDOW["app"] = None
+            DIALOG_AS_WINDOW["on"] = False
+            if mask is not None:
+                mask.visible = True
+            self.dialog_host.clear()
+            self.dialog_host.add(dialog_root)
+            self.dialog_host.visible = True
+            self.win.layout()
+            self.win.invalidate()
+            return
+        # 弹窗是独立窗口，系统不会替我们挡住主窗口——关掉主窗口的输入才算模态。
+        # 关弹窗时在 hide_dialog 里启用回来。
+        self.win.enabled = False
+
     def hide_dialog(self):
+        dialog_win = DIALOG_WINDOW["win"]
+        if dialog_win is not None:
+            # 先清表再关窗：`close()` 会同步派发 WM_DESTROY，而关闭回调里如果
+            # 再看一眼这张表，它必须已经是「没有弹窗」的样子。
+            DIALOG_WINDOW["win"] = None
+            DIALOG_WINDOW["app"] = None
+            DIALOG_WINDOW["on_close"] = None
+            dialog_win.close()
+        self.win.enabled = True
         self.dialog_host.clear()
         self.dialog_host.visible = False
         self.active_dialog = None
@@ -442,6 +669,55 @@ class AiZipApp:
         self.win.close = self.on_close
         self.win.key = self.on_key
         self.win.drop = self.on_drop
+        self.win.resize = self.on_resize
+        # 工具栏的 7 个按钮：随窗口宽度在「图标 + 文字」与「只图标」间切换。
+        # 见 on_resize。
+        self.toolbar_buttons = []
+        for one in ("btnRefresh", "btnExtractSel", "btnExtractAll", "btnAdd",
+                    "btnAddFolder", "btnDelete", "btnExport"):
+            self.toolbar_buttons.append(self.root.find(one))
+        self.toolbar_compact = False
+
+    def on_resize(self, event):
+        """窗口尺寸变了：工具栏按可用宽度在「图标 + 文字」与「只图标」之间切。
+
+        ── 为什么必须在脚本里做 ──
+        `ui` 的 `LinearLayout` 里 `match` 在主轴上是「吃剩余空间」，没有
+        「放不下就收缩」这回事；按钮又是固定内边距按内容撑开的。7 个带文字的
+        按钮加搜索框实测要 1091px 起步，而窗口最小宽度是 860——窄窗口下搜索框
+        会被推到客户区外，用户看不到它、也点不到最右两个按钮。原版
+        `AiUI::ButtonBar` 的做法就是放不下时撤掉文字只留图标，这里照同一条
+        规则：撤文字之后 764px 就够。
+
+        ── 为什么启动时也调它 ──
+        `AiZipApp.__init__` 末尾拿 `None` 当事件调一次：窗口还没建、`resize`
+        不会自己来，而初始尺寸可能已经被脚本改小（或高 DPI 下客户区更窄）。
+        """
+        # 客户区尺寸在窗口建好之前是 0（`client_size` 读的是真实窗口），
+        # 那时退回根布局的宽度——`win.layout()` 已经按初始尺寸排过，两者一致。
+        width = self.win.client_size()[0]
+        if width <= 0:
+            box = self.root.bounds
+            width = box[2] - box[0]
+        if width <= 0:
+            return
+        # 判据是**设计值**：阈值按 96 DPI 量出来，而 `bounds` / `client_size`
+        # 都是物理像素。不换算的话 150% 屏上 1180 会读成 1770，永远判成
+        # 「够宽」——于是高 DPI 下又溢出了。
+        dpi = self.win.dpi()
+        if dpi <= 0:
+            dpi = 96
+        design_width = width * 96 // dpi
+        compact = design_width < TOOLBAR_NORMAL_MIN_WIDTH
+        if compact == self.toolbar_compact:
+            return
+        self.toolbar_compact = compact
+        for button in self.toolbar_buttons:
+            button.icon_placement = "none" if compact else "left"
+            button.padding_left = 8 if compact else 12
+            button.padding_right = 8 if compact else 12
+        self.win.layout()
+        self.win.invalidate()
 
     def on_close(self, event):
         # 设了 close 回调之后窗口不会自己关——必须显式调 close()。
@@ -550,6 +826,8 @@ class AiZipApp:
         ——用户刚拖过东西，再弹一个框问「选什么」是多余的。没有待处理
         路径时才弹系统文件对话框。
         """
+        if dialog_open(self):
+            return
         sources = self.usable_sources(self.pending_paths)
         if len(sources) == 0:
             picked = self.pick_files()
@@ -593,6 +871,8 @@ class AiZipApp:
         留在原地，所以读完再把目录恢复回去。目录已不存在（被删了）时退回
         根目录——留在一条不存在的路径上会让列表永远空着，而用户看不出原因。
         """
+        if dialog_open(self):
+            return
         if self.archive is None or self.archive_path is None:
             self.set_status("没有打开压缩包")
             return
@@ -617,6 +897,8 @@ class AiZipApp:
         """
         if self.archive is None:
             self.set_status("请先打开一个压缩包")
+            return
+        if dialog_open(self):
             return
         index = self.list.selected
         if index < 0 or index >= len(self.rows):
@@ -700,6 +982,8 @@ class AiZipApp:
         if self.archive is None:
             self.set_status("请先打开一个压缩包")
             return
+        if dialog_open(self):
+            return
         folders = []
         for item in self.pending_paths:
             if os.path.isdir(item):
@@ -760,21 +1044,31 @@ class AiZipApp:
         return ui.load("layouts/tree_row")
 
     def bind_tree_row(self, view, index, item):
-        """树的图标与文字。箭头与缩进由 TreeView 自己画。"""
+        """树的图标与文字。箭头与缩进由 TreeView 自己画。
+
+        ── 先算图标再写属性 ──
+        与列表的 `bind_view` 同一个坑：`ui.icon("file:")`（没有扩展名）会抛，
+        而异常发生在 `label.text` 之后、`icon.icon` 之前，那一行的图标就会
+        停在**上一次复用的那个**——树里看到的是「文件带着别的目录的图标」。
+        """
         label = view.find("treeName")
         icon = view.find("treeIcon")
-        label.text = item
         # 根是「包名（根目录）」，与原版一样用应用图标；目录用 folder，
         # 文件按扩展名问 shell 要关联图标。
+        row_icon = ui.icon("folder")
         if index >= 0 and index < len(self.tree_paths):
             if self.tree_paths[index] == "":
-                icon.icon = ui.icon("aizip.ico")
+                row_icon = ui.icon("aizip.ico")
             elif self.tree_is_dir[index]:
-                icon.icon = ui.icon("folder")
+                row_icon = ui.icon("folder")
             else:
-                icon.icon = ui.icon("file:" + extension_of(self.tree_paths[index]))
-        else:
-            icon.icon = ui.icon("folder")
+                ext = extension_of(self.tree_paths[index])
+                if ext == "":
+                    row_icon = ui.icon("document")
+                else:
+                    row_icon = ui.icon("file:" + ext)
+        label.text = item
+        icon.icon = row_icon
 
     def refresh_tree(self):
         """重建树：一次性铺满全部目录与文件。
@@ -818,6 +1112,8 @@ class AiZipApp:
 
     def on_delete(self, event):
         """删掉选中的条目（只记账）。"""
+        if dialog_open(self):
+            return
         index = self.list.selected
         if index < 0 or index >= len(self.rows):
             self.set_status("请先选中要删除的条目")
@@ -865,6 +1161,8 @@ class AiZipApp:
         """
         if self.mirror is None or not self.mirror.dirty:
             self.set_status("没有需要导出的改动")
+            return
+        if dialog_open(self):
             return
         if not self.mirror.ensure_directory():
             self.set_status("无法创建镜像目录")
@@ -1094,6 +1392,8 @@ class AiZipApp:
     def on_up(self, event):
         if self.archive is None:
             return
+        if dialog_open(self):
+            return
         self.navigate(util.parent_node(self.current_dir))
 
     def navigate(self, directory):
@@ -1157,6 +1457,8 @@ class AiZipApp:
         处理。而按钮本身是用户明确说「我要现在选一个」——那时没有任何路径
         可给，只能用系统对话框问一次。
         """
+        if dialog_open(self):
+            return
         import os.filedialog as filedialog
         path = filedialog.open("打开压缩包", ARCHIVE_FILTERS, "", False)
         if path is None:
@@ -1166,10 +1468,33 @@ class AiZipApp:
         self.open_path(path)
 
     def open_path(self, path):
+        """打开一个压缩包。成功返回 True。
+
+        ── 内核按内容识别，不看扩展名 ──
+        `aizip_open` 会把所有 handler 都试一遍，所以改过名的 zip（甚至没有
+        扩展名）也能打开。这比「只看后缀」正确：后缀是用户随手可以改的，
+        文件开头那几个字节才是它到底是什么。
+
+        ── 为什么还要求「有格式名」 ──
+        7-Zip 里有一批 handler 是**分析器**而非归档格式（PE、PNG、FAT 这类）。
+        它们会把任意一个可执行文件或图片「成功打开」成一个单条目虚拟包，于是
+        「双击一个 exe，爱压说打开成功、里面只有一个 exe」——用户要的是判断
+        「这是不是压缩包」，而分析器对这个问题的回答永远是「是」。
+
+        判据是 `format_name()`：真实归档格式都有名字（ZIP / 7Z / TAR…），
+        分析器没有（见 z7api.cpp 的 `FormatNameFromClsid`）。这不完美——它
+        依赖那张名字表，漏一个新格式会让它被当成「打不开」——但比放行一切
+        分析器安全得多，而且漏掉的表现是明确提示，不是错误地打开一个假包。
+        """
         self.close_archive()
         archive = self.kernel.open(path, "")
         if archive is None:
             self.set_status("打开失败：" + self.kernel.error())
+            return False
+        if archive.format_name() == "":
+            # 命中的是分析器，不是一个真的归档。当成「不是压缩文件」处理。
+            archive.close()
+            self.set_status("这不是压缩文件")
             return False
 
         self.archive = archive
@@ -1306,6 +1631,11 @@ class AiZipApp:
         内核的 step 是同步的「做一小段再返回」。这个循环因此既是驱动也是
         刷新点：每一轮读一次 done/total，把它写进对话框，再让窗口重画。
         回调式接口在单线程 ui 里反而要多一层跨线程投递。
+
+        ── 为什么失败要弹框而不是只写状态栏 ──
+        「压缩到 xxx.zip」是一键动作，做完不留主界面。状态栏在那个情况下
+        根本没有人看见——用户看到的只有「点了没反应」。所以失败必须是一个
+        需要关掉的框。
         """
         progress = self.progress_dialog
         status, error = session.run(self.on_compress_progress)
@@ -1318,6 +1648,8 @@ class AiZipApp:
             self.set_status("已取消")
         else:
             self.set_status("压缩失败：" + error)
+            self.ensure_dialogs()
+            self.message_dialog.open("压缩失败：\n" + error)
 
     def on_compress_progress(self, done, total, current):
         self.progress_dialog.update(done, total, current)
@@ -1328,6 +1660,8 @@ class AiZipApp:
     def on_extract(self, event):
         if self.archive is None:
             self.set_status("请先打开一个压缩包")
+            return
+        if dialog_open(self):
             return
         self.ensure_dialogs()
         default_dir = os.path.dirname(self.archive_path)
@@ -1374,7 +1708,11 @@ class AiZipApp:
 
         session = self.kernel.compress_begin(sources, target, "")
         if session is None:
-            self.set_status("无法开始压缩：" + self.kernel.error())
+            reason = self.kernel.error()
+            self.set_status("无法开始压缩：" + reason)
+            # 一键动作没有主界面可以看状态栏，只能弹框。
+            self.ensure_dialogs()
+            self.message_dialog.open("无法开始压缩：\n" + reason)
             return
         session.set_level(5)
         session.set_format("zip")
@@ -1408,6 +1746,12 @@ class AiZipApp:
         动作是先有路径、再开包，两者的前置状态不同。
         """
         if not self.open_path(archive_path):
+            # `open_path` 已经把具体原因写进状态栏了（「打开失败：…」或
+            # 「这不是压缩文件」）。一键动作没有主界面可看，所以把那一句
+            # 原样放进框里，而不是只给一句笼统的「无法打开」。
+            reason = self.status_text.text
+            self.ensure_dialogs()
+            self.message_dialog.open(reason + "\n" + archive_path)
             return
         if not os.path.isdir(target_dir):
             os.makedirs(target_dir)
@@ -1426,6 +1770,9 @@ class AiZipApp:
             self.ask_extract_password(target_dir)
         else:
             self.set_status("解压失败：" + error)
+            # 一键解压同样没有主界面；失败必须能被看见。
+            self.ensure_dialogs()
+            self.message_dialog.open("解压失败：\n" + error)
 
     def ask_extract_password(self, target_dir):
         self.ensure_dialogs()
@@ -1460,6 +1807,7 @@ class AiZipApp:
         self.kernel.close()
 
     def run(self):
+        """显示主窗口并进入消息循环（浏览包、首页都是这条）。"""
         if not self.kernel.loaded:
             self.set_status("内核加载失败：" + self.kernel.last_error())
         # 外壳集成放到首帧之后，而不是 show() 之前。
@@ -1474,7 +1822,21 @@ class AiZipApp:
         # 再把剩下的工作挪到首帧之后。实测冷启动到窗口出现 812ms → 321ms，
         # 且核对期间窗口能正常响应。
         self.win.after(0, self.install_shell_integration)
+        # 主窗口活着的时候也要能接住别人转发来的右键请求。没有这一步，
+        # 「爱压在跑」期间的右键全都写进了收件箱然后被遗忘——用户看到的是
+        # 点了没反应（见 drain_forwarded 的注释）。
+        self.win.after(FORWARD_POLL_MS, self.poll_inbox)
         self.win.show()
+
+    def poll_inbox(self, event):
+        """看有没有别的进程转发来的右键请求，有就执行，然后排下一轮。
+
+        ── 为什么每轮都要重新 after ──
+        `Window::after` 是一次性的，到点调完就没了。只在这里读一次的话，
+        主窗口开着的第一个 200ms 之后再点右键又变成没反应。
+        """
+        drain_forwarded(self)
+        self.win.after(FORWARD_POLL_MS, self.poll_inbox)
 
     def install_shell_integration(self, event):
         """每次启动注册一次右键菜单与文件关联。
@@ -1540,7 +1902,24 @@ def unique_path(path):
 
 
 def perform_pending(app):
-    """按启动动作执行一次。没有动作时什么都不做（正常开首页）。
+    """按启动动作执行一次，返回「之后要不要把主界面显示出来」。
+
+    ── 为什么要返回这个 ──
+    不是每个启动动作都该看见主界面。用户右键「解压到当前目录」要的是「解完」，
+    不是「顺便打开一个文件浏览器」；右键一个 txt 选「用爱压打开」要的是
+    「告诉我这不是压缩包」，更不该因此开一个窗口。早先所有路径都以
+    `win.show()` 收尾，于是这些动作全都顺带弹出了主界面。
+
+    判据是「这个动作做完之后，用户还有没有一个界面要操作」：
+
+      | 动作 | 之后要不要主界面 |
+      |---|---|
+      | 打开一个包（双击/拖放/右键用爱压打开） | 要——他要浏览 |
+      | 打不开（不是压缩文件） | 不要——只要那个提示 |
+      | `-compress`（弹参数框） | 要——确认后要浏览产物 |
+      | `-extract`（弹目录框） | 要——同上 |
+      | `-compress-zip` / `-extract-here` / `-extract-to-folder` | 不要——一键完成 |
+      判据里没有「出错」这一栏：出错一律只弹提示，不要主界面。
 
     ── 为什么五个动作要分开处理 ──
     它们对「要不要弹框」的判断完全不同：
@@ -1556,46 +1935,106 @@ def perform_pending(app):
     paths = app.pending_paths
     explicit = app.pending_explicit
 
-    # ── 没有显式开关：只「打开这个包看看」 ──
+    # ── 什么都没给：正常开首页 ──
     #
-    # 双击 a.zip、「打开方式」选 AiZip、把包拖到 exe 图标上——这三条都只传
-    # 路径，不带开关。它们的意思是「给我看里面的东西」，不是「现在解压」。
+    # 双击图标、开始菜单启动都走这条。它要的是主界面，而不是「没有任何动作
+    # 所以关掉」——后者会让程序双击后毫无反应地退出。
+    if action == "" and len(paths) == 0:
+        return True
+
+    # ── 没有显式开关：先当「打开这个包看看」 ──
+    #
+    # 双击 a.zip、「打开方式」选 AiZip、把包拖到 exe 图标上、右键「用爱压
+    # 打开...」——这些都只传路径，不带开关。它们的意思是「给我看里面的
+    # 东西」，不是「现在解压」。
+    #
+    # ── 不看后缀，按内容判断 ──
+    # 用户要的是「不管文件关联没关联、后缀对不对，都先自己认一遍」。内核本来
+    # 就会把所有 handler 试一遍（`aizip_open` 的候选表），所以这里直接交给它：
+    # 一个改过名的 zip、一个没有扩展名的 7z 都能正常打开。
+    #
+    # 认不出来就明确告诉用户「这不是压缩文件」，而不是猜一个动作。先前的写法
+    # 是「后缀不像压缩包就去压缩它」，那会让用户点「用爱压打开」一个 txt 时
+    # 凭空弹出压缩对话框——动作与他的意图完全不符。
     if not explicit:
-        if len(paths) > 0:
-            app.open_path(paths[0])
-        return
+        if app.open_path(paths[0]):
+            return True
+        app.ensure_dialogs()
+        app.message_dialog.open("这不是压缩文件：\n" + paths[0])
+        return False
 
     if action == "":
-        return
+        return False
     if action == launch.ACTION_COMPRESS:
         sources = app.usable_sources(paths)
         if len(sources) == 0:
-            app.set_status("找不到要压缩的文件")
-            return
+            app.ensure_dialogs()
+            app.message_dialog.open("找不到要压缩的文件")
+            return False
         app.begin_compress(sources)
-        return
+        return True
 
     if action == launch.ACTION_QUICK_ZIP:
         sources = app.usable_sources(paths)
         if len(sources) == 0:
-            app.set_status("找不到要压缩的文件")
-            return
+            app.ensure_dialogs()
+            app.message_dialog.open("找不到要压缩的文件")
+            return False
         app.quick_zip(sources)
-        return
+        return False
 
     if len(paths) == 0:
-        app.set_status("没有指定压缩包")
-        return
+        app.ensure_dialogs()
+        app.message_dialog.open("没有指定压缩包")
+        return False
 
     if action == launch.ACTION_EXTRACT_HERE:
         app.extract_here(paths[0])
-        return
+        return False
     if action == launch.ACTION_EXTRACT_TO_FOLDER:
         app.extract_to_folder(paths[0])
-        return
-    # `-extract`：弹目标目录框。
+        return False
+    # `-extract`：弹目标目录框。确认之后用户要看着解出来的东西，所以要主界面。
     if app.open_path(paths[0]):
         app.on_extract(None)
+        return True
+    return False
+
+
+def drain_forwarded(app):
+    """主窗口活着时收下别的进程转发来的右键请求。
+
+    ── 为什么必须有这一步 ──
+    右键菜单每次都启动一个新进程。第二个进程抢不到单实例锁，就把「动作 +
+    路径」写进收件箱然后退出。这个收件箱**只在启动阶段被读过一次**，所以
+    主窗口开着的时候用户再点右键，请求就永远躺在那里——表现正是用户报的
+    「点了爱压压缩没反应」。
+
+    所以主窗口在消息循环里周期性读它：有新请求就按启动时同一套分流执行。
+
+    ── 为什么不能让第二个进程直接干活 ──
+    它没有窗口，而一键动作要进度框才看得出在做事；更要紧的是「单实例」
+    的意义就是同一时刻只有一个进程在写注册表、改文件。
+
+    ── 为什么模块级函数 ──
+    `AiZipApp` 的类体成员数顶到 VM 的 64 槽上限了（见 `dialog_open` 的
+    说明）。这里只读几个字段、转调已有方法，放外面没有代价。
+    """
+    import src.instance as instance
+    import src.launch as launch
+
+    batch = instance.drain()
+    if len(batch) == 0:
+        return
+    action, paths, explicit = instance.merge(batch)
+    if len(paths) == 0:
+        return
+    # 收件箱里可能攒了好几条（用户连点几下）。合并后按启动那条路走一遍。
+    app.pending_action = action
+    app.pending_paths = paths
+    app.pending_explicit = explicit
+    # 主窗口本来就在显示，这里只用它的分流结果执行动作，不再动可见性。
+    perform_pending(app)
 
 
 def main():
@@ -1680,5 +2119,34 @@ def main():
     # 而真的写着 `-extract` 是「现在问我解到哪」。两者的界面后果完全不同，
     # 混成一条的 symptom 是「双击压缩包反而弹出解压对话框」。
     app.pending_explicit = explicit
-    perform_pending(app)
-    app.run()
+
+    # ── 先建窗口，但不显示 ──
+    #
+    # `perform_pending` 里要跑动作（可能弹进度框），而进度框要能刷新就得有
+    # 消息循环——循环必须挂在某个窗口上。这里建好但不显示，做完动作再决定
+    # 要不要它出现。
+    #
+    # 早先是「先 show() 再做事」，于是每个动作都必定先露出主界面。右键解压
+    # 一个文件，用户看到主窗口闪一下、再弹出解压结果——他点的是解压，不是
+    # 打开浏览器。
+    app.win.create_hidden()
+    wants_main = perform_pending(app)
+
+    if wants_main:
+        # 用户接下来要操作主界面（浏览包 / 填参数框）。
+        app.win.reveal()
+        app.run()
+        return
+
+    # ── 一次性动作：只留着弹窗，主界面不出现 ──
+    #
+    # 走到这里的三种情况：动作已经完成（一键压缩/解压）、只是弹了个提示
+    # （不是压缩文件）、或者什么都不用做。
+    #
+    # 若此刻有弹窗挂着（提示框），必须让它继续可响应——`show_hidden` 跑同
+    # 一条消息循环，只是主窗口不显示。弹窗关掉之后循环没有别的窗口可等，
+    # 自然退出，进程结束。
+    if dialog_open(app):
+        app.win.show_hidden()
+    else:
+        app.win.close()
