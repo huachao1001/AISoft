@@ -1,4 +1,4 @@
-"""构建 dist/：AiZip.exe + AiZipKernel.dll（+ 安装包 AiZipSetup.exe）。
+﻿"""构建 dist/：AiZip.exe + AiZipKernel.dll（+ 安装包 AiZipSetup.exe）。
 
 ── dist/ 里放什么 ──
 只放「拿到就能跑」的东西：
@@ -62,12 +62,17 @@ def find_config_abi():
 
 
 def build_config_dll(dist):
-    """编译 config/AiZipConfig.cpp 成 dist/AiZipConfig.dll。
+    """编译 config/ 下的三个源文件成 dist/AiZipConfig.dll。
+
+    ── 三个文件各是什么 ──
+      AiZipConfig.cpp       配置 ABI（安装器调它注册/卸载）+ 组件注册逻辑
+      shell_menu_com.cpp    资源管理器进程内的 COM 外壳（IContextMenu）
+      shell_menu_model.cpp  菜单内容：选中什么 → 显示哪几项
 
     ── 为什么直接调 cl.exe 而不是走 CMake ──
-    整个工程只有这一个 C++ 文件，为它建一个 CMake 工程要多一份
-    CMakeLists 与构建目录。而它编出来只有几十 KB、不链接任何库
-    （只用 kernel32 的 CreateProcessW）。
+    整个工程只有这三个 C++ 文件，为它们建一个 CMake 工程要多一份
+    CMakeLists 与构建目录。dll 只链接 shell32/shlwapi/ole32/uuid/advapi32，
+    都是系统自带的。
 
     ── 失败返回 False，不抛 ──
     调用方把它当可选步骤：没有 MSVC 的机器仍然要能打出 exe。
@@ -76,10 +81,13 @@ def build_config_dll(dist):
     if vcvars == '':
         print('  跳过 AiZipConfig.dll：找不到 vcvars64.bat')
         return False
-    source = os.path.join(ROOT, 'config', 'AiZipConfig.cpp')
-    if not os.path.exists(source):
-        print('  跳过 AiZipConfig.dll：缺少 ' + source)
-        return False
+    sources = [os.path.join(ROOT, 'config', name)
+               for name in ('AiZipConfig.cpp', 'shell_menu_com.cpp',
+                            'shell_menu_model.cpp')]
+    for source in sources:
+        if not os.path.exists(source):
+            print('  跳过 AiZipConfig.dll：缺少 ' + source)
+            return False
     include = find_config_abi()
     if include == '':
         print('  跳过 AiZipConfig.dll：找不到 AiInstaller 的 config_abi.h')
@@ -88,18 +96,28 @@ def build_config_dll(dist):
     target = os.path.join(dist, 'AiZipConfig.dll')
     # cl 的 /Fe 与 /Fo 都用反斜杠路径；在一个 cmd 里跑 vcvars + cl，
     # 这样环境变量能活到 cl 那一步（subprocess 每个进程各一份环境）。
+    #
+    # /LD 出 dll；三个源文件一起编，链接时才看得到彼此的符号。
+    # SHELL32/SHLWAPI 给注册与外壳（PathFileExistsW / SHChangeNotify），
+    # OLE32/UUID 给 COM（IID_IContextMenu / 类厂），ADVAPI32 给注册表。
+    quoted = ' '.join('"{0}"'.format(s) for s in sources)
+    def_file = os.path.join(ROOT, 'config', 'shell_menu.def')
     inner = ('call "{vcvars}" >nul && cl /nologo /LD /O2 /EHsc /W4 '
              '/DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX '
-             '/I"{inc}" "{src}" /link /OUT:"{out}" kernel32.lib'
+             '/I"{inc}" /I"{cfg}" {src} /link /DEF:"{deffile}" /OUT:"{out}" '
+             'shell32.lib shlwapi.lib ole32.lib uuid.lib advapi32.lib '
+             'user32.lib gdi32.lib'
              ).format(vcvars=vcvars, inc=include,
-                      src=source, out=target)
+                      cfg=os.path.join(ROOT, 'config'), deffile=def_file,
+                      src=quoted, out=target)
     result = subprocess.run('cmd /c "' + inner + '"', capture_output=True,
                             text=True, cwd=dist)
-    # cl 会把 .obj 落在 cwd，一并清掉：dist 里只该有成品。
-    for leftover in ('AiZipConfig.obj', 'AiZipConfig.exp', 'AiZipConfig.lib'):
-        stale = os.path.join(dist, leftover)
-        if os.path.exists(stale):
-            os.remove(stale)
+    # cl 会把 .obj / .exp / .lib 落在 cwd，一并清掉：dist 里只该有成品。
+    for stem in ('AiZipConfig', 'shell_menu_com', 'shell_menu_model'):
+        for suffix in ('.obj', '.exp', '.lib'):
+            stale = os.path.join(dist, stem + suffix)
+            if os.path.exists(stale):
+                os.remove(stale)
     if result.returncode != 0 or not os.path.exists(target):
         print('  编译 AiZipConfig.dll 失败：')
         print(result.stdout)
@@ -266,3 +284,4 @@ def main():
 
 
 sys.exit(main())
+
