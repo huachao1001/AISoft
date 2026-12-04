@@ -62,6 +62,15 @@ void clientSize(void* handle, int* width, int* height, int* dpi);
 // 边框还在时左/右/下有值，隐藏标题栏时上为 0。`hit_test` 看不到它——那条
 // 路只走视图树——所以验证「无标题栏 ≠ 无边框」只能问这个。
 void frameInsets(void* handle, int* left, int* top, int* right, int* bottom);
+// 把窗口改挂到另一个窗口下面（owned window）。
+//
+// ── 为什么是建窗之后再改，而不是建窗时一次定死 ──
+// 脚本写的是 `win.owner = other`，两行可能在不同时刻。允许事后改也覆盖
+// 「运行时换宿主」，而「建窗时读一次」不能。
+void setOwner(void* handle, void* ownerHandle);
+// 这个句柄此刻是不是可见（`IsWindowVisible`）。判据必须是真实状态，所以
+// 由平台层问系统，而不是由 `Window` 记一个布尔。
+bool isWindowVisible(void* handle);
 void setTitle(void* handle, const std::string& utf8Title);
 void invalidate(void* handle);
 
@@ -95,6 +104,15 @@ void applyFrame(void* handle, Window* window);
 // 窗口图标（任务栏 / Alt+Tab）。`platformIcon` 由 `platformIcon()` 造，
 // 生命周期归调用方（换图标时先设新的再销毁旧的）。
 void setWindowIcon(void* handle, void* platformIcon);
+
+// 启用/禁用整个窗口（模态弹窗打开时禁用主窗口）。
+//
+// ── 为什么不用 `MessageBox` 那种系统模态 ──
+// 系统模态要靠 `DialogBox` 或自己跑一个嵌套消息循环。嵌套循环与本库「一条
+// 循环」的前提冲突（定时器、排帧、`process_messages` 都会在里面打架）。
+// `EnableWindow(false)` 达到的效果一样：主窗口收不到输入、标题栏变灰，而
+// 消息循环仍然是同一条。弹窗关掉时再启用回来。
+void setEnabled(void* handle, bool enabled);
 
 // 定时器：id 由 Window 分配（单调递增），到点由平台层调 window->timerFired(id)。
 void setTimer(void* handle, unsigned id, int milliseconds);

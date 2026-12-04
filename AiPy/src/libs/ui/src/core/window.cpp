@@ -493,8 +493,12 @@ bool Window::create() {
   impl_->height = h;
   impl_->dpi = d;
   impl_->dirty = true;
-  layoutIfNeeded();
-  flushTimers();
+  // owner 可能在建窗之前就赋过了（脚本先写属性再 present）。那时没有 HWND
+  // 可挂，所以这里补一次——`setProperty` 只处理建好之后的赋值。
+  if (owner && owner->nativeHandle() != nullptr) {
+    native::setOwner(handle_, owner->nativeHandle());
+  }
+  layoutIfNeeded();  flushTimers();
   // 焦点可能在 `create` 之前就设过了（脚本先 `mouse_down` 再 `show`），
   // 那时没有 HWND 可挂定时器。这里补一次，否则光标要等下一次点击才开始闪。
   updateCaretBlink();
@@ -505,6 +509,46 @@ bool Window::create() {
   // DPI——用户看到「文字先小、刷一下变大」。
   native::markReady(handle_);
   return true;
+}
+
+// 见头文件里 `createHidden` 的注释：建 + 排布，但不显示。
+bool Window::createHidden() {
+  if (impl_->open) return true;
+  if (!native::createWindow(this)) return false;
+  impl_->open = true;
+  if (content_) content_->attach(this);
+
+  int w = 0;
+  int h = 0;
+  int d = 96;
+  native::clientSize(handle_, &w, &h, &d);
+  impl_->width = w;
+  impl_->height = h;
+  impl_->dpi = d;
+  impl_->dirty = true;
+  if (owner && owner->nativeHandle() != nullptr) {
+    native::setOwner(handle_, owner->nativeHandle());
+  }
+  layoutIfNeeded();
+  flushTimers();
+  updateCaretBlink();
+  // 到这里为止与 `create()` 一模一样，**只少**最后那句显示。隐藏时还不能
+  // `markReady`：它同时置 `ready` 标志，而 `repaint` 靠这个标志决定画不画。
+  // 提前置真会让后续的每次重画都往一张没显示过的位图上画。
+  return true;
+}
+
+void Window::reveal() {
+  if (handle_ == nullptr) return;
+  native::markReady(handle_);
+  impl_->shown = true;
+}
+
+bool Window::isVisible() const {
+  // 问系统而不是自己记的 `shown`：`shown` 只在 show()/present() 两个入口写，
+  // 而用户可以把窗口最小化、别的代码可以 ShowWindow。判据必须是真实状态。
+  if (handle_ == nullptr) return false;
+  return native::isWindowVisible(handle_);
 }
 
 bool Window::show() {
@@ -519,6 +563,24 @@ bool Window::show() {
   cancelTimers();
   impl_->open = false;
   handle_ = nullptr;
+  return true;
+}
+
+bool Window::showHidden() {
+  if (!createHidden()) return false;
+  void* handle = handle_;
+  native::runLoop(handle);
+  impl_->shown = false;
+  cancelTimers();
+  impl_->open = false;
+  handle_ = nullptr;
+  return true;
+}
+
+bool Window::present() {
+  if (!create()) return false;
+  impl_->shown = true;
+  native::markReady(handle_);
   return true;
 }
 
@@ -599,6 +661,32 @@ bool Window::setProperty(const std::string& name, const Value& value) {
     minWidth = std::max(0, static_cast<int>(value.toInt()));
   } else if (name == "min_height") {
     minHeight = std::max(0, static_cast<int>(value.toInt()));
+  } else if (name == "owner") {
+    // 只认窗口对象与 None。赋一个别的类型时明确不生效，而不是静默忽略——
+    // 「设了没反应」在这条上特别难查（窗口照常显示，只是不浮在宿主之上）。
+    if (value.isNone()) {
+      owner.reset();
+    } else if (value.type() == Value::Type::kObject) {
+      std::shared_ptr<Window> host = unwrapWindow(value);
+      if (host && host.get() == this) {
+        diagnose("ui: 窗口不能以自己为 owner");
+      } else {
+        owner = host;
+      }
+    } else {
+      diagnose("ui: owner 需要一个窗口对象或 None");
+      return false;
+    }
+    if (handle_ != nullptr) {
+      void* hostHandle = nullptr;
+      if (owner && owner->nativeHandle() != nullptr) {
+        hostHandle = owner->nativeHandle();
+      }
+      native::setOwner(handle_, hostHandle);
+    }
+  } else if (name == "enabled") {
+    enabled = value.toBool();
+    if (handle_ != nullptr) native::setEnabled(handle_, enabled);
   } else {
     return false;
   }
@@ -617,6 +705,7 @@ Value Window::getProperty(const std::string& name) const {
   if (name == "resizable") return Value(resizable);
   if (name == "minimizable") return Value(minimizable);
   if (name == "maximizable") return Value(maximizable);
+  if (name == "enabled") return Value(enabled);
   // 窗口建好之后读的是真实尺寸（物理像素），否则是初始设计值。
   if (name == "width") {
     return Value(static_cast<long long>(impl_->open ? impl_->width : 0));

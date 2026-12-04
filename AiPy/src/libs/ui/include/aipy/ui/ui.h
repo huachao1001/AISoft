@@ -2523,6 +2523,9 @@ class Window : public std::enable_shared_from_this<Window> {
   bool resizable = true;
   bool minimizable = true;
   bool maximizable = true;
+  // 窗口是否接受输入。模态弹窗打开时主窗口置假：它照样画、照样响应重绘，
+  // 只是收不到鼠标与键盘——`EnableWindow(false)` 在系统眼里就是这个意思。
+  bool enabled = true;
   // 初始尺寸与最小尺寸（设计值）
   int initialWidth = 900;
   int initialHeight = 620;
@@ -2533,11 +2536,50 @@ class Window : public std::enable_shared_from_this<Window> {
   // 那个默认图标——也就是完全不碰，让系统按 exe 的嵌入资源决定。
   IconPtr icon;
 
+  // 宿主窗口（owned window）。非空时这个窗口建出来就是它的 owned window：
+  // 永远浮在宿主之上、宿主最小化时跟着隐藏、关掉宿主时一起关闭。
+  //
+  // ── 为什么需要它 ──
+  // 弹窗做成独立小窗之后，它是**另一个顶层窗口**。不带 owner 的话用户点一下
+  // 主窗口，弹窗就沉到后面去了——而它可能还压在「确定之后再动」这条路径上，
+  // 用户以为程序卡住。owner 关系是 Windows 上表达「这是我的一部分」的唯一
+  // 方式，靠 `SetWindowPos(HWND_TOPMOST)` 做不到（那会让弹窗盖住别的程序）。
+  std::shared_ptr<Window> owner;
+
   // ── 生命周期 ──
   // 建窗口并跑消息循环；返回时窗口已关闭。返回 false 表示创建失败。
   bool show();
   // 只建窗口，不进消息循环。
   bool create();
+  // 建窗口并立即显示，但**不进**消息循环。
+  //
+  // ── 为什么需要它与 show() 并存 ──
+  // 一个线程只有一条消息队列。对话框作为独立小窗时不能自己跑循环——那样
+  // 主窗口会冻住（用户看不到压缩还在推进、也点不到取消）。所以它把自己
+  // 挂进主窗口的循环里：`present()` 负责「显示」，消息由主窗口那条 `show()`
+  // 派发。`close()` 关掉它时也只关自己（见平台的 `loopAnchor`）。
+  bool present();
+  // 建窗口但**不显示**，也不进消息循环。之后用 `reveal()` 让它出现。
+  //
+  // ── 为什么需要它 ──
+  // 右键「解压到当前目录」这类一键动作不需要主界面：用户只想看到进度框，
+  // 做完就该消失。可是消息循环必须挂在某个窗口上（单线程一条队列），而
+  // `create()` 末尾会无条件显示窗口——那就必然闪一下主界面。
+  //
+  // 所以把「建」与「显示」拆开：这里只建（消息循环可以挂在它上面），等到
+  // 确实需要主界面时再 `reveal()`。做完直接 `close()`，用户一个像素都没
+  // 见到主窗口。
+  bool createHidden();
+  // 建窗口（不显示）并跑消息循环；返回时窗口已关闭。
+  //
+  // 它存在的唯一理由是「一键动作期间要跑消息循环（进度框得能刷、能取消），
+  // 而主窗口不该出现」。与 `show()` 的区别只有「一开始是否显示」。
+  bool showHidden();
+  // 让 `createHidden()` 建的窗口出现并画首帧。已显示的窗口上调用无害。
+  void reveal();
+  // 这个窗口此刻是不是显示着。判据是**真的显示了吗**，不是「有没有建过」：
+  // 「一键动作不该带出主界面」这件事只能用它验。
+  bool isVisible() const;
   void close();
   bool isOpen() const;
 
@@ -2705,6 +2747,8 @@ Value wrapIcon(const IconPtr& icon);
 // 从脚本对象取回 View / Icon。类型不对（或是 None）返回空。
 ViewPtr unwrapView(const Value& value);
 IconPtr unwrapIcon(const Value& value);
+// 同理，取回窗口对象（`win.owner = other` 用）。
+std::shared_ptr<Window> unwrapWindow(const Value& value);
 
 // ── 构造控件（`ui.label("hi")` 这一步）──
 //

@@ -863,10 +863,19 @@ const PropertyEntry kWindowProperties[] = {
     AIPY_UI_WINDOW_PROP("resizable"),
     AIPY_UI_WINDOW_PROP("minimizable"),
     AIPY_UI_WINDOW_PROP("maximizable"),
+    AIPY_UI_WINDOW_PROP("enabled"),
     AIPY_UI_WINDOW_PROP("width"),
     AIPY_UI_WINDOW_PROP("height"),
     AIPY_UI_WINDOW_PROP("min_width"),
     AIPY_UI_WINDOW_PROP("min_height"),
+    // 只写：宿主窗口（owned window）。读回来没有用处——脚本自己那边就有那个
+    // 窗口对象；而在这里存一份引用会让宿主被弹窗延长寿命。
+    {"owner", nullptr,
+     [](const Value& self, const Value& value) {
+       std::shared_ptr<Window> window = windowOf(self);
+       if (!window) return;
+       writeWindowProp(self, "owner", value);
+     }},
     {"close", nullptr,
      [](const Value& self, const Value& value) {
        std::shared_ptr<Window> window = windowOf(self);
@@ -907,6 +916,18 @@ const PropertyEntry kWindowProperties[] = {
        }
        setWindowHandler(window, "drop", value);
      }},
+    // 只读：这个窗口此刻真的显示着吗。
+    //
+    // 为什么需要它：`create_hidden` 之后窗口是「建了但没露脸」。判据只能是
+    // 系统真的怎么答（`IsWindowVisible`），而不是「有没有调用过 show」——
+    // 「一键动作不该带出主界面」这件事就只能用它验。
+    {"is_visible",
+     [](const Value& self) {
+       std::shared_ptr<Window> window = windowOf(self);
+       if (!window) return Value(false);
+       return Value(window->isVisible());
+     },
+     nullptr},
     // 只读：光标闪烁定时器开着吗。为什么把它露出来——「失焦后不该继续每
     // 530ms 重画整窗」是性能约束，脚本层没法计时，能断言的只有这个状态位。
     {"caret_blinking",
@@ -951,6 +972,40 @@ Value windowCreate(const Value& self, const Value*, int) {
   std::shared_ptr<Window> window = windowOf(self);
   if (!window) return Value(false);
   return Value(window->create());
+}
+
+// `win.present()` —— 建窗口并立即显示，不进消息循环。
+//
+// 对话框用它把自己作为独立小窗挂到主窗口的消息循环里；关掉它不会带走主窗口
+// （平台的 `loopAnchor`）。没有它的话，脚本只能用 `create()`，而 `create()`
+// 建的窗口要等 `markReady` 才显示——那条只在 `create()` 末尾调，脚本拿不
+// 到，于是窗口永远不出现。
+Value windowPresent(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(false);
+  return Value(window->present());
+}
+
+// `win.create_hidden()` / `win.show_hidden()` / `win.reveal()`
+//
+// 三个一起才成立：「建但不显示 → 在它上面跑循环 → 需要时再显示」。
+// 本程序要用的场景是「一键动作只弹进度框，做完不留主界面」。
+Value windowCreateHidden(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(false);
+  return Value(window->createHidden());
+}
+
+Value windowShowHidden(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(false);
+  return Value(window->showHidden());
+}
+
+Value windowReveal(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (window) window->reveal();
+  return Value();
 }
 
 Value windowClose(const Value& self, const Value*, int) {
@@ -1172,6 +1227,10 @@ const MethodEntry kWindowMethods[] = {
     {"find", &windowFind},
     {"show", &windowShow},
     {"create", &windowCreate},
+    {"present", &windowPresent},
+    {"create_hidden", &windowCreateHidden},
+    {"show_hidden", &windowShowHidden},
+    {"reveal", &windowReveal},
     {"close", &windowClose},
     {"on", &windowOn},
     {"after", &windowAfter},
@@ -1531,6 +1590,14 @@ IconPtr unwrapIcon(const Value& value) {
   auto* box = static_cast<IconBox*>(data->host);
   if (box == nullptr) return IconPtr();
   return box->icon;
+}
+
+std::shared_ptr<Window> unwrapWindow(const Value& value) {
+  const ObjectData* data = value.asObject();
+  if (data == nullptr || data->table != &kWindowTable) return std::shared_ptr<Window>();
+  auto* box = static_cast<WindowBox*>(data->host);
+  if (box == nullptr) return std::shared_ptr<Window>();
+  return box->window;
 }
 
 // ── 数据源回调的定义 ──

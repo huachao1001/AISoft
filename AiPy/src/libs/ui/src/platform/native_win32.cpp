@@ -175,6 +175,14 @@ struct WindowState {
   // 消息循环是否正在跑。`close()` 可能从回调里被调用，那时状态**还不能删**：
   // `runLoop` 还在用它（`state->running` 就在循环条件里）。等到循环退出再收尾。
   bool looping = false;
+  // 这个句柄是不是「消息循环的锚点」（`runLoop` 拿到的那个）。
+  //
+  // ── 为什么需要它 ──
+  // 一个线程只有一个消息队列、一条 `runLoop`。可以同时存在多个窗口（主窗 +
+  // 弹出的对话框），但只有锚点窗口销毁时才该结束整个循环。早先 `WM_DESTROY`
+  // 无条件 `PostQuitMessage`，于是关掉一个对话框会把主窗口一起带走——用户点
+  // 对话框的「取消」，整个程序就退出了。
+  bool loopAnchor = false;
   // 最大化按钮的按下状态。WM_NCLBUTTONDOWN 记下、WM_NCLBUTTONUP 消费，中间
   // 不交给 DefWindowProc——它会把按钮画成一个系统按下态（看起来像多出一个丑
   // 按钮），而且不会真的最大化。
@@ -241,6 +249,38 @@ struct WindowState {
   // 宽高在 `WM_SIZE` 里就会变成真实值，而 DPI 要等 `clientSize` 才写回，
   // 两者不同步的时间窗口正是那个闪烁。
   bool ready = false;
+
+  // 窗口正在被销毁，但**回调还没返回**。
+  //
+  // ── 为什么必须延后释放 ──
+  // 点击「确定」的调用链是：`WM_LBUTTONUP` → `Window::mouseUp` → 脚本回调 →
+  // `app.hide_dialog()` → `window->close()` → `DestroyWindow`。销毁完成后控制流
+  // 还要回到 `WM_LBUTTONUP` 那个分支，而它接着要读写 `state`（`releasingCapture`、
+  // `repaint`）。在那里 `delete state` 就是「返回之后再用已释放内存」。
+  //
+  // 症状是随机的：有时什么都不发生（内存还没被复用），有时是 WER 崩溃框，
+  // 有时是下一次重画画到一张已经销毁的位图上。弹窗放在主窗口里时不会触发
+  // ——那条路只是把视图挂上去，窗口本身不销毁。
+  bool destroying = false;
+
+  // 最后一个消息（`WM_NCDESTROY`）已经处理完。此刻窗口与其属性都没了，
+  // 这份状态是唯一剩下的东西，可以自由释放。
+  //
+  // 为什么不用 `destroying` 判断：`WM_DESTROY` 与 `WM_NCDESTROY` 是**两次
+  // 独立的派发**，中间没有嵌套关系。在 `WM_DESTROY` 返回时释放，紧接着的
+  // `WM_NCDESTROY` 就会拿到一份已释放的状态。
+  bool destroyed = false;
+
+  // 当前嵌套了多少层消息派发（`windowProc` 的栈帧深度）。
+  //
+  // 用计数而不是布尔：`WM_DESTROY` / `WM_NCDESTROY` 是嵌套在 `DestroyWindow`
+  // 调用里的，而 `DestroyWindow` 又可能从外层某条消息的回调里发出。只有计到
+  // 0 才说明所有栈帧都退干净了。
+  int dispatchDepth = 0;
+
+  // 这份状态已经释放过。`closeWindow` 与 `runLoop` 都可能收尾，且顺序不固定
+  // （窗口可能从任意回调里关掉），所以必须有一个显式标记挡住第二次 delete。
+  bool released = false;
 };
 
 // 从 HWND 取回 WindowState。用 SetProp 而不是全局 map：窗口销毁时属性自动
@@ -326,6 +366,11 @@ void stopFrameClock(WindowState* state) {
 
 void destroyState(WindowState* state) {
   if (state == nullptr) return;
+  // 幂等：`closeWindow` 与 `runLoop` 都可能走到这里（一个是关窗口的那一刻，
+  // 一个是消息循环退出），而且顺序不固定。已经收尾过的直接返回——重复
+  // `destroyOffscreen` 会 double free。
+  if (state->released) return;
+  state->released = true;
   // 先把排帧线程停掉：它持有 `state` 指针（`frameClockThread` 的入参），
   // 而下面就要 delete 了。顺序反了是「用已释放内存」，症状是退出时随机崩。
   stopFrameClock(state);
@@ -634,12 +679,37 @@ LRESULT hitTest(HWND handle, WindowState* state, LPARAM lparam) {
 
 // ── 窗口过程 ──
 
+// 派发计数守卫：进入窗口过程 +1、返回 -1，退到 0 且窗口已销毁时才释放状态。
+//
+// 为什么用 RAII：`windowProc` 里有几十个 `return 0`，在每个出口手写一遍既
+// 容易漏（漏了就泄漏），也容易写错时机（写错就是用已释放内存）。
+namespace {
+
+struct DispatchDepthGuard {
+  WindowState* state;
+  explicit DispatchDepthGuard(WindowState* target) : state(target) {
+    if (state != nullptr) ++state->dispatchDepth;
+  }
+  ~DispatchDepthGuard() {
+    if (state == nullptr) return;
+    --state->dispatchDepth;
+    // 所有栈帧都退干净、窗口也确实没了，此刻释放才安全。
+    // 消息循环在跑时不能删：`runLoop` 的循环条件还在读 `state->running`。
+    if (state->dispatchDepth == 0 && state->destroyed && !state->looping) {
+      destroyState(state);
+    }
+  }
+};
+
+}  // namespace
+
 LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
                             LPARAM lparam) {
   WindowState* state = stateOf(handle);
   if (state == nullptr) {
     return DefWindowProcW(handle, message, wparam, lparam);
   }
+  DispatchDepthGuard guard(state);
 
   // ── 销毁路径必须在 `state->window` 为空时仍然能处理 ──
   //
@@ -649,12 +719,19 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
   // 会一直阻塞：现象是「窗口关掉了，进程还在」。
   switch (message) {
     case WM_DESTROY:
-      state->running = false;
-      PostQuitMessage(0);
+      // 只有锚点窗口（`runLoop` 拿到的那个）销毁才结束整个循环。别的窗口
+      // （弹出的对话框）只是自己关掉，主窗口继续跑。
+      if (state->loopAnchor) {
+        state->running = false;
+        PostQuitMessage(0);
+      }
       return 0;
     case WM_NCDESTROY:
       // 最后一个消息。窗口销毁后系统的属性已经摘掉，这里不能再用 stateOf。
       state->handle = nullptr;
+      // 到这一步窗口真正没了。若没人在跑消息循环，`closeWindow` 会在这条
+      // 消息派发返回之后释放状态（见那里）。
+      state->destroyed = true;
       break;
     default:
       break;
@@ -1279,6 +1356,9 @@ int runLoop(void* handle) {
   WindowState* state = stateOf(window);
   if (state == nullptr) return 1;
 
+  // 从这一刻起这个窗口是循环的锚点：它关掉之前循环不退出。多窗口时其它
+  // 窗口的 `WM_DESTROY` 不能清 `running`、也不能 `PostQuitMessage`。
+  state->loopAnchor = true;
   state->looping = true;
   MSG message;
   while (state->running && GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -1295,6 +1375,10 @@ int runLoop(void* handle) {
 
   // 收尾：位图与 DC 在窗口销毁之后释放——销毁期间系统可能补一次 WM_PAINT，
   // 那时它们还在用。到这里窗口一定已经销毁了（`running` 由 WM_DESTROY 清）。
+  //
+  // 但 `closeWindow` 也可能已经放过了（比如窗口是从某个回调里关掉的，
+  // 而那一刻 `looping` 已经被清）。`destroyState` 自己带 `released` 判据，
+  // 所以这里直接调是安全的。
   destroyState(state);
   return 0;
 }
@@ -1306,20 +1390,52 @@ void closeWindow(void* handle) {
 
   // 先把窗口对象摘掉再销毁：DestroyWindow 会**同步**派发 WM_DESTROY，
   // 那时窗口过程还在查 state->window。
-  if (state != nullptr) state->window = nullptr;
+  if (state != nullptr) {
+    state->window = nullptr;
+    state->destroying = true;
+  }
   DestroyWindow(window);
 
-  // 消息循环在跑时，状态**必须**留给 runLoop 释放——它还在循环条件里读
-  // `state->running`。在这里 delete 会让 runLoop 接着用一个已释放的指针
-  // （症状是随机的栈帧错误，或者一个 WER「程序已停止工作」对话框）。
+  // ── 什么时候可以真的释放 ──
   //
-  // 没人跑消息循环时（`create()` 之后直接 `close()`）这里就是唯一的收尾点，
-  // 否则位图与 DC 会漏。
-  if (state != nullptr && !state->looping) destroyState(state);
+  // 只有「窗口已经真正销毁（`WM_NCDESTROY` 处理过）、所有派发栈帧都退干净、
+  // 也没人在跑消息循环」这三条同时成立时才删。缺任何一条都会让某处继续用它：
+  //   * `runLoop` 的循环条件读 `state->running`；
+  //   * 点「确定」关弹窗时，`DestroyWindow` 发生在 `WM_LBUTTONUP` 分支里，
+  //     它返回后还要读写 `state`（`releasingCapture` / `repaint`）。
+  if (state != nullptr && !state->looping && state->destroyed &&
+      state->dispatchDepth == 0) {
+    destroyState(state);
+  }
 }
 
-// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而
-// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
+void setOwner(void* handle, void* ownerHandle) {
+  if (handle == nullptr) return;
+  HWND window = static_cast<HWND>(handle);
+  HWND owner = static_cast<HWND>(ownerHandle);
+  // GWLP_HWNDPARENT 这个名字骗人：对顶层窗口来说它就是**owner**（不是
+  // parent）。`SetWindowLongPtr` 走这条比 `SetParent` 安全——后者会把窗口
+  // 变成子窗口、去掉任务栏项并重新算坐标。
+  SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+  // 已经在显示的话，要重新挂一次才生效：owner 关系是在 `ShowWindow` 时
+  // 结算的。没显示时这一步无害。
+  if (IsWindowVisible(window)) {
+    ShowWindow(window, SW_HIDE);
+    ShowWindow(window, SW_SHOWNA);
+  }
+}
+
+void setEnabled(void* handle, bool enabled) {
+  if (handle == nullptr) return;
+  EnableWindow(static_cast<HWND>(handle), enabled ? TRUE : FALSE);
+}
+
+bool isWindowVisible(void* handle) {
+  if (handle == nullptr) return false;
+  return ::IsWindowVisible(static_cast<HWND>(handle)) != 0;
+}
+
+// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
 // **顺序依赖**，而顺序依赖正是属性驱动要消灭的东西。
 void applyFrame(void* handle, Window* window) {
   if (handle == nullptr || window == nullptr) return;
@@ -1700,6 +1816,9 @@ bool createWindow(Window*) { return false; }
 void markReady(void*) {}
 int runLoop(void*) { return 1; }
 void closeWindow(void*) {}
+void setOwner(void*, void*) {}
+void setEnabled(void*, bool) {}
+bool isWindowVisible(void*) { return false; }
 void applyFrame(void*, Window*) {}
 void setWindowIcon(void*, void*) {}
 void frameInsets(void*, int* left, int* top, int* right, int* bottom) {
