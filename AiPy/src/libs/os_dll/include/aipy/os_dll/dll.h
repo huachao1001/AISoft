@@ -72,12 +72,14 @@ struct Argument {
 
 struct CallResult {
   bool ok = false;
-  long long integer = 0;  // 返回类型为 i / q 时有效
+  long long integer = 0;  // 返回类型为 i / q 时有效（i 已按 32 位有符号归一）
   std::string text;       // 返回类型为 w 时有效
 };
 
 // signature 的每个字符对应一个实参，长度必须与 arguments.size() 相等。
-// returnKind：'i' / 'q' 整数，'w' 宽字符串，'v' 无返回值。
+// returnKind：'i' 按 C 的 int（32 位有符号）解读，'q' 按 64 位整数，
+// 'w' 宽字符串，'v' 无返回值。被调方声明 `int f()` 时必须用 'i'——用 'q'
+// 会把取消/失败返回的 -2、-1 读成 4294967294、4294967295。
 // 失败时 result.ok 为 false，原因写进 LastError。
 CallResult Call(void* address, char returnKind, const char* signature,
                 std::vector<Argument>& arguments);

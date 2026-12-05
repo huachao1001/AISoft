@@ -108,6 +108,35 @@ else:
     os.dll.close(dll)
 '''
 
+# 返回值宽度：被调方声明 `int f()` 时，负值必须原样读回来。
+#
+# ── 为什么挑 `aizip_compress_step(0, ...)` ──
+# 内核里它第一句就是「session 为空 → SetError 并 return -1」，不碰任何指针。
+# 于是它是一个**确定返回负 int** 的真实原生函数，不需要造夹具、也不需要
+# 真的压一个文件。
+#
+# 这条缺陷的现场只在「C 的 int 是 32 位、这里用 64 位函数指针去接」这一点
+# 上：按 64 位解读，-1 会变成 4294967295。而那个数在脚本里同样是个「非零
+# 状态」——正是用户报的「取消被当成压缩失败」的根因（取消是 -2 → 4294967294）。
+INT_RETURN = '''import os.dll
+
+dll = os.dll.load("AiZipKernel")
+if dll == 0:
+    print("fail:load:" + os.dll.error())
+else:
+    step = os.dll.symbol(dll, "aizip_compress_step")
+    done = os.dll.new_box()
+    total = os.dll.new_box()
+    current = os.dll.new_box()
+    # 空 session：内核直接返回 -1（int），不读任何指针。
+    value = os.dll.call(step, "ippp", "i", [0, done, total, current])
+    print("negative:" + str(value))
+    os.dll.free_box(done)
+    os.dll.free_box(total)
+    os.dll.free_box(current)
+    os.dll.close(dll)
+'''
+
 
 def main():
     parsed = libtest.parse_args(sys.argv, 'check_os_dll.py')
@@ -176,6 +205,15 @@ def main():
                           ("os.dll", "symbol"), ("os.dll", "call"),
                           ("os.dll", "new_box"), ("os.dll", "box_int"),
                           ("os.dll", "free_box"), ("os.dll", "close")])
+
+    # ── 返回值宽度：int 的负值必须原样读回来 ──
+    #
+    # 见 INT_RETURN 的注释：这一条是「取消被当成压缩失败」的直接判据。
+    int_return = build('int_return', INT_RETURN)
+    if int_return is None:
+        return libtest.report('os.dll')
+    _rc, out, _err = libtest.run_exe(int_return)
+    check('int_return:negative', 'negative:-1' in out, out)
 
     check_mutex(pcc, build_dir, lib_dir, folder)
 

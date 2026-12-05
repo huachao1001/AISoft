@@ -22,6 +22,7 @@
 
 #include "aipy/fsutil.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -194,7 +195,18 @@ CallResult Call(void* address, char returnKind, const char* signature,
     // 被调库持有的宽字符串：读一次就复制，不假设它活多久。
     const wchar_t* text = reinterpret_cast<const wchar_t*>(raw);
     result.text = text != nullptr ? fsutil::toNativeUtf8(text) : std::string();
-  } else if (returnKind == 'i' || returnKind == 'q') {
+  } else if (returnKind == 'i') {
+    // ── 'i' 是 C 的 int，必须按 32 位有符号解读 ──
+    //
+    // 被调方声明 `int f(...)` 时只写 EAX，高 32 位是调用约定留下的垃圾/零。
+    // 这里用 64 位函数指针去接，取消/失败返回的 -1、-2 会变成 4294967295、
+    // 4294967294。症状在调用方：`step` 的 -2（取消）被判成「未知状态」，
+    // 于是一次正常的取消显示成「压缩失败」——而错误文本是空的，因为内核
+    // 根本没报错。
+    //
+    // 'q' 才是真正的 64 位整数。指针/句柄要完整 64 位时用 'q'。
+    result.integer = static_cast<long long>(static_cast<std::int32_t>(raw));
+  } else if (returnKind == 'q') {
     result.integer = raw;
   }
   // 'v'：什么都不取。

@@ -97,7 +97,41 @@ DIALOG_AS_WINDOW = {"on": True}
 #
 # 为什么是模块级字典：`AiZipApp` 的类体成员数已经贴到 VM 的 64 槽上限，
 # 再加字段会报「类成员过多」（见 DIALOG_WINDOW 的注释）。
-RUN_STATE = {"auto_close": False, "oneshot": False}
+RUN_STATE = {"auto_close": False, "oneshot": False, "app": None}
+
+
+def close_oneshot_when_idle(event):
+    """一次性动作：最后一个弹窗关掉之后，把隐藏的主窗也关掉，让循环退出。
+
+    ── 为什么必须有一条这样的路径 ──
+    一键动作（`-compress` / `-extract` / 一键压缩解压）不显示主界面，但消息
+    循环必须挂在某个窗口上，于是主窗口是**建了但隐藏**的（`show_hidden`）。
+    循环的锚点是主窗口，它不销毁就永远不退出。
+
+    早先只靠「弹窗关掉之后没有别的窗口可等」这句话——那句话不成立：弹窗是
+    另一个窗口，它销毁时只是自己关掉（不是锚点），隐藏的主窗还活着。症状
+    是用户关掉提示框之后窗口全没了、进程却留在后台；在任务管理器里才看得见。
+
+    ── 为什么延后到下一轮再判断，而不是在 `hide_dialog` 里当场关 ──
+    对话框的「确定」往往**同步**接着一个后续弹窗（参数框确定 → 进度框）。
+    当场关主窗会把后续弹窗的消息循环宿主一起关掉，进度框从此不刷新、也
+    点不了取消。所以这里只排一个短定时器，等这一轮同步代码跑完再看：
+    那时若又挂上了新弹窗，就什么都不做；真的空了，才关主窗退出。
+
+    ── 为什么还要求主窗不可见 ──
+    同一条 `hide_dialog` 也被主界面路径用（浏览包时压缩）。那种情况主窗是
+    显示着的，用户还要继续用它——关掉它等于「点了个确定，程序就退了」。
+    """
+    app = RUN_STATE["app"]
+    if app is None or not RUN_STATE["oneshot"]:
+        return
+    if app.win.is_visible:
+        return
+    if dialog_open(app):
+        return
+    RUN_STATE["app"] = None
+    app.win.close()
+
 
 # 主窗口轮询收件箱的间隔（毫秒）。
 #
@@ -644,6 +678,13 @@ class AiZipApp:
         self.active_dialog = None
         self.win.layout()
         self.win.invalidate()
+        # ── 一次性动作：弹窗真关完了就退出 ──
+        #
+        # 见 close_oneshot_when_idle。排到下一轮再判断，是因为「确定」通常
+        # 紧接着又开一个弹窗（参数框→进度框），当场关主窗会把后者的消息
+        # 循环宿主一起带走。
+        if RUN_STATE["oneshot"] and RUN_STATE["app"] is not None:
+            self.win.after(0, close_oneshot_when_idle)
 
     # ── 事件接线 ──
 
@@ -1651,6 +1692,17 @@ class AiZipApp:
         「压缩到 xxx.zip」是一键动作，做完不留主界面。状态栏在那个情况下
         根本没有人看见——用户看到的只有「点了没反应」。所以失败必须是一个
         需要关掉的框。
+
+        ── 取消不是失败 ──
+        用户按了右上角 × / 「取消」，意图就是「别压了」。那时弹一个
+        「压缩失败」既是错的消息，也让他以为出了故障。取消要说的只有
+        「已取消压缩」，并明确告诉他未完成的产物已经清掉——否则他看到
+        目标目录里没有文件，会怀疑是「取消没生效」还是「程序坏了」。
+
+        一键压缩做完不留主界面，所以这条提示必须是需要关掉的框；只在状态栏
+        写一句的话那个场景里根本没人看见。未完成的产物由内核在取消时删掉
+        （见 `CompressSession::Run` 末尾那一段），即使取消发生在编码器刚好
+        干完的那一刻也一样。
         """
         progress = self.progress_dialog
         status, error = session.run(self.on_compress_progress)
@@ -1660,7 +1712,9 @@ class AiZipApp:
             self.set_status("已压缩到 " + target)
             self.open_path(target)
         elif status == "canceled":
-            self.set_status("已取消")
+            self.set_status("已取消压缩")
+            self.ensure_dialogs()
+            self.message_dialog.open("已取消压缩\n未完成的文件已自动删除。")
         else:
             self.set_status("压缩失败：" + error)
             self.ensure_dialogs()
@@ -2182,9 +2236,17 @@ def main():
     # （不是压缩文件）、或者什么都不用做。
     #
     # 若此刻有弹窗挂着（提示框），必须让它继续可响应——`show_hidden` 跑同
-    # 一条消息循环，只是主窗口不显示。弹窗关掉之后循环没有别的窗口可等，
-    # 自然退出，进程结束。
+    # 一条消息循环，只是主窗口不显示。
+    #
+    # ── 循环怎么退出 ──
+    # 这里不能指望「弹窗关掉之后循环自然结束」：弹窗不是锚点，隐藏的主窗
+    # 才是，它不销毁循环就不退。所以把「一次性动作 + 谁在跑」记进 RUN_STATE，
+    # 由 `hide_dialog` 在最后一个弹窗关掉之后排一轮 `close_oneshot_when_idle`
+    # 去关主窗（见那里的注释）。
+    RUN_STATE["oneshot"] = True
+    RUN_STATE["app"] = app
     if dialog_open(app):
         app.win.show_hidden()
     else:
+        RUN_STATE["app"] = None
         app.win.close()

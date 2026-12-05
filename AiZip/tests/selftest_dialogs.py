@@ -242,19 +242,168 @@ def main():
     app.progress_dialog.close()
     check("progress closed", app.dialog_host.visible, False)
 
+    check_compress_cancel(app, root, src)
+
     check_modal_window_mode(app)
 
     app.shutdown()
     print("done")
 
 
+def check_compress_cancel(app, root, src):
+    """压缩途中点取消：必须是「已取消压缩」，且不留下半截产物。
+
+    ── 为什么这条不能只验状态栏文字 ──
+    「压缩中点 × 显示压缩失败」这个缺陷的根因不在界面文案，而在返回值宽度：
+    内核 `aizip_compress_step` 返回 `int`，取消是 `-2`；`os.dll.call` 若按
+    64 位接收就成了 `4294967294`，`pump` 于是判成 `error`。所以判据要同时
+    落在三处：
+
+    * 状态（取消不是失败）——`status_text` 必须是「已取消压缩」；
+    * 产物（取消要清干净）——目标文件必须不存在；
+    * 没有错误框（不能让用户以为出故障）——`dialog_open` 为假。
+
+    只验第一条时，一个「把 4294967294 也当取消」的补丁能通过，而内核那边
+    仍然可能把半截文件留在磁盘上。
+
+    ── 为什么要造一个够大的源 ──
+    取消要发生在压缩**还在跑**的时候。几 KB 的文件在一轮 step 内就压完了，
+    那时按取消只会落进「已完成后才取消」那条路，验不到「中途取消」。这里
+    用伪随机内容（压不动）凑到十几 MB，配合最大级别让压缩明显要等一会儿。
+    """
+    print("── 压缩取消 ──")
+    big_dir = os.path.join(root, "cancel_src")
+    if not os.path.isdir(big_dir):
+        os.makedirs(big_dir)
+    big = os.path.join(big_dir, "big.bin")
+    if not os.path.exists(big) or os.path.getsize(big) < 8 * 1024 * 1024:
+        write_blob(big, 12)
+
+    target = os.path.join(root, "cancel.7z")
+    if os.path.exists(target):
+        os.remove(target)
+
+    main_module.DIALOG_AS_WINDOW["on"] = True
+    original = main_module.DIALOG_WINDOW["win"]
+    spec = {}
+    spec["target"] = target
+    spec["sources"] = [big]
+    spec["format"] = "7z"
+    spec["level"] = 9
+    spec["volume"] = 0
+    spec["password"] = ""
+    CANCEL_PROBE["app"] = app
+    CANCEL_PROBE["armed"] = True
+    CANCEL_PROBE["clicked"] = False
+    try:
+        # 压缩在 `start_compress` 里同步跑完，所以「用户点 ×」只能由定时器
+        # 在进度刷新时真的点一下——那正是用户的操作，也才走得到
+        # onClick → on_cancel_clicked → session.cancel 那条链。
+        app.win.after(120, arm_cancel_click)
+        app.start_compress(spec)
+        status_text = app.status_text.text
+        print("     status:", status_text)
+        check("cancel status text", status_text, "已取消压缩")
+        check("cancel removed unfinished file", os.path.exists(target), False)
+        # 取消提示框里不能出现「失败」两个字——那是用户报错的原句。
+        opened = main_module.DIALOG_WINDOW["win"]
+        if opened is not None:
+            text = app.message_dialog.message.text
+            print("     message:", text)
+            check("cancel message has no failure word",
+                  text.find("失败") < 0, True)
+            app.message_dialog.on_ok(None)
+        check("cancel dialog closed", main_module.dialog_open(app), False)
+    finally:
+        CANCEL_PROBE["armed"] = False
+        CANCEL_PROBE["app"] = None
+        main_module.DIALOG_WINDOW["win"] = original
+        main_module.DIALOG_WINDOW["app"] = None
+        main_module.DIALOG_WINDOW["on_close"] = None
+        app.hide_dialog()
+
+
+CANCEL_PROBE = {"app": None, "armed": False, "clicked": False}
+
+
+def arm_cancel_click(event):
+    """等进度框真的出现后，点一下右上角那个 ×。
+
+    ── 为什么要轮询而不是睡一会儿再点 ──
+    进度框是 `start_compress` 里才建的。提前点会点到主窗口上，什么也不会
+    发生；固定睡一个时长又在快机器上可能太晚（那时压缩已经结束）。
+    """
+    app = CANCEL_PROBE["app"]
+    if app is None or not CANCEL_PROBE["armed"]:
+        return
+    win = main_module.DIALOG_WINDOW["win"]
+    if win is None or CANCEL_PROBE["clicked"]:
+        app.win.after(60, arm_cancel_click)
+        return
+    CANCEL_PROBE["clicked"] = True
+    box = app.progress_dialog.root.find("btnCancel").bounds
+    cx = (box[0] + box[2]) // 2
+    cy = (box[1] + box[3]) // 2
+    win.mouse_down(cx, cy)
+    win.mouse_up(cx, cy)
+
+
+def write_blob(path, megabytes):
+    """写一段压不动的二进制内容（伪随机字节）。
+
+    ── 为什么不用重复文本 ──
+    重复文本的压缩比接近无穷，十几 MB 会在一瞬间压完，取消根本来不及。
+    伪随机字节的压缩比接近 1，压缩耗时随大小线性增长。
+
+    ── 为什么按字节拼字符串而不是 `bytearray` ──
+    AiPy 没有 `bytearray`（它不是内建，也没有库提供）。而 `open(...,"wb")`
+    接受字符串、按 UTF-8 写出——这里只用 ASCII 范围（0x20..0x7E）的字符，
+    每个字符恰好一个字节，写出来就是一段高熵内容。
+    """
+    handle = open(path, "wb")
+    seed = 2463534242
+    base = ""
+    i = 0
+    while i < 1024:
+        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+        base = base + CHARS[(seed >> 8) % 94]
+        i = i + 1
+    # 逐次翻倍到 64 KB：直接对 64 KB 逐字节拼接是 O(n²)，十几 MB 会慢到
+    # 让「造夹具」本身成为测试的主要耗时。
+    chunk = base
+    while len(chunk) < 65536:
+        chunk = chunk + chunk
+    # `megabytes` 是 MB，不是「写几个 chunk」：写 12 次 64KB 只有 768KB，
+    # 最大级别下一瞬就压完，取消点上去时压缩早就结束了——测试会偶发通过，
+    # 而那正是「验不到中途取消」的假绿。
+    written = 0
+    goal = megabytes * 1024 * 1024
+    while written < goal:
+        handle.write(chunk)
+        written = written + len(chunk)
+    handle.close()
+
+
+def build_high_entropy_alphabet():
+    """可打印 ASCII 的一个字符表，给 `write_blob` 当字节源。"""
+    chars = ""
+    code = 32
+    while code < 127:
+        chars = chars + chr(code)
+        code = code + 1
+    return chars
+
+
+CHARS = build_high_entropy_alphabet()
+
+
 def check_modal_window_mode(app):
     """独立窗口模式：弹窗是真的第二个窗口、模态、点确定/× 之后状态干净。
 
     ── 为什么要专门验这一节 ──
+
     这条路有好几处只在运行期才露出来的缺陷，而且症状几乎都是「程序看起来
     还在跑，但点什么都不响应」或者偶发崩溃：
-
     * 遮罩是给 overlay 用的，独立窗口里必须藏起来，否则整块刷黑；
     * 模态要真的禁用主窗口——独立窗口不会像 overlay 那样被遮罩挡住点击；
     * 点 × 必须清掉弹窗状态，否则 `dialog_open()` 永远为真；

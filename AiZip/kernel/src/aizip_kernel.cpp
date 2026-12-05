@@ -988,6 +988,19 @@ void CompressSession::Run() {
   }
 
   status_ = cancelRequested_ ? -2 : (ok ? 0 : -1);
+  // ── 取消一定不留产物 ──
+  //
+  // `RunOnce` 自己也会在「工作线程看见取消」时丢弃产物，但有一条它盖不住的
+  // 竞态：编码器已经干完、`RunOnce` 返回成功之后用户才按下取消。那一刻
+  // `status_` 是 -2（界面说「已取消」），磁盘上却躺着一个完整的包——用户
+  // 的下一句话必然是「不是说取消了吗，怎么还是压出来了」。
+  //
+  // 所以取消的清理放在这里再做一次：`DeleteFile` 对不存在的文件是成功的，
+  // 重复删没有代价。
+  if (status_ == -2) {
+    kcore::RemoveVolumes(archivePath_);
+    kutil::DeleteFile(archivePath_);
+  }
   running_ = false;
 }
 
