@@ -123,7 +123,7 @@ target_link_libraries(aizip_kernel PRIVATE oleaut32 ole32 user32 advapi32 shell3
 set_target_properties(aizip_kernel PROPERTIES
   OUTPUT_NAME "AiZipKernel"
   PREFIX ""
-  # 产物落在 aizip_v2/dist/，与 exe 同目录——脚本按同目录加载。
+  # 产物落在 AiZip/dist/，与 exe 同目录——脚本按同目录加载。
   RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../dist)
 
 # 顺带产出一份供测试用的命令行工具：不开界面，直接压 / 解，便于端到端校验。

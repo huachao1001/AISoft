@@ -42,12 +42,12 @@ find_program(AIPY_PYTHON NAMES python3 python
 
 # AiZipKernel.dll 所在的目录。
 #
-# 它是另一个仓库（aizip_v2）的产物，所以不参与本项目构建：这里只记录一个
+# 它是另一个仓库（AiZip）的产物，所以不参与本项目构建：这里只记录一个
 # 位置，`aipy_lib_os_dll` 拿它去验证「脚本经 os.dll 真的能调到原生函数」。
 # 显式指定优先（`-DAIPY_AIZIP_KERNEL_DIR=...`），否则按两个仓库并排的约定。
 # 都找不到时那条测试会**失败**而不是跳过——没验证和验证通过不该长得一样。
 if(NOT DEFINED AIPY_AIZIP_KERNEL_DIR)
-  set(_aizip_guess ${CMAKE_CURRENT_SOURCE_DIR}/../aizip_v2/dist)
+  set(_aizip_guess ${CMAKE_CURRENT_SOURCE_DIR}/../AiZip/dist)
   if(EXISTS ${_aizip_guess}/AiZipKernel.dll)
     get_filename_component(AIPY_AIZIP_KERNEL_DIR ${_aizip_guess} ABSOLUTE)
   else()

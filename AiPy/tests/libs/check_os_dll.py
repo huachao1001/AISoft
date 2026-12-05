@@ -316,7 +316,7 @@ def _find_kernel_dir(build_dir, explicit=''):
         if candidate and os.path.isfile(os.path.join(candidate, 'AiZipKernel.dll')):
             return candidate
     # 同仓库并排的约定位置，作为方便默认值。
-    guess = os.path.abspath(os.path.join(os.path.dirname(build_dir), 'aizip_v2', 'dist'))
+    guess = os.path.abspath(os.path.join(os.path.dirname(build_dir), 'AiZip', 'dist'))
     if os.path.isfile(os.path.join(guess, 'AiZipKernel.dll')):
         return guess
     return ''
