@@ -31,6 +31,16 @@ void RadioGroup::add(const ViewPtr& child) {
       other->checked = false;
       other->notifyOnToggle = true;
     }
+    // ── 用户点一下也要让组的 `on_change` 响 ──
+    //
+    // 鼠标点击走的是 `OptionView::toggle` → 这里（`groupSync`），而不是
+    // `setCheckedIndex` → `syncFrom`。早先只有 `syncFrom` 会调组级
+    // `onChange`，于是「脚本设 checked_index」能触发、**用户点一下却不触发**
+    // ——症状是「选了格式，输出路径的扩展名没变」，而框里的单选圈明明已经
+    // 换过去了。脚本侧完全看不出差别，因为它读到的 checked_index 是对的。
+    //
+    // 组级回调必须放在兄弟清空之后：回调里读 `checked_index` 时状态得是定的。
+    if (onChange) onChange(Value(static_cast<long long>(checkedIndex())));
   };
   ensureInitialChoice();
 }

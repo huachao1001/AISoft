@@ -1781,13 +1781,108 @@ os.shellmenu.remove("myzip")
 约定」：它只能覆盖「用本程序打开它」，而 `explorer /select,%1` 这类动作就没
 地方写了。
 
-**只支持静态动词，不支持 shell 扩展 DLL。** 官方给「按选中项变化」留的是
-`IContextMenu` 扩展：一个由资源管理器加载的进程内 DLL。它能动态改菜单，代价
-是必须写原生 DLL、按位数各编一份、还要处理资源管理器进程里的崩溃隔离。本
-项目的交付模型是「一个 exe」，不往用户机器上装 DLL。所以菜单项在注册那一刻
-就定下来，点了启动我们的 exe；要多种情形就注册多条。
+**静态动词是默认那条；动态文案另有一条通用组件。** 官方给「按选中项变化」
+留的是 `IContextMenu` 扩展：一个由资源管理器加载的进程内 DLL。它能按实际
+文件名算文案（`解压到 "a"`），代价是必须以 DLL 形式存在。
 
-**删完之后必须清掉自己建出来的空父键。** `RegCreateKeyExW` 写
+本库把这两条分开：
+
+| API | 形态 | 何时用 |
+|---|---|---|
+| `add` / `remove` / `has` / … | 注册表静态动词 | 文案固定，点了启动本程序 |
+| `register_component` / `unregister_component` / `component` | 通用 `IContextMenu` DLL | 文案要按文件名算 |
+
+**通用组件不是每个应用各写一份。** `shellmenu.dll` 是 AiPy 自带的，随
+`system.pylib` 的载荷表走，`pcc --exe` 链接完把它解到产物 exe 旁边。它不含
+任何应用名字——菜单模型（标题、后缀表、每项的条件与参数）由
+`register_component` 写进 `CLSID\{...}\Menu`，组件每次弹菜单读一遍。
+
+**只用静态动词时不带这个 dll。** 载荷声明了 `triggerFunctions`
+（`register_component` / `unregister_component` / `component`），`pcc --exe`
+只在本次真的链进其中之一时才解它。否则一个只调 `os.shellmenu.add` 的程序会
+平白多出一个 165 KB 的 dll——而那正是「一刀切全部打包」。
+
+**CLSID 必须写 HKLM，不能写 HKCU。** Win11 22H2 的外壳扩展加载器不认
+`HKCU\Software\Classes\CLSID`。用同一个 dll 做过四组对照（handler 挂载键 ×
+CLSID 根键），在 **medium 与 high 两种完整性**下各跑一遍，结果一致：
+
+| handler 键 | CLSID 登记 | shell 加载吗 |
+|---|---|---|
+| HKCU | HKCU | 否 |
+| HKCU | HKLM | **是** |
+| HKLM | HKCU | 否 |
+| HKLM | HKLM | **是** |
+
+也就是说 handler 键挂在哪无所谓，**`InprocServer32` 必须在 HKLM**。写在
+HKCU 时症状是「注册表查什么都对、菜单就是不出现」，而且没有任何错误。
+
+**为什么这条特别难查**：用 `CoCreateInstance` 按 CLSID 直接创建时，**HKCU 里
+那份是成功的**——通用 COM 激活会读用户类登记。于是「COM 能创建、注册表逐项
+都对、右键就是没有项」同时成立，很容易把排查引向组件本身。分界在更上面一层：
+外壳枚举 `shellex\ContextMenuHandlers` 时只接受 HKLM 登记的 CLSID。
+
+所以判据必须走 `SHCreateDefaultContextMenu`（Explorer 弹菜单的同一段代码）；
+`IShellFolder::GetUIObjectOf` 不合并 shellex，用它测会得到全灰结果。
+
+写 HKLM 要管理员权限，所以 `register_component` 失败时要能把这个原因报给
+调用方，而不是静默当成功。
+
+**挂载键（`*\shellex\ContextMenuHandlers\...`）仍然留在 HKCU。** 四组对照
+里 `handler=HKCU clsid=HKLM` 是能加载的，而 HKLM 的挂载键会让**所有用户**
+都看到这一项，`AppPath` 却指向装这个程序的那个用户的目录——别的用户点了会
+启动一个不存在的 exe。HKCU 的挂载键只对当前用户生效，与「谁装谁用」一致。
+
+**组件读模型时两个根键都读，HKLM 优先。** 配置端写在 HKLM，但老版本写在
+HKCU，只读一个根键会漏掉另一种：只读 HKCU 时新装的菜单一个字都不出现，
+只读 HKLM 时升级用户会以为菜单坏了。
+
+```python
+import os.shellmenu
+os.shellmenu.register_component({
+    "title": "用爱压打开...",                     # 第一项，永远显示
+    "archive_exts": [".zip", ".7z"],             # 哪些后缀算压缩包
+    "double_exts": [".tar.gz"],                  # 双段后缀
+    "items": [
+        {"label": "解压到 \"{stem}\"", "argument": "-extract-to-folder",
+         "when": "singleArchive"},
+        {"label": "压缩到 \"{target}.zip\"", "argument": "-compress-zip",
+         "when": "notSingleArchive"},
+    ],
+})
+```
+
+三种 `when` 覆盖了「压缩包只给解压、其余给压缩」：`always` /
+`singleArchive` / `notSingleArchive`。文案里可用 `{stem}`（压缩包主名）、
+`{name}`（文件名）、`{parent}`（父目录名）、`{target}`（压缩输出名）、
+`{path}`（完整路径）——**全是纯字符串替换**，组件里没有 JSON、没有表达式。
+
+**升级清理由应用在模型里声明，组件不认识任何应用的 GUID。** 一个应用换了
+实现之后，旧那份登记还留在注册表里：右键会同时出现两份菜单（文案几乎一样，
+用户看到的是「同一项重复了两遍」），卸载之后还会剩一项点了没反应的。所以
+模型可以带三个可选的列表：
+
+```python
+os.shellmenu.register_component({
+    ...,
+    "legacy_clsids": ["{旧实现的-GUID}"],        # 只写 GUID，不带 CLSID\ 前缀
+    "legacy_handler_ids": ["AIUI_旧ID", "更旧的ID"],
+    "legacy_verb_ids": ["旧版.add.用的.id"],
+})
+```
+
+注册与卸载时会一并清掉它们（两个根键都清）。这几项也进模型摘要，所以老机器
+升级后第一次启动必然触发一次重写；不清的话，「文案没变」的机器永远不会走
+到清理那一步。
+
+**不声明就不清**——组件是一份通用的，它不该猜「哪些旧 GUID 是我的」。这条
+边界与「组件里没有 AiZip 这个名字」是同一条。
+
+**这就是「一个 exe」的下限，不是破例。** 交付目录从「exe」变成「exe + 一个
+固定名字的 dll」，而那个 dll 是语言运行时的一部分、由 `pcc --exe` 自动放好；
+应用作者一行 C++ 都不用写。要「零 DLL」就只能接受静态文案，那正是 `add`
+那条路。
+
+**静态动词那条仍然要清空壳父键。** `RegCreateKeyExW` 写
 `*\shell\<id>` 时会顺手建出 `*\shell` 这一层，删掉 `<id>` 之后它留着一个
 空壳——「装了又卸」在注册表里留下 `*\shell` 与 `Directory\shell` 一眼可见，
 卸载脚本跑十次就留十个。

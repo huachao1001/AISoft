@@ -512,6 +512,10 @@ def show_done_page(ev=None):
         if open_button is not None:
             open_button.visible = False
         set_text("btnFinish", "关闭")
+        # 资源管理器被重启过时说明一句：任务栏闪一下是预期行为，不是出错。
+        if RESULT_MESSAGE != "":
+            set_text("doneText", "「" + APP["display_name"] + "」已经卸载完成。\n"
+                                 + RESULT_MESSAGE)
     else:
         set_text("doneText", "「" + APP["display_name"] + "」已经装好，可以开始使用了。")
     show_stage("donePage")
@@ -528,7 +532,9 @@ def start_install():
         return
 
     SCOPE_ALL = UI["all_users"]
-    if SCOPE_ALL and setup.is_elevated() == False:
+    # 判据是「能不能写 HKLM」，不是「令牌是否提权」——两者在 EnableLUA=0
+    # 的机器上会背离（普通进程令牌也是 elevated）。
+    if SCOPE_ALL and setup.can_write_machine_registry() == False:
         args = "--elevated-retry --dir=\"" + directory + "\""
         if setup.relaunch_elevated(args):
             request_close()
@@ -679,10 +685,24 @@ def run_command(directory, command, uninstalling):
 # ── 完成页 ──
 
 def finish_clicked(ev=None):
+    """「完成」：关掉向导。
+
+    安装/卸载这时已经全部做完，界面上没有任何还没落地的动作，所以关窗就是
+    「这次任务结束了」。进程的退出由 `main()` 在 `WIN.show()` 返回之后统一
+    负责——见那里的注释：关窗与退出进程是两件事，只做前者会留下一个还在
+    任务管理器里的「安装 AiZip」。
+    """
     request_close()
 
 
 def open_clicked(ev=None):
+    """「打开程序」：启动装好的程序，然后关掉安装向导。
+
+    ── 为什么启动完要自己关窗 ──
+    用户的意图是「我要用这个程序了」。安装向导留在后面只是需要手动再关一次，
+    而那一刻它已经没有任何可做的事（文件装完、集成登记完）。点「打开程序」
+    却不消失，是最典型的「多一步」。
+    """
     command = expand(APP["after_install"], TARGET_DIR)
     exe = command
     args = ""
@@ -694,7 +714,10 @@ def open_clicked(ev=None):
     if exe != "" and not is_absolute(exe):
         exe = os.path.join(TARGET_DIR, exe)
     if exe != "":
+        # 先启动再关窗：`setup.launch` 不等待（launchDetached），所以它返回时
+        # 目标程序已经独立运行，关掉本窗口不会把它带走。
         setup.launch(exe, args, TARGET_DIR)
+    request_close()
 
 
 # ── 卸载 ──
@@ -709,7 +732,8 @@ def run_uninstall():
 
     TARGET_DIR = self_dir()
     SCOPE_ALL = setup.installed_scope(APP["display_name"], TARGET_DIR, False)
-    if SCOPE_ALL and setup.is_elevated() == False:
+    # 全机安装的卸载项在 HKLM，删它也写 HKLM。判据同安装：真能不能写。
+    if SCOPE_ALL and setup.can_write_machine_registry() == False:
         args = "--elevated-retry --mode=uninstall --dir=\"" + TARGET_DIR + "\""
         if setup.relaunch_elevated(args):
             return
@@ -745,7 +769,6 @@ def start_install_from_elevated():
 
 
 def do_uninstall():
-    global RESULT_MESSAGE
     directory = TARGET_DIR
 
     report(0.2, "正在撤销系统集成...")
@@ -762,23 +785,71 @@ def do_uninstall():
     setup.unregister_uninstall(APP["display_name"], SCOPE_ALL)
 
     report(0.5, "正在删除文件...")
+    # ── 删不掉的先记下来，最后一轮再试 ──
+    #
+    # 顺序有讲究：先删普通文件、后删 dll。删到 dll 时如果它还被 explorer
+    # 映射着，`remove_file_ex` 会重启资源管理器；那一下会让桌面重建，而
+    # 此时若还有别的文件没删，它们的句柄状态又要重来一遍。先把不需要重启
+    # 的删完，把「要惊动外壳」的留到最后。
+    pending = []
     for relative in FILES:
         path = os.path.join(directory, relative)
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except:
-                # 被别的进程占着就挂到重启，不因为一个文件就中断卸载。
-                setup.delete_on_reboot(path)
+        if not os.path.exists(path):
+            continue
+        lowered = relative.lower()
+        if lowered.endswith(".dll"):
+            pending.append(path)
+            continue
+        error, _restarted, _shell = setup.remove_file_ex(path, False)
+        if error != "":
+            pending.append(path)
 
     # 旧版本把清单写成明文文件；新版本嵌在卸载程序里。清理残留，免得
     # 重装一次之后目录里还留着上一代的记录。
     record = os.path.join(directory, MANIFEST_NAME)
     if os.path.exists(record):
-        try:
-            os.remove(record)
-        except:
-            setup.delete_on_reboot(record)
+        error, _restarted, _shell = setup.remove_file_ex(record, False)
+        if error != "":
+            pending.append(record)
+
+    restarted_explorer = False
+    shell_broken = False
+    if len(pending) > 0:
+        report(0.7, "正在释放被占用的文件...")
+        still = []
+        for path in pending:
+            error, restarted, shell = setup.remove_file_ex(path, True)
+            if restarted:
+                restarted_explorer = True
+            if not shell:
+                shell_broken = True
+            if error != "":
+                still.append(path)
+        # ── 重启过 explorer 之后要再扫一遍 ──
+        #
+        # 重启那一刻所有 shell 扩展的句柄都放开了，之前「没被占用却报失败」
+        # 的文件（只读属性、杀毒软件短暂锁）往往也能删掉。再扫一遍比逐条
+        # 判断原因便宜，而且能把「删了一半」的状态收敛成一个数字。
+        #
+        # 判据是 `restarted`（结束过 explorer），**不是** `shell`——桌面没能
+        # 回来的情况下句柄同样已经释放，重扫仍有意义；用后者会把这次机会
+        # 一起丢掉，留下一堆本可以删掉的文件。
+        if restarted_explorer:
+            pending = []
+            for relative in FILES:
+                path = os.path.join(directory, relative)
+                if os.path.exists(path):
+                    pending.append(path)
+            still = []
+            for path in pending:
+                error, _restarted, shell = setup.remove_file_ex(path, False)
+                if not shell:
+                    shell_broken = True
+                if error != "":
+                    still.append(path)
+        for path in still:
+            # 真删不掉的挂到重启，不因为一个文件中断整场卸载。
+            setup.delete_on_reboot(path)
 
     report(0.8, "正在清理目录...")
     # 只收回空掉的子目录；目录本身留给收尾脚本——它要等本进程退出。
@@ -788,6 +859,16 @@ def do_uninstall():
     setup.schedule_cleanup(directory, [])
 
     report(1.0, "卸载完成")
+    # 这句话经 `run_task_body` 落到 RESULT_MESSAGE，由完成页决定要不要显示。
+    # 直接在这里赋值没用：`run_task_body` 紧接着会覆盖它。
+    #
+    # 桌面没能恢复时**必须说**：那是用户唯一会看到的异常，而且他不知道该
+    # 自己运行 explorer。放在最前面，压过「已重启」那句。
+    if shell_broken:
+        return True, ("桌面没能自动恢复（资源管理器已重启但未出现任务栏）。"
+                      "请按 Ctrl+Shift+Esc 打开任务管理器，运行 explorer.exe。")
+    if restarted_explorer:
+        return True, "已重启资源管理器，右键菜单组件已被释放。"
     return True, ""
 
 
@@ -869,6 +950,19 @@ def main():
             directory = setup.default_install_dir(APP["install_subdir"])
         TARGET_DIR = directory
         SCOPE_ALL = UI["all_users"]
+        # ── 要写 HKLM 却没提权：直接失败，不要装出半套 ──
+        #
+        # 静默路径没法弹 UAC（没人点「是」），而清单要求所有用户时必然会去
+        # 写 HKLM。不拦的话，文件与卸载项都装好了、只有系统集成那一步拿到
+        # 「拒绝访问」，用户得到一个没有右键菜单、却显示「安装成功」的程序。
+        #
+        # 早先这里不判，因为「所有用户」只是文件与卸载项的范围。现在动态
+        # 菜单的 CLSID 必须在 HKLM，这条就变成硬前提了。
+        if SCOPE_ALL and setup.can_write_machine_registry() == False:
+            setup.exit_process(
+                1, "安装失败：这份安装包需要写入 HKLM（所有用户），"
+                   "静默安装必须在提权后的环境里运行。")
+            return
         ok, message = do_install()
         if ok == False:
             setup.exit_process(1, "安装失败：" + message)
@@ -885,5 +979,20 @@ def main():
     WIN.show()
 
 
+# ── 关窗之后必须结束进程 ──
+#
+# `WIN.show()` 在窗口销毁后返回，但「返回 main」不保证进程退出：脚本用到的
+# 后台线程（`threading.Thread` 的 worker 池不分离）、图形子系统里的排帧线程，
+# 都可能让进程留在任务管理器里。用户看到的是「界面关掉了，但那个『安装 AiZip』
+# 还在」——他下一次点安装时还会撞上「文件被占用」。
+#
+# 这条路径是卸载程序的收尾：它要删自己，而把自己留在内存里就永远删不掉。
+# 所以关窗即结束进程，不给「关了一半」留余地。
+#
+# 静默路径不走这里（它们自己调 `setup.exit_process`），所以不会出现
+# 「退出码被覆盖」。失败诊断已经在各自的路径上写进 stderr 了，这里只保证
+# 退出码。`main()` 里那些 return 都是「已经处理完、不需要界面」的分支。
+
 main()
+setup.exit_process(0, "")
 

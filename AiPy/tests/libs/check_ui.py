@@ -752,13 +752,31 @@ win.mouse_down(cb[0] + 10, cb[1] + 1)
 win.mouse_up(cb[0] + 10, cb[1] + 1)
 print("crumb_click:" + ",".join(picked))
 
-# 单选组：点第二个选项，整组只能剩它一个亮着。
+# 单选组：点第一个选项，整组只能剩它一个亮着。
+#
+# ── 为什么必须点**另一个**而不是已选中的那个 ──
+# `OptionView::toggle` 对「单选项且已选中」直接 return（再点一次没有意义）。
+# 上面刚把 `checked_index` 设成 1，所以这里必须点 index 0 的 `first`，否则
+# 点击是一条空路径，什么都不会发生——测试会误以为「回调没触发」。
+#
+# ── 为什么还要验「组级 on_change 也响」 ──
+# 脚本赋 `checked_index` 与用户点一下是两条路径：前者走 setCheckedIndex →
+# syncFrom，后者走 OptionView::toggle → groupSync。早先只有前者会调组级
+# onChange，于是「用户在压缩对话框里换格式，输出路径的扩展名不变」——因为
+# 那个联动正是挂在组的 on_change 上。只验 checked_index 抓不到它：界面里
+# 那个圈确实换过去了，错的是没人通知。
+radio_group_calls = []
+def on_group_change(index):
+    radio_group_calls.append(str(index))
+
+radios.on_change = on_group_change
 win.layout()
-r2 = second.bounds
-win.mouse_down(r2[0] + 4, r2[1] + 4)
-win.mouse_up(r2[0] + 4, r2[1] + 4)
+r1 = first.bounds
+win.mouse_down(r1[0] + 4, r1[1] + 4)
+win.mouse_up(r1[0] + 4, r1[1] + 4)
 print("radio_click:" + str(radios.checked_index) + "|" + str(first.checked) +
       str(second.checked))
+print("radio_click_group_change:" + ",".join(radio_group_calls))
 '''
 
 # ── 用例 3d：可滚动控件（ScrollView / ListView / TreeView / TabView）──
@@ -2177,6 +2195,27 @@ print("names_has_close:" + str("close" in names))
 print("names_has_minimize:" + str("minimize" in names))
 print("names_has_maximize:" + str("maximize" in names))
 
+# ── `file:<图片后缀>` 必须走 shell 图标，不能当成资源名 ──
+#
+# `file:` 后面跟的是**扩展名**，而扩展名常常本身就是图片后缀。早先
+# `hasImageSuffix(name)` 排在前，于是 `file:.svg` 被当成「资源名是
+# file:.svg 的一张图」，去产物资源表里找不到、抛异常。
+#
+# 症状是 AiZip 里「压缩包中那个 .svg 条目整行透明、完全看不到」：异常发生
+# 在列表 bind_view 写第一项之前。所以判据只能是「造得出图标」，不是
+# 「不崩」——抛出去被上层吞掉时脚本什么都看不到。
+print("fileext_svg:" + str(ui.icon("file:.svg") is not None))
+print("fileext_png:" + str(ui.icon("file:.png") is not None))
+print("fileext_ico:" + str(ui.icon("file:.ico") is not None))
+print("fileext_txt:" + str(ui.icon("file:.txt") is not None))
+# 反方向：真正的图片资源名仍按资源找，缺失就该报错。若这一条变成 True，
+# 说明修法把「用户的资源」与「shell 图标」混成了一件事。
+try:
+    ui.icon("no_such_res_xyz.svg")
+    print("image_resource_missing:no_error")
+except Exception:
+    print("image_resource_missing:raised")
+
 # ── role 自带系统外观 ──
 #
 # 这是「系统按钮不用自己画」的判据。`<Button role="close"/>` 一个字符都不写，
@@ -2768,7 +2807,8 @@ def main(argv):
             'slider_drag:near\n'
             'list_click:2|2\n'
             'crumb_click:0\n'
-            'radio_click:1|FalseTrue\n',
+            'radio_click:0|TrueFalse\n'
+            'radio_click_group_change:0\n',
             build_dir, lib_dir)
 
         print()
@@ -3181,6 +3221,16 @@ def main(argv):
                 'names_has_close:True\n'
                 'names_has_minimize:True\n'
                 'names_has_maximize:True\n'
+                # `file:<扩展名>` 即使扩展名本身是图片后缀（.svg/.png/.ico）
+                # 也必须走 shell 图标。这几行对应「压缩包里 .svg 条目整行
+                # 透明」那个缺陷：早先它被当成资源名去找，找不到抛异常。
+                'fileext_svg:True\n'
+                'fileext_png:True\n'
+                'fileext_ico:True\n'
+                'fileext_txt:True\n'
+                # 反方向：真正的图片资源缺失时必须报错。这一行变成
+                # `no_error` 就说明修法把两件事混了。
+                'image_resource_missing:raised\n'
                 # role 自带系统外观：这几行是「不用自己画系统按钮」的判据。
                 'role_has_icon:True\n'
                 'role_icon_source:glyph\n'

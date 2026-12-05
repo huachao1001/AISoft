@@ -22,10 +22,14 @@ namespace {
 
 // 脚本能看见的那一段键路径（如 `.mydata`）→ 完整宽字符路径。
 //
-// 所有键都挂在 `Software\Classes` 下，根键固定是 HKEY_CURRENT_USER，集中
-// 拼这一处。
+// 所有键都挂在 `Software\Classes` 下，根键由 `Scope` 决定，集中拼这一处。
 std::wstring fullKeyPath(const std::string& keyPath) {
   return std::wstring(L"Software\\Classes\\") + fsutil::toNativePath(keyPath);
+}
+
+// 根键。`perMachine` 是 HKLM（写它要管理员权限），其余是 HKCU。
+HKEY rootKey(Scope scope) {
+  return scope == Scope::perMachine ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
 }
 
 // 系统错误码 → 可读原因（Win32 的 `ERROR_*`，不是 errno）。
@@ -65,19 +69,49 @@ std::string systemErrorText(long code) {
 // 「卸载了但注册表里永远留着垃圾」。这个坑实测踩过，所以只读走
 // `RegOpenKeyExW`。
 HKEY openKey(const std::string& keyPath, bool create, long* status,
-             REGSAM access = KEY_READ | KEY_WRITE) {
+             REGSAM access = KEY_READ | KEY_WRITE,
+             Scope scope = Scope::perUser) {
   HKEY key = nullptr;
   const std::wstring full = fullKeyPath(keyPath);
+  const HKEY root = rootKey(scope);
   long result = 0;
   if (create) {
-    result = RegCreateKeyExW(HKEY_CURRENT_USER, full.c_str(), 0, nullptr,
+    result = RegCreateKeyExW(root, full.c_str(), 0, nullptr,
                              REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE,
                              nullptr, &key, nullptr);
   } else {
-    result = RegOpenKeyExW(HKEY_CURRENT_USER, full.c_str(), 0, access, &key);
+    result = RegOpenKeyExW(root, full.c_str(), 0, access, &key);
   }
   if (status != nullptr) *status = result;
   return result == ERROR_SUCCESS ? key : nullptr;
+}
+
+// 读一个值；用来实现「先读 HKCU，读不到再读 HKLM」。
+std::string readStringFrom(HKEY root, const std::string& keyPath,
+                           const std::string& name) {
+  const std::wstring full = fullKeyPath(keyPath);
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(root, full.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) {
+    return std::string();
+  }
+  const std::wstring wideName = fsutil::toNativePath(name);
+  DWORD type = 0;
+  DWORD bytes = 0;
+  long result = RegQueryValueExW(key, name.empty() ? nullptr : wideName.c_str(),
+                                 nullptr, &type, nullptr, &bytes);
+  if (result != ERROR_SUCCESS || type != REG_SZ || bytes == 0) {
+    RegCloseKey(key);
+    return std::string();
+  }
+  std::wstring buffer(bytes / sizeof(wchar_t), L'\0');
+  result = RegQueryValueExW(key, name.empty() ? nullptr : wideName.c_str(),
+                            nullptr, &type,
+                            reinterpret_cast<BYTE*>(&buffer[0]), &bytes);
+  RegCloseKey(key);
+  if (result != ERROR_SUCCESS) return std::string();
+  // 去掉结尾的 '\0'：REG_SZ 里一定有它，留着会让比较永远不等。
+  while (!buffer.empty() && buffer.back() == L'\0') buffer.pop_back();
+  return fsutil::toNativeUtf8(buffer);
 }
 
 #endif  // _WIN32
@@ -85,15 +119,16 @@ HKEY openKey(const std::string& keyPath, bool create, long* status,
 }  // namespace
 
 std::string writeString(const std::string& keyPath, const std::string& name,
-                        const std::string& value) {
+                        const std::string& value, Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
   (void)name;
   (void)value;
+  (void)scope;
   return "registry access is only supported on Windows";
 #else
   long status = 0;
-  HKEY key = openKey(keyPath, true, &status);
+  HKEY key = openKey(keyPath, true, &status, KEY_READ | KEY_WRITE, scope);
   if (key == nullptr) return systemErrorText(status);
 
   const std::wstring wideName = fsutil::toNativePath(name);
@@ -110,43 +145,31 @@ std::string writeString(const std::string& keyPath, const std::string& name,
 #endif
 }
 
-std::string readString(const std::string& keyPath, const std::string& name) {
+std::string readString(const std::string& keyPath, const std::string& name,
+                       Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
   (void)name;
+  (void)scope;
   return std::string();
 #else
-  long status = 0;
-  HKEY key = openKey(keyPath, false, &status);
-  if (key == nullptr) return std::string();
-
-  const std::wstring wideName = fsutil::toNativePath(name);
-  DWORD type = 0;
-  DWORD bytes = 0;
-  // 先问长度：值可能任意长，猜一个缓冲会被截断成空串。
-  long result = RegQueryValueExW(key, name.empty() ? nullptr : wideName.c_str(),
-                                 nullptr, &type, nullptr, &bytes);
-  if (result != ERROR_SUCCESS || type != REG_SZ || bytes == 0) {
-    RegCloseKey(key);
-    return std::string();
-  }
-
-  std::wstring buffer(bytes / sizeof(wchar_t), L'\0');
-  result = RegQueryValueExW(key, name.empty() ? nullptr : wideName.c_str(),
-                            nullptr, &type,
-                            reinterpret_cast<BYTE*>(&buffer[0]), &bytes);
-  RegCloseKey(key);
-  if (result != ERROR_SUCCESS) return std::string();
-
-  // 去掉结尾的 '\0'：REG_SZ 里一定有它，留着会让比较永远不等。
-  while (!buffer.empty() && buffer.back() == L'\0') buffer.pop_back();
-  return fsutil::toNativeUtf8(buffer);
+  // ── 默认只读 HKCU，不往 HKLM 兜底 ──
+  //
+  // 「读不到就落到 HKLM」看起来更像 HKCR 合并视图，但对 `os.fileassoc.query`
+  // 是错的：它回答的是「**我们**把 .7z 关联成了什么」，不是「这个系统上 .7z
+  // 最终归谁」。加了兜底之后，卸载完自己的关联，query 会读到别的程序（比如
+  // 机器上装的 HaoZip）在 HKLM 的登记，于是「卸载干净了吗」永远回答「没有」。
+  //
+  // 需要跨根键看的只有组件自己（它读菜单模型），那一段在 C++ 侧直接读两个
+  // 根键，与这里无关。
+  return readStringFrom(rootKey(scope), keyPath, name);
 #endif
 }
 
-std::string deleteKey(const std::string& keyPath) {
+std::string deleteKey(const std::string& keyPath, Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
+  (void)scope;
   return "registry access is only supported on Windows";
 #else
   // ── 两步删，缺一不可 ──
@@ -158,11 +181,12 @@ std::string deleteKey(const std::string& keyPath) {
   // 所以先递归清空，再删空壳。第一次删不存在时返回 ERROR_FILE_NOT_FOUND，
   // 那是「已经删干净了」，算成功。
   const std::wstring full = fullKeyPath(keyPath);
-  long result = RegDeleteTreeW(HKEY_CURRENT_USER, full.c_str());
+  const HKEY root = rootKey(scope);
+  long result = RegDeleteTreeW(root, full.c_str());
   if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
     return systemErrorText(result);
   }
-  result = RegDeleteKeyW(HKEY_CURRENT_USER, full.c_str());
+  result = RegDeleteKeyW(root, full.c_str());
   if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
     return systemErrorText(result);
   }
@@ -170,29 +194,33 @@ std::string deleteKey(const std::string& keyPath) {
 #endif
 }
 
-bool keyExists(const std::string& keyPath) {
+bool keyExists(const std::string& keyPath, Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
+  (void)scope;
   return false;
 #else
   long status = 0;
-  HKEY key = openKey(keyPath, false, &status);
+  HKEY key = openKey(keyPath, false, &status, KEY_READ, scope);
   if (key == nullptr) return false;
   RegCloseKey(key);
   return true;
 #endif
 }
 
-std::string deleteValue(const std::string& keyPath, const std::string& name) {
+std::string deleteValue(const std::string& keyPath, const std::string& name,
+                        Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
   (void)name;
+  (void)scope;
   return std::string();
 #else
   long status = 0;
   // 删值要 `KEY_SET_VALUE`：只读打开会拿到「拒绝访问」，而那条错误看起来
   // 像权限问题（实际上只是权限掩码没给够）。
-  HKEY key = openKey(keyPath, false, &status, KEY_READ | KEY_SET_VALUE);
+  HKEY key =
+      openKey(keyPath, false, &status, KEY_READ | KEY_SET_VALUE, scope);
   // 键不存在 = 那个值也不存在，算成功。这里**不能用** openKey(create=true)：
   // 那会把刚被删掉的键重新建出来，留下一个空壳。
   if (key == nullptr) {
@@ -210,13 +238,14 @@ std::string deleteValue(const std::string& keyPath, const std::string& name) {
 #endif
 }
 
-std::string deleteIfEmpty(const std::string& keyPath) {
+std::string deleteIfEmpty(const std::string& keyPath, Scope scope) {
 #if !defined(_WIN32)
   (void)keyPath;
+  (void)scope;
   return std::string();
 #else
   long status = 0;
-  HKEY key = openKey(keyPath, false, &status);
+  HKEY key = openKey(keyPath, false, &status, KEY_READ | KEY_WRITE, scope);
   // 不存在：什么都不用做，而且**不能**用 RegCreateKeyExW 去「确认」——
   // 那会把它建出来。
   if (key == nullptr) return std::string();
@@ -234,7 +263,7 @@ std::string deleteIfEmpty(const std::string& keyPath) {
 
   // 空了：删掉它自己。`deleteKey` 的两步删在这里只需要第二步，用同一个
   // 函数也不算错（`RegDeleteTreeW` 对一个空键是无操作）。
-  return deleteKey(keyPath);
+  return deleteKey(keyPath, scope);
 #endif
 }
 

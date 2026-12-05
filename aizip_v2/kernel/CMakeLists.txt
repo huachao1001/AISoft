@@ -13,10 +13,14 @@ project(aizip_kernel CXX C ASM_MASM)
 # 做成 DLL 之后，所有源文件是**同一个链接单元的成员**（不是从 .lib 里抽），
 # 注册对象自然保留，不需要任何 whole-archive 技巧。
 #
-# ── 为什么 7z 源码从 AiZip 目录引用 ──
+# ── 为什么 7z 源码放在 `third_party/7z`（本仓库内）──
 #
-# 7-Zip 是第三方源码，不属于 aizip_v2 的实现。复制一份会让「升级 7-Zip」
-# 变成两处改动，而漏改一处的症状是「两个程序对同一个包的行为不同」。
+# 它原本指向 `../../AiZip/third_party/7z`——那是上一代 AiZip（AiZip/ 目录）
+# 的源码树，而该目录已经废弃删除。第三方源码必须在**本仓库里**有一份：
+# 指向一个随时可能被删掉的兄弟目录，等于让「能不能构建」依赖仓库外的状态。
+#
+# 升级 7-Zip 时直接替换 `third_party/7z` 这一整棵树。仓库内只有这一处引用，
+# 不会再出现「两个程序对同一个包的行为不同」。
 if(NOT MSVC)
   message(FATAL_ERROR "AiZipKernel only builds with MSVC")
 endif()
@@ -28,12 +32,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 而这个 DLL 的句柄与字符串都只在内部产生与释放，边界上不传所有权。
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-set(AIZIP_7Z_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../AiZip/third_party/7z)
+set(AIZIP_7Z_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/7z)
 if(NOT EXISTS ${AIZIP_7Z_DIR}/build-cmake/sources.cmake)
   message(FATAL_ERROR "找不到 7-Zip 源码：${AIZIP_7Z_DIR}")
 endif()
 
-# 官方 dll 配方（Format7zF/Arc.mak）的对象清单，与 AiZip 共用同一份。
+# 官方 dll 配方（Format7zF/Arc.mak）的对象清单。
 include(${AIZIP_7Z_DIR}/build-cmake/sources.cmake)
 
 # 7-Zip 源码用官方旗标：/Gr 默认 __fastcall、/GR- 关 RTTI、/Gy /GF 体积优化。

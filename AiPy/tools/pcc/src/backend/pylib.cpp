@@ -86,6 +86,39 @@ bool parseManifest(const std::string& text, PylibManifest* manifest,
     }
   }
 
+  // payload：载荷文件表（模块 → [{role, path, triggerFunctions?}]）。
+  //
+  // 与 platform_files 分开：那张表是链接器输入，这张是「跟着产物走」的
+  // 文件（右键菜单组件这类必须由外部进程加载的 DLL）。
+  //
+  // `triggerFunctions` 可选：给了就表示「脚本真的调了其中某个函数才带这个
+  // 文件」。`os.shellmenu` 正是靠它把静态动词与动态组件分开的。
+  if (const JsonValue* table = root.get("payload")) {
+    if (table->isArray()) {
+      for (const JsonValue& item : table->items) {
+        if (!item.isObject()) continue;
+        PylibPayload payload;
+        payload.module = item.getString("module");
+        payload.role = item.getString("role");
+        payload.path = item.getString("path");
+        if (payload.module.empty() || payload.role.empty() ||
+            payload.path.empty()) {
+          continue;
+        }
+        if (const JsonValue* triggers = item.get("triggerFunctions")) {
+          if (triggers->isArray()) {
+            for (const JsonValue& name : triggers->items) {
+              if (name.isString() && !name.text.empty()) {
+                payload.triggerFunctions.push_back(name.text);
+              }
+            }
+          }
+        }
+        manifest->payloadFiles.push_back(std::move(payload));
+      }
+    }
+  }
+
   // modules：合并归档的模块表。
   //
   // 每个模块带自己的函数清单、裸名与子系统。缺字段就取归档级的值——
@@ -281,6 +314,25 @@ bool Pylib::extractFile(const std::string& role, const std::string& outputPath,
     return false;
   }
   if (size != nullptr) *size = data.size();
+  return true;
+}
+
+std::vector<PylibPayload> Pylib::payloadForModule(
+    const std::string& module) const {
+  std::vector<PylibPayload> out;
+  for (const PylibPayload& payload : manifest_.payloadFiles) {
+    if (payload.module == module) out.push_back(payload);
+  }
+  return out;
+}
+
+bool Pylib::readPayload(const std::string& storedPath,
+                        std::vector<std::uint8_t>* out,
+                        std::string* error) const {
+  if (!archive_.readFile(storedPath, out, error)) {
+    *error = path_ + ": " + *error;
+    return false;
+  }
   return true;
 }
 

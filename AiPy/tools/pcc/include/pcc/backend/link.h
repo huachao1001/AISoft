@@ -29,6 +29,14 @@ struct LinkResult {
   std::vector<std::string> libraries;       // 解出来的原生库路径
   std::vector<std::string> functions;       // 精确点名的函数（"模块.函数"）
   std::vector<std::string> symbols;         // 真实传给 /INCLUDE 的符号名
+  // 本次真的链进产物的模块名（含 `os.shellmenu` 这类点分名）。
+  //
+  // 为什么要它：`system.pylib` 里一个归档装十几个模块，而载荷文件（比如
+  // 右键菜单组件 DLL）只属于其中一个。`pcc --exe` 按这张清单筛选，没用
+  // 到的模块的载荷就不会被解到输出目录。
+  std::vector<std::string> modules;
+  // 本次链入的模块名 → 提供它的归档路径。调用方据此打开归档取载荷。
+  std::vector<std::pair<std::string, std::string>> moduleArchives;
 };
 
 // 按模块名找 `<module>.pylib`。先看 libraryDir 本身，再看 `lib/` 子目录

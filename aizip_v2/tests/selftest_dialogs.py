@@ -131,10 +131,27 @@ def main():
                            "volume", "password", "btnOk", "btnCancel"])
 
     # 切成 ZIP，扩展名必须跟着换。
-    dialog.format_group.checked_index = 0
-    dialog.on_format_changed(0)
+    #
+    # ── 必须「真的点一下」，不能直接调 on_format_changed ──
+    # 早先这里写的是 `dialog.on_format_changed(0)`——它绕过 RadioGroup，
+    # 直接调了那个函数，于是「用户点击单选钮时组的 on_change 根本不触发」
+    # 这个缺陷一直测不到。用户报的正是这个：换了格式，输出路径还是 .7z。
+    #
+    # 判据因此落在**点击之后**的 path 上，而不是「我调了那个函数之后」。
+    # overlay 模式下必须先把主窗口建出来：单选钮的 bounds 只有在 layout
+    # 之后才有值。
+    app.win.create_hidden()
+    app.win.layout()
+    zip_btn = dialog.root.find("fmtZip")
+    box = zip_btn.bounds
+    app.win.mouse_down(box[0] + 4, box[1] + 4)
+    app.win.mouse_up(box[0] + 4, box[1] + 4)
+    print("     checked after click:", dialog.format_group.checked_index)
     print("     path after zip:", dialog.path.text)
-    check("ext follows format", dialog.path.text.endswith(".zip"), True)
+    check("click changes checked_index",
+          dialog.format_group.checked_index, 0)
+    check("ext follows format (real click)",
+          dialog.path.text.endswith(".zip"), True)
 
     # 指定一个确定的目标路径，级别用「最大」（索引 5）。
     target = os.path.join(root, "out.zip")
@@ -216,6 +233,12 @@ def main():
     check("progress text vertically centered", text_mid,
           (bar[1] + bar[3]) // 2)
     check("progress cancel pinned to top", cancel_box[1], bar[1])
+    # ── 文字区不能钻到关闭按钮下面 ──
+    #
+    # 这条抓的正是「长文件名 / 长提示被 × 压住」。卡片宽 560、关闭按钮宽 46
+    # 贴右边，所以文字区的右边界必须止于按钮左边界之前。只查「控件在卡片内」
+    # 是发现不了的：被压住的文字仍然在卡片里。
+    check("progress text clear of close button", file_box[2] <= cancel_box[0], True)
     app.progress_dialog.close()
     check("progress closed", app.dialog_host.visible, False)
 

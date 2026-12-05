@@ -35,18 +35,16 @@ ACTION_EXTRACT_TO_FOLDER = "-extract-to-folder"
 
 # 卸载：撤销右键菜单与文件关联，然后退出，不开窗口。
 #
-# ── 为什么它也在这一层 ──
-# 它是安装器唯一能调到的入口（安装器的卸载路径只能通过 [config] 模块的
-# `AiSetupConfigRemove`，而那个模块最终就是起一个 `AiZip.exe --uninstall`）。
-# 与其它动作一样是「命令行约定」，所以和它们放在同一张表里。
+# ── 它现在有两个调用者 ──
+# 安装器卸载时按清单 `[uninstall]` 直接执行 `AiZip.exe --uninstall`；用户在
+# 命令行里也可以手敲。与其它动作一样是「命令行约定」，所以放在同一张表里。
 #
 # 前面用两个短横线：单横线那几个是**外壳**调用的历史开关（原版遗留），
 # 而这是给人/安装器写的，双横线才符合常见 CLI 习惯，一眼能看出不是文件路径。
 ACTION_UNINSTALL = "--uninstall"
 
-# 只写注册表、不建窗口的一次性动作。静默安装用它：安装器在无人值守的机器上
-# 不能启动一个需要人关的 GUI，所以配置模块带 AISETUP_CONFIG_INLINE 时改调
-# 这个动作，写完菜单与关联就退出。
+# 只写注册表、不建窗口的一次性动作。安装器的 `[commands]` 调它：无人值守
+# 的机器上不能启动一个需要人关的 GUI，所以这个动作写完菜单与关联就退出。
 ACTION_INSTALL_INTEGRATION = "--install-integration"
 
 ACTIONS = (ACTION_COMPRESS, ACTION_QUICK_ZIP, ACTION_EXTRACT,

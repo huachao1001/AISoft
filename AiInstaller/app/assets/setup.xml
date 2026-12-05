@@ -71,7 +71,10 @@
   <!-- ===== 第三页：完成 ===== -->
   <LinearLayout id="donePage" orientation="vertical" width="match" weight="1" spacing="10">
 
-    <TextView id="doneText" width="match" height="48" foreground="#202020"/>
+    <!-- 两行高：卸载时第二行会说明「重启过资源管理器」（见 install.py 的
+         show_done_page）。一行高会把那句话裁掉，而用户在结果页唯一能看到的
+         解释就是它。 -->
+    <TextView id="doneText" width="match" height="52" foreground="#202020"/>
 
     <View width="match" height="1" weight="1"/>
 

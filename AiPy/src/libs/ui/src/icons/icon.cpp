@@ -521,11 +521,28 @@ IconPtr Icon::fromResource(const std::string& name, std::string* error) {
 // 黄色文件夹）。它们是**多色**的，图标字体做不出来；而用户一眼认出「这是
 // 文件夹」靠的正是那个形状与颜色。取不到时（精简系统、shell 没初始化）
 // 自动退回单色字形——所以 `ui.icon("folder")` 在任何机器上都有东西可画。
+//
+// ── `file:` 前缀必须排在图片后缀判定之前 ──
+//
+// `file:` 后面跟的是**扩展名**，而扩展名常常本身就是一个图片后缀：
+// `ui.icon("file:.svg")` / `file:.png` / `file:.ico` / `file:.jpg`。
+// 早先这里先问 `hasImageSuffix(name)`，于是 `file:.svg` 被当成「资源名
+// 是 file:.svg 的一张图」，`loadIconResource` 去产物资源表里找不到、抛
+// 「产物里没有资源 'file:.svg'」。
+//
+// 症状是用户报的「压缩包里那个 .svg 条目整行是透明的、完全看不到」：
+// 异常发生在列表 `bind_view` 写第一项之前，整行一个字都没画出来。而状态栏
+// 的「1 个对象」是对的——统计与绘制读的不是同一步，所以看起来像「有个
+// 看不见的条目」。
+//
+// `file:` 是一个**明确的前缀意图**，它的语义与「用户自己提供的图片资源」
+// 没有任何交集，所以它必须先被认走。
 IconPtr Icon::create(const std::string& name, std::string* error) {
-  if (hasImageSuffix(name)) return loadIconResource(name, error);
+  const bool shellKind = name == "folder" || name == "document" ||
+                         (name.size() > 5 && name.compare(0, 5, "file:") == 0);
+  if (!shellKind && hasImageSuffix(name)) return loadIconResource(name, error);
 
-  if (name == "folder" || name == "document" ||
-      (name.size() > 5 && name.compare(0, 5, "file:") == 0)) {
+  if (shellKind) {
     const std::string kind = name == "document" ? "file" : name;
     // ── 为什么请求 256 而不是 32 ──
     //

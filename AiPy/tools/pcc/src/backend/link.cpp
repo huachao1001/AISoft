@@ -262,6 +262,10 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
   // 本平台（Windows `.lib`、Linux/macOS `.a`），否则它不把它当库。
   std::vector<std::string> used;
   std::map<std::string, std::string> usedArchives;
+  // 每个模块来自哪个归档：载荷文件要按模块名回归档里取。
+  //
+  // 顶层名（`os`）与点分名（`os.shellmenu`）都记：`modules` 里只有顶层名，
+  // 而 `grouped` 里才有完整模块名，两者合起来才是「本次真的链了哪些模块」。
   for (const std::string& module : modules) {
     // 先找 `<module>.pylib`，再问 `system.pylib` 的模块表——第三方库的
     // 路径与合并前一模一样，合并只给系统库多留了一条兜底。
@@ -271,6 +275,8 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
       *error = diag::missingLibrary(module, libraryDir);
       return false;
     }
+    result->modules.push_back(module);
+    result->moduleArchives.emplace_back(module, archive);
     // 同一个归档只解一次：合并包里九个模块共享一份 `.lib`，逐个模块各解
     // 一份会把同一批 obj 在命令行上重复九次（LNK4006，或者更糟：链接器
     // 默默接受但抽出了不该抽的成员）。
@@ -491,6 +497,20 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
       existing = extractedArchives.emplace(archive, libraryPath).first;
     }
     (void)existing;
+
+    // 完整模块名（点分名）也记一份：载荷文件是按 `os.shellmenu` 这种真名
+    // 归属的，而扩展表里只有顶层名 `os`。
+    bool known = false;
+    for (const std::string& name : result->modules) {
+      if (name == group.module) {
+        known = true;
+        break;
+      }
+    }
+    if (!known) {
+      result->modules.push_back(group.module);
+      result->moduleArchives.emplace_back(group.module, archive);
+    }
 
     const std::vector<std::string>& provided = info.functions;
     auto provides = [&provided](const std::string& function) {

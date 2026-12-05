@@ -125,6 +125,27 @@ bool isElevated() {
 #endif
 }
 
+bool canWriteMachineRegistry() {
+#if defined(_WIN32)
+  // 探针键放在 `HKLM\Software` 下：与卸载项、系统集成的落点同一个根，
+  // 权限要求一致。名字固定，写完立刻删——即使删失败也只是留一个空键，
+  // 不会有残留数据。
+  const wchar_t kProbe[] =
+      L"Software\\AiInstaller\\__write_probe_do_not_use";
+  HKEY key = nullptr;
+  const LSTATUS created = ::RegCreateKeyExW(
+      HKEY_LOCAL_MACHINE, kProbe, 0, nullptr, REG_OPTION_NON_VOLATILE,
+      KEY_WRITE, nullptr, &key, nullptr);
+  if (created != ERROR_SUCCESS) return false;
+  ::RegCloseKey(key);
+  // 删不掉不改变结论（写已经成功了）。空键留着也无害。
+  ::RegDeleteKeyW(HKEY_LOCAL_MACHINE, kProbe);
+  return true;
+#else
+  return false;
+#endif
+}
+
 bool relaunchElevated(const std::string& extraArgs) {
 #if defined(_WIN32)
   const std::wstring exe = detail::toWide(selfPath());

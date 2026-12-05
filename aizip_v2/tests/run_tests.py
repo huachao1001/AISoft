@@ -39,6 +39,7 @@ SELFTESTS = (
     'selftest_buttons',
     'selftest_open_large',
     'selftest_open_magic',
+    'selftest_codepage',
     'selftest_startup',
     'selftest_toolbar_icons',
     'selftest_show',
@@ -50,7 +51,59 @@ SELFTESTS = (
 # `selftest_iconcolor` 要一个「某个像素到底该是什么颜色」的真值，而本语言
 # 没有 zlib、解不了 PNG。所以真值在这里用 CPython 的 zlib 解出来写成文件，
 # 由那份自检读它再与 `ui.icon()` 的读数比。
-NEEDS_FIXTURE = ('selftest_iconcolor',)
+NEEDS_FIXTURE = ('selftest_iconcolor', 'selftest_codepage')
+
+
+def make_codepage_fixture(stage):
+    """造两份「条目名编码不同」的 zip，外加期望名字。
+
+    ── 为什么用 struct 手工拼 ──
+    `zipfile` 写出来的名字总是带 flag 0x800（UTF-8 标志），而这里要验的恰恰
+    是**没有标志**时怎么解。手工写中央目录与本地目录头，就能精确控制
+    「字节是什么编码」与「标志位有没有」这两件事。
+
+    ── 为什么必须两份 ──
+    只测 GBK 会诱导出一个「一律按 936 解」的错误修法——那对这份夹具是绿的，
+    却把开了 UTF-8 Beta 的 Windows 资源管理器压出来的包弄坏。两份一起才能
+    钉住「按坏字符数择优选代码页」这个正确行为。
+    """
+    import struct
+    import zlib
+
+    root = os.path.join(stage, 'fixture_codepage')
+    if not os.path.isdir(root):
+        os.makedirs(root)
+
+    names = ('中文文件名.txt', '测试目录/内部文件.txt')
+
+    def write_zip(path, encoding, utf8_flag):
+        payloads = [('hello ' + name).encode('utf-8') for name in names]
+        local = b''
+        central = b''
+        offset = 0
+        for name, body in zip(names, payloads):
+            raw = name.encode(encoding)
+            crc = zlib.crc32(body) & 0xFFFFFFFF
+            header = struct.pack('<IHHHHHIIIHH', 0x04034b50, 20, utf8_flag, 0, 0, 0,
+                                 crc, len(body), len(body), len(raw), 0)
+            local = local + header + raw + body
+            entry = struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 20, 20, utf8_flag,
+                                0, 0, 0, crc, len(body), len(body), len(raw), 0,
+                                0, 0, 0, 0, offset)
+            central = central + entry + raw
+            offset = offset + len(header) + len(raw) + len(body)
+        end = struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(names), len(names),
+                          len(central), len(local), 0)
+        handle = open(path, 'wb')
+        handle.write(local + central + end)
+        handle.close()
+
+    # GBK 字节、无标志：WinRAR / 旧工具 / 老系统的包就是这个样子。
+    write_zip(os.path.join(root, 'gbk.zip'), 'gbk', 0)
+    # UTF-8 字节、无标志：开了「UTF-8 Beta」的 Windows 资源管理器压出来就是这样。
+    write_zip(os.path.join(root, 'utf8_nomark.zip'), 'utf-8', 0)
+    print('  [fixture] codepage: gbk.zip / utf8_nomark.zip')
+    return True
 
 
 def make_icon_pixel_fixture(stage):
@@ -313,6 +366,8 @@ def main(argv):
     # 只有 iconcolor 需要——它要一张对得上的 PNG 真值。
     if 'selftest_iconcolor' in names:
         make_icon_pixel_fixture(stage)
+    if 'selftest_codepage' in names:
+        make_codepage_fixture(stage)
 
     results = []
     for name in names:

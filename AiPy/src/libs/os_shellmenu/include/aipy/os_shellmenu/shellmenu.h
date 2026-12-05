@@ -15,23 +15,22 @@
 // ── 为什么落在 `os.` 下 ──
 //
 // 它操作的是**操作系统外壳**（shell 的动作登记表），与 `os.fileassoc`
-// 是同一类东西：都在改 `HKCU\Software\Classes`，都在告诉资源管理器「遇到
+// 是同一类东西：都在改 `Software\Classes`，都在告诉资源管理器「遇到
 // 这种对象时把这条命令列出来」。`ui` 那边的菜单是应用自己画的像素，与
 // 这里没有交集——一条命令由 Explorer 启动，一个菜单由本进程绘制。
 //
-// ── 为什么用静态动词（注册表），不是 shell 扩展 DLL ──
+// ── 两条路：静态动词，与一个通用组件 ──
 //
-// 官方给「动态」菜单留的是 `IContextMenu` 扩展：一个进程内 DLL，由
-// Explorer 加载来问「现在要显示哪些项」。它能按内容变化，代价是必须写
-// 原生 DLL、按位数（32/64）各编一份、还要处理 Explorer 进程里的崩溃隔离。
+// 静态动词（`add` / `remove`）只写注册表，菜单文字在注册那一刻就定死，点了
+// 启动我们的 exe。要做「解压到 "a"」这种按文件名变的文案，只能用官方留的
+// `IContextMenu` 扩展——一个由资源管理器加载的进程内 DLL。AiPy 自带一份通用
+// 的（`shellmenu.dll`，见文件后半的组件部分），应用只需描述菜单长什么样。
 //
-// 本项目的交付模型是「一个 exe」，不往用户机器上装 DLL。所以只支持
-// **静态动词**：菜单项在注册那一刻就定下来，点了启动我们的 exe。要「按
-// 选中项变化」就注册多条，或者让程序启动后再判断。
+// ── 根键：静态动词 HKCU，组件 CLSID HKLM ──
 //
-// ── 只写 HKCU ──
-//
-// 与 `os.fileassoc` 同一条理由：写 HKLM 要管理员权限，装个应用不该弹 UAC。
+// 静态动词与 `os.fileassoc` 一样写 HKCU（写 HKLM 要管理员权限，装个应用
+// 不该弹 UAC）。组件的 CLSID 必须写 HKLM——Win11 的 Explorer 只从那里找
+// shellex 组件，而挂载键写回 HKCU（见 `registerComponent`）。
 //
 // ── 三个目标 ──
 //
@@ -134,6 +133,90 @@ std::vector<std::string> entriesOf(const std::string& target);
 
 // id 是否合法（见 `addEntry` 的约束）。合法返回空串。
 std::string validateId(const std::string& id);
+
+// ── 动态菜单组件（通用 IContextMenu DLL） ──
+//
+// 静态动词的文字在注册那一刻就定死，做不出「解压到 "a"」。要做动态文案只能
+// 往资源管理器里挂一个进程内 COM 组件——那是个 DLL，AiPy 已随 `system.pylib`
+// 携带一份通用的（`pcc --exe` 把它解到产物 exe 旁边）。
+//
+// 这里就是它的「配置端」：把菜单模型写进 `CLSID\{...}\Menu`（HKLM），把组件
+// 登记写进 `HKLM\Software\Classes\CLSID`，把挂载键写进
+// `HKCU\Software\Classes`。DLL 只读这些值来算文案，不含任何应用规则。
+//
+// 一项菜单的模型：
+//   label    菜单文字，可用占位符 `{stem}` / `{name}` / `{parent}` /
+//            `{target}` / `{path}`
+//   argument 追加在宿主 exe 后的参数（`-extract` 这类）
+//   when     "always"（默认）/ "singleArchive" / "notSingleArchive"
+//   separator 这一项后是否加分隔线（"1"/"0"）
+struct ComponentItem {
+  std::string label;
+  std::string argument;
+  std::string when;
+  bool separatorAfter = false;
+};
+
+// 组件的菜单模型（与应用无关的通用部分）。
+struct ComponentModel {
+  // 被当作压缩包的后缀（小写、带点）。决定 `singleArchive` 的判据。
+  std::vector<std::string> archiveExtensions;
+  // 双段后缀（`.tar.gz`），算主名时整段剥掉。
+  std::vector<std::string> doubleExtensions;
+  // 第一项：永远显示（「用爱压打开...」）。
+  std::string title;
+  std::string titleArgument;
+  bool titleSeparatorAfter = false;
+  // 其余项，按顺序。
+  std::vector<ComponentItem> items;
+
+  // ── 本应用的历史登记（升级时清掉） ──
+  //
+  // 组件是一份通用的，它不认识任何应用的 GUID；而「我上一版把菜单注册在
+  // 哪里」是应用自己的历史。所以由应用在模型里声明，注册时一并清理。
+  //
+  // 不清的后果：升级后右键里同时出现两份菜单（旧实现 + 新组件），文案还
+  // 几乎一样，用户看到的是「同一项重复了两遍」。
+  //
+  // `legacyClsids`：旧实现用过的 CLSID（只写 GUID，不带 `CLSID\` 前缀）。
+  // `legacyHandlerIds`：旧实现用过的 shellex 挂载键名（不带 `AIUI_` 前缀
+  // 时也照样能写，库不做任何拼接）。
+  // `legacyVerbIds`：旧版用 `os.shellmenu.add` 注册过的静态动词 id。
+  std::vector<std::string> legacyClsids;
+  std::vector<std::string> legacyHandlerIds;
+  std::vector<std::string> legacyVerbIds;
+};
+
+// 注册动态菜单组件。`hostExe` 是点菜单时要启动的程序；`dllPath` 是组件
+// DLL 的绝对路径（`pcc --exe` 会把它放到 exe 旁边）。
+//
+// CLSID 与菜单模型写 **HKLM**（Win11 的 Explorer 只在 `HKLM\...\CLSID` 里找
+// shellex 组件，写在 HKCU 时注册表查什么都对、菜单就是不出现），因此这一步
+// 需要管理员权限；失败原因会原样返回。挂载键
+// （`*\shellex\ContextMenuHandlers\...`）仍写 HKCU——HKLM 的挂载键会让所有
+// 用户都看到这一项，而 `AppPath` 指向的是装这个程序的那个用户的目录。
+//
+// 返回空串表示成功。
+std::string registerComponent(const std::string& hostExe,
+                              const std::string& dllPath,
+                              const ComponentModel& model);
+
+// 撤销动态菜单组件（幂等）。
+//
+// 带模型时一并清掉应用声明的历史登记（旧 CLSID、旧挂载键、旧静态动词）。
+// 卸载时用这一版——用户升级后卸载，旧实现那份登记还在，会留一项点了没
+// 反应的菜单。不带模型的那一版也保留：调用方没有旧登记信息时用它。
+std::string unregisterComponent();
+std::string unregisterComponent(const ComponentModel& model);
+
+// 组件是否已就绪：DLL 在、CLSID/AppPath/挂载键都指向当前 hostExe 与 dllPath。
+//
+// 只回答「路径对不对」。菜单模型变没变由 `registerComponent` 自己比摘要
+// （见它的第 0 步），所以主程序启动时可以直接调它，不必先用它挡一层。
+bool componentReady(const std::string& hostExe, const std::string& dllPath);
+
+// 组件 DLL 的固定文件名（与 CMake 里 `OUTPUT_NAME` 一致）。
+std::string componentDllName();
 
 }  // namespace os_shellmenu
 }  // namespace aipy

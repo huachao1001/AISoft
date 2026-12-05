@@ -607,6 +607,10 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os_shellmenu/src/fn_command.cpp
   src/libs/os_shellmenu/src/fn_icon.cpp
   src/libs/os_shellmenu/src/fn_entries.cpp
+  src/libs/os_shellmenu/src/shellmenu_component.cpp
+  src/libs/os_shellmenu/src/fn_register_component.cpp
+  src/libs/os_shellmenu/src/fn_unregister_component.cpp
+  src/libs/os_shellmenu/src/fn_component.cpp
   # os.dll：按函数表调用本机共享库（AiZipKernel 这类扁平 C ABI 的唯一通道）
   src/libs/os_dll/src/module.cpp
   src/libs/os_dll/src/dll_load.cpp
@@ -840,6 +844,88 @@ foreach(spec ${AIPY_SYSTEM_MODULE_SPECS})
   list(APPEND AIPY_SYSTEM_SPEC_FLAGS --module-spec ${spec})
 endforeach()
 
+# ── 右键菜单组件（进程内 COM DLL） ──
+#
+# `os.shellmenu` 的菜单要按「右键那一刻选中的文件名」算文案，而注册表静态
+# 动词做不到。能做的只有资源管理器进程内的 `IContextMenu` 扩展——那是一
+# 个 DLL，由 Explorer 加载，不能链接进 exe。
+#
+# 它不链 aipy：被 Explorer 加载时不该把整个语言运行时也拖进去（那会让每个
+# 右键都多几百 KB 的映射）。所以它自成一个独立的小 dll，只依赖系统库。
+#
+# 交付方式：打进 `system.pylib` 的载荷表，`pcc --exe` 链接完解到产物 exe
+# 旁边。用户看到的仍是「一个 exe + 一个 dll」，而不是「自己去找一份组件」。
+if(WIN32)
+  add_library(aipy_shellmenu_com SHARED
+    src/libs/os_shellmenu/src/shellmenu.cpp
+    src/libs/os_shellmenu/src/shellmenu.def)
+
+  target_compile_definitions(aipy_shellmenu_com PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(aipy_shellmenu_com PRIVATE
+    /O2 /Gy /utf-8 /W4 /permissive- /Zc:__cplusplus)
+  # .def 显式交给链接器，MSVC 才会按它导出 Dll* 入口。
+  # /MANIFEST:NO：资源管理器不需要清单，少一次加载。
+  target_link_options(aipy_shellmenu_com PRIVATE
+    "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/libs/os_shellmenu/src/shellmenu.def"
+    /OPT:REF /OPT:ICF /INCREMENTAL:NO /MANIFEST:NO)
+  target_link_libraries(aipy_shellmenu_com PRIVATE
+    shell32 shlwapi ole32 uuid advapi32 user32 gdi32)
+  set_target_properties(aipy_shellmenu_com PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "shellmenu"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+  # 验收探针：按资源管理器的方式加载组件、算出菜单、可以「点」一项。
+  #
+  # 只在构建/测试里编，不进交付物（`pcc --exe` 的链路没有它），所以不受
+  # 「打包不编译 C++」那条约束。放进构建目录是因为它验的是**组件**，而不是
+  # 脚本层能观察到的注册表状态。
+  add_executable(aipy_shellmenu_probe tests/tools/shellmenu_probe.cpp)
+  source_group("tests" FILES tests/tools/shellmenu_probe.cpp)
+  target_compile_definitions(aipy_shellmenu_probe PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(aipy_shellmenu_probe PRIVATE /utf-8 /W4 /permissive-)
+  target_link_libraries(aipy_shellmenu_probe PRIVATE
+    ole32 oleaut32 uuid shell32 shlwapi user32)
+
+  # 第二个探针：**外壳**会不会按注册表加载那个组件。
+  #
+  # 上面那个探针直接 LoadLibrary 手头的 dll，完全不看注册表；它能过而用户
+  # 右键里什么都没有。这一份走 `SHCreateDefaultContextMenu`，与 Explorer 弹
+  # 菜单是同一段代码——`clsid=HKCU` 修不好时只有它能报出来。
+  add_executable(aipy_shellmenu_shell_probe
+    tests/tools/shellmenu_shell_probe.cpp)
+  source_group("tests" FILES tests/tools/shellmenu_shell_probe.cpp)
+  target_compile_definitions(aipy_shellmenu_shell_probe PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(aipy_shellmenu_shell_probe PRIVATE
+    /utf-8 /W4 /permissive-)
+  target_link_libraries(aipy_shellmenu_shell_probe PRIVATE
+    ole32 oleaut32 uuid shell32 shlwapi user32)
+endif()
+
+# 载荷文件表：`--file 模块:角色=路径`。只给 `system.pylib` 用——它是唯一
+# 一个装系统模块的归档，而组件只服务 `os.shellmenu`。
+set(AIPY_SYSTEM_PAYLOAD_FLAGS)
+set(AIPY_SYSTEM_PAYLOAD_DEPS)
+if(WIN32)
+  # `@register_component,unregister_component,component`：只有脚本真的用到
+  # 动态菜单才带这个 dll。单纯用静态动词（`add` / `remove`）的程序只需要
+  # 注册表，多一个 165 KB 的 dll 是白带的——而那正是「一刀切」。
+  #
+  # 三个函数都要列：`unregister_component` 是卸载路径，`component` 是查
+  # 就绪状态。只列 `register_component` 的话，一个只做卸载的程序会因为
+  # 没链 `register_component` 而拿不到 dll，卸载时删不掉它。
+  list(APPEND AIPY_SYSTEM_PAYLOAD_FLAGS
+       --file "os.shellmenu:shellmenu@register_component,unregister_component,component=$<TARGET_FILE:aipy_shellmenu_com>")
+  # 组件重建后必须重新打进归档（否则升级后释放的还是旧组件），所以它要
+  # 进 DEPENDS——写成 custom target 依赖只保证顺序，不保证「文件变了就重跑」。
+  list(APPEND AIPY_SYSTEM_PAYLOAD_DEPS
+       $<TARGET_FILE:aipy_shellmenu_com>)
+  add_dependencies(aipy_pylib_system aipy_shellmenu_com)
+endif()
+
 add_custom_command(
   OUTPUT ${AIPY_SYSTEM_ARCHIVE}
   COMMAND ${AIPY_PYTHON}
@@ -848,10 +934,12 @@ add_custom_command(
           --library $<TARGET_FILE:aipy_pylib_system>
           --platform ${AIPY_PYLIB_PLATFORM}
           ${AIPY_SYSTEM_SPEC_FLAGS}
+          ${AIPY_SYSTEM_PAYLOAD_FLAGS}
           --output ${AIPY_SYSTEM_ARCHIVE}
   DEPENDS $<TARGET_FILE:aipy_pylib_system>
           ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
-  COMMENT "打包 system.pylib（九个系统模块）"
+          ${AIPY_SYSTEM_PAYLOAD_DEPS}
+  COMMENT "打包 system.pylib（系统模块）"
   VERBATIM)
 
 # 合并之前的**分库归档**必须从构建目录删掉。
@@ -1337,7 +1425,12 @@ if(AIPY_BUILD_TESTS)
                        $<TARGET_FILE_DIR:aipy_pylib_system>
                        # 第四个参数只有 os.dll 用：AiZipKernel.dll 所在目录。
                        # 其它库会忽略多余的位置参数。
-                       ${AIPY_AIZIP_KERNEL_DIR})
+                       ${AIPY_AIZIP_KERNEL_DIR}
+                       # 第五个参数只有 os.shellmenu 用：组件 COM 探针所在目录。
+                       # 那个目录里同时有两个探针——`aipy_shellmenu_probe`
+                       # 验组件本体（不看注册表），
+                       # `aipy_shellmenu_shell_probe` 验外壳会不会按登记加载它。
+                       $<TARGET_FILE_DIR:aipy_shellmenu_probe>)
     endforeach()
 
     # 每份示例的链接都是**恰好**按需的：字节码里的扩展表 == 产物注册节。

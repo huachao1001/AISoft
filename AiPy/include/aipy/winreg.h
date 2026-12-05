@@ -26,14 +26,15 @@
 // 各带一份、一起链进产物时 MSVC 的 COMDAT 折叠加会并成一个（实测零警告），
 // 与 `fsutil` 是同一条理由。
 //
-// ── 为什么只写 HKCU ──
+// ── 默认写 HKCU；需要全机登记时显式选 `Scope::perMachine` ──
 //
 // `HKEY_CLASSES_ROOT` 是 `HKLM\Software\Classes` 与 `HKCU\Software\Classes`
 // 的合并视图。往 HKLM 写需要管理员权限，而「装个应用」不该弹 UAC——那会把
 // 用户吓退，也会在企业环境里被策略拦掉。
 //
-// 只写 HKCU 的代价：只对当前用户生效，别的用户登录后要各自装一次。这是
+// 所以默认只写 HKCU：只对当前用户生效，别的用户登录后要各自装一次。这是
 // Windows 推荐的做法（Per-User Registration），也正是「谁装谁用」的定位。
+// 唯一的例外见下面 `Scope` 的注释——进程内 COM 组件必须写 HKLM。
 #pragma once
 
 #include <string>
@@ -41,18 +42,49 @@
 namespace aipy {
 namespace winreg {
 
+// 键注册在哪一棵树。默认 `perUser`（HKCU），与历史行为一致。
+//
+// ── 为什么需要这个开关 ──
+//
+// 类注册的两处用途对根键的要求不同：
+//
+// * `os.fileassoc` 与 `os.shellmenu` 的静态动词写 HKCU 就够——外壳读的是
+//   HKCR 合并视图，HKCU 侧的关联与 `*\shell\<id>` 都会被采纳。
+//
+// * **进程内 COM 组件（shellex handler）不行。** Win11 22H2 的外壳扩展加载器
+//   不在 `HKCU\Software\Classes\CLSID` 里找 shellex 组件的 CLSID，只认 HKLM。
+//   实测四组对照（同一个 dll，medium 与 high 两种完整性下结果一致）：
+//
+//       handler=HKCU clsid=HKCU  → 不加载
+//       handler=HKCU clsid=HKLM  → 加载
+//       handler=HKLM clsid=HKCU  → 不加载
+//       handler=HKLM clsid=HKLM  → 加载
+//
+//   症状是「注册表全对、菜单就是不出现」，而且没有任何报错。更麻烦的是
+//   `CoCreateInstance(CLSID)` 在 HKCU 下**是成功的**（通用 COM 激活读用户
+//   类登记），所以「COM 能创建」证明不了外壳会加载它。所以组件的 CLSID 必须
+//   落在 HKLM；写 HKLM 要管理员权限，调用方自己决定要不要提权。
+enum class Scope { perUser, perMachine };
+
 // 写一个字符串值（REG_SZ）。`name` 空串表示写键的默认值。
 // 成功返回空串，失败返回可读原因。
 std::string writeString(const std::string& keyPath, const std::string& name,
-                        const std::string& value);
+                        const std::string& value,
+                        Scope scope = Scope::perUser);
 
 // 读一个字符串值。不存在或类型不对时返回空串。
-std::string readString(const std::string& keyPath, const std::string& name);
+//
+// `scope` 决定去哪个根键读：默认 HKCU，`perMachine` 读 HKLM。**不做跨根键
+// 兜底**——「我们登记了什么」与「系统上这个键最终归谁」是两个问题，混在一起
+// 会让「卸载干净了吗」这类判断读到别人的登记。
+std::string readString(const std::string& keyPath, const std::string& name,
+                       Scope scope = Scope::perUser);
 
 // 递归删除一个键。键不存在也算成功（幂等）。
 //
 // `RegDeleteTreeW` 只删子键与值、**不删键自己**，所以这里两步删。见 `.cpp`。
-std::string deleteKey(const std::string& keyPath);
+std::string deleteKey(const std::string& keyPath,
+                      Scope scope = Scope::perUser);
 
 // 键存在但**没有任何子键也没有任何值**时删掉它；否则什么都不做。
 //
@@ -65,11 +97,12 @@ std::string deleteKey(const std::string& keyPath);
 //
 // 为什么不是「无条件递归删父键」：`*\shell` 下面可能真有系统或别的程序
 // 装的项。只有确认它空了才删，所以判据是「没有子键且没有值」。
-std::string deleteIfEmpty(const std::string& keyPath);
+std::string deleteIfEmpty(const std::string& keyPath,
+                          Scope scope = Scope::perUser);
 
 
 // 这个键存在吗。只读，不会像 `RegCreateKeyExW` 那样顺手造一个空壳。
-bool keyExists(const std::string& keyPath);
+bool keyExists(const std::string& keyPath, Scope scope = Scope::perUser);
 
 // 删掉键下的一个值。值不存在也算成功（幂等），键不存在也算成功。
 //
@@ -78,7 +111,8 @@ bool keyExists(const std::string& keyPath);
 // 空串，而外壳对空串与不存在通常有不同处理（`AppliesTo` 就是典型——空的
 // `AppliesTo` 会被当成「条件为空」而不是「没有条件」）。所以清掉必须真的
 // `RegDeleteValueW`。
-std::string deleteValue(const std::string& keyPath, const std::string& name);
+std::string deleteValue(const std::string& keyPath, const std::string& name,
+                        Scope scope = Scope::perUser);
 
 // 通知资源管理器「类注册变了」，让它丢掉缓存。
 //

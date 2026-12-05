@@ -17,7 +17,25 @@ namespace setup {
 
 // 当前 exe 的完整路径（走 GetModuleFileNameW，不依赖 argv[0]）。
 std::string selfPath();
+
+// 当前进程的令牌是否提权（`TokenElevation`）。
+//
+// ── 它不能回答「能不能写 HKLM」 ──
+//
+// `EnableLUA=0` 的机器上，一个没走 `runas` 的普通进程令牌也是 elevated，
+// `TokenIsElevated` 恒为 1。而 UAC 开启时，medium 完整性的进程虽然「不是
+// 管理员」，只要还带着管理员组也照样能写 HKLM。两种情况都让这个判断与
+// 「能不能写 HKLM」脱钩——所以它只该用来解释状态，不该当写权限的判据。
 bool isElevated();
+
+// 真的试着往 HKLM 写一个探针键再删掉，回答「这个进程能不能写全机注册表」。
+//
+// ── 为什么不用 isElevated() ──
+//
+// 同上：令牌提权与否不是「能写 HKLM」的充分必要条件。安装器需要的是后者
+// （全机安装要写卸载项与系统集成），只有真写一次才有确定答案。探针键在
+// `HKLM\Software` 下的一个固定名字，写完立刻删；删不掉也无害（空键）。
+bool canWriteMachineRegistry();
 
 // ── 安装包 ──
 
@@ -110,6 +128,35 @@ bool removeEmptyDirectory(const std::string& dir);
 
 bool deleteFileOnReboot(const std::string& path);
 bool replaceFileOnReboot(const std::string& staged, const std::string& target);
+
+// 删一个文件；被 explorer.exe 持有（右键菜单组件 DLL 会被它长期映射）时
+// 重启资源管理器再删。返回空串表示成功，非空是可读原因。
+//
+// ── 为什么要重启 explorer ──
+//
+// 进程内 shell 扩展的 dll 由 explorer 加载后可能长期留在它的地址空间里。
+// 卸载时 `DeleteFileW` 会报 ERROR_ACCESS_DENIED，于是「卸载完成、文件还在」：
+// 目录里留着一份还会被下次右键加载的组件，用户重装后跑的可能还是旧的那份。
+// 挂到重启时删除能「最终删掉」，但那要等一次重启，期间状态是骗人的。
+//
+// 所以这里识别占用者：是 explorer 就结束它（Windows 会自动拉起，这里也
+// 兜底拉一次），等进程退出、映射解除后再删。
+//
+// `restartExplorer` 为 false 时只尝试一次、不做重启（调用方自己知道不该惊动
+// 桌面）。
+//
+// 两个出参回答两件不同的事：
+//
+//   restarted      这次**结束过** explorer（任务栏会闪一下，调用方据此决定
+//                  要不要重扫一遍目录——重启那一刻所有 shell 扩展的句柄都放开了）
+//   shellRestored  调用结束时桌面是完好的（托盘窗口在）。结束 explorer 却没能
+//                  把它拉回来时这里是 false，界面必须提示用户，否则他面对的
+//                  是一片没有任务栏的空白桌面，而安装器还在说「卸载完成」。
+//
+// 两者不能合成一个 bool：结束 explorer 但拉起失败时，「重启过」是 true，
+// 「桌面回来了」是 false。混在一起会让调用方要么漏掉重扫，要么对用户撒谎。
+std::string removeFileForcing(const std::string& path, bool restartExplorer,
+                              bool* restarted, bool* shellRestored = nullptr);
 
 // 写一个 .cmd，在本进程退出后删掉 uninstall.exe，再按 createdDirs 收回空目录。
 bool scheduleSelfCleanup(const std::string& installDir,

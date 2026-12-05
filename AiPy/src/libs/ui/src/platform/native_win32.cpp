@@ -1322,6 +1322,38 @@ bool createWindow(Window* window) {
 
   window->setNativeHandle(handle);
   applyFrame(handle, window);
+  // ── 隐藏系统标题栏时，把「多出来的那一条」收回去 ──
+  //
+  // `AdjustWindowRectEx` 是按样式位算的：样式里有 `WS_CAPTION`，它就给窗口
+  // 多留一条标题栏的高度。而 `system_frame = False` 的窗口在
+  // `WM_NCCALCSIZE` 里又把标题栏那条还给了客户区——两边叠加，客户区比设计值
+  // 高出一条标题栏（实测设计 176、真实 207），内容被压在偏上的位置、底下
+  // 多出一片空白。
+  //
+  // 这里在窗口建好、边框已生效**之后**量一次真实差额，再把窗口缩回去。用
+  // `frameInsets` 而不是自己减 `SM_CYCAPTION`：左右下三条边在不同 DPI、
+  // 有无 `WS_THICKFRAME` 时厚度不同，只有问系统才准。
+  if (!window->systemFrame && !window->edgeless) {
+    int left = 0, top = 0, right = 0, bottom = 0;
+    frameInsets(handle, &left, &top, &right, &bottom);
+    // 边框实扣 = 左右(横) + 上下(纵)；客户区应当正好是设计值。
+    const int wantWidth = px(window->initialWidth, dpi);
+    const int wantHeight = px(window->initialHeight, dpi);
+    RECT current{};
+    GetWindowRect(handle, &current);
+    const int nowWidth = (current.right - current.left);
+    const int nowHeight = (current.bottom - current.top);
+    const int targetWidth = wantWidth + left + right;
+    const int targetHeight = wantHeight + top + bottom;
+    if (nowWidth != targetWidth || nowHeight != targetHeight) {
+      SetWindowPos(handle, nullptr, 0, 0, targetWidth, targetHeight,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      GetClientRect(handle, &client);
+      state->width = client.right - client.left;
+      state->height = client.bottom - client.top;
+      resizeOffscreen(state->offscreen, handle, state->width, state->height);
+    }
+  }
   // 图标要在显示之前设好：否则任务栏会先用 exe 的嵌入图标画一下，再换成
   // 我们这张，看得出闪。
   if (window->icon) setWindowIcon(handle, window->icon->platformHandle());
@@ -1442,10 +1474,21 @@ void applyFrame(void* handle, Window* window) {
   HWND hwnd = static_cast<HWND>(handle);
   const DWORD style = windowStyle(window);
   const DWORD current = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
-  if (current == style) return;
-  SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
-  // SWP_FRAMECHANGED 让系统重算非客户区并发一次 WM_NCCALCSIZE——那条消息
-  // 才是真正把标题栏划进客户区的地方。
+  if (current != style) {
+    SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
+  }
+  // ── 必须无条件发一次 SWP_FRAMECHANGED ──
+  //
+  // 早先这里写的是「样式相同就 return」。而 `system_frame = False` 通常在
+  // `createHidden()` 之前就设好了，`createWindow` 建窗时用的已经是无标题栏
+  // 的样式——于是这里判「没变」直接返回，`WM_NCCALCSIZE` 一次都没派发，
+  // 标题栏那条**没有被归还给客户区**。
+  //
+  // 症状：设了 `system_frame = False`，屏幕上却仍然顶着一条系统标题栏，
+  // 客户区高度恰好多出标题栏那么多（实测设计 176、实际 207）。只看样式位
+  // 看不出来——它确实是「无标题栏」的样式，问题在于系统还没按它重算一次。
+  //
+  // 代价是一次多余的 SetWindowPos：只在 setProperty/建窗时跑，可以接受。
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                    SWP_NOACTIVATE);

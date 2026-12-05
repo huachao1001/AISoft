@@ -48,6 +48,23 @@ struct PylibModule {
   std::string subsystem;
 };
 
+// 一个载荷文件（跟着产物走的非链接输入）。
+//
+// ── 为什么带 `triggerFunctions` ──
+//
+// 一个模块里可能混着两种能力：`os.shellmenu` 的静态动词（`add` / `remove`，
+// 只写注册表）不需要任何 dll，而动态菜单（`register_component`）需要那个
+// 进程内 COM 组件。只按模块名筛，用静态动词的程序也会多一个 dll。
+//
+// 所以载荷可以声明「只有脚本真的调了这几个函数之一时才带上」。空表示
+// 「只要模块被链接就带」——那是绝大多数载荷的语义，不必每个都写。
+struct PylibPayload {
+  std::string module;
+  std::string role;
+  std::string path;  // 归档内路径
+  std::vector<std::string> triggerFunctions;
+};
+
 // manifest.json 的内容。
 struct PylibManifest {
   std::string module;                 // 模块名，如 "threading"
@@ -89,6 +106,22 @@ struct PylibManifest {
   // `system.pylib` 在读取端是同一种东西——查找顺序是「先按模块名找文件，
   // 找不到再问合并包」，第三方库那条路完全没变。
   std::vector<PylibModule> modules;
+
+  // 载荷文件表：模块 → 角色 → 归档内路径。
+  //
+  // ── 为什么它与 `platform_files` 分开 ──
+  //
+  // `platform_files` 是**链接器输入**：那些文件会被解出来放到 link.exe 的
+  // 命令行上。载荷文件不参与链接——`os.shellmenu` 的右键菜单组件必须由
+  // 资源管理器 `LoadLibrary`，链进 exe 就失效了。它只是「要跟着产物走」，
+  // 所以 `pcc --exe` 链接完把它解到输出目录。
+  std::vector<PylibPayload> payloadFiles;
+
+  // ── 按模块名取载荷 ──
+  //
+  // 只回答「这个模块名下的载荷有哪些」，不管触发函数。调用方（`pcc --exe`）
+  // 把「本次真的链进来的函数」一起考虑，才能做到「没用动态菜单就不带 dll」。
+  std::vector<PylibPayload> payloadForModule(const std::string& module) const;
 
   // 按模块名取这个模块的属性。单模块包在名字匹配时把它自己填进来。
   // 找不到返回 false。
@@ -134,6 +167,13 @@ class Pylib {
   // 按角色解出文件。角色不存在时返回 false 并说明有哪些角色。
   bool extractFile(const std::string& role, const std::string& outputPath,
                    std::uint64_t* size, std::string* error) const;
+
+  // 某个模块名下的载荷。没有则返回空。
+  std::vector<PylibPayload> payloadForModule(const std::string& module) const;
+
+  // 按归档内路径取一份载荷文件的内容（解压后写进 out）。
+  bool readPayload(const std::string& storedPath,
+                   std::vector<std::uint8_t>* out, std::string* error) const;
 
   // 取出库自带的字节码（没有就返回 false）。
   bool readBytecode(std::vector<std::uint8_t>* out, std::string* error) const;

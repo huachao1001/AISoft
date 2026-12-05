@@ -123,6 +123,18 @@ LOCAL_OK = {
         'os.shellmenu.command 的实现，每次调用一次',
     'src/libs/os_shellmenu/src/shellmenu_query.cpp::entriesOf':
         'os.shellmenu.entries 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_query.cpp::iconOf':
+        'os.shellmenu.icon 的实现，每次调用一次',
+    # 动态菜单组件：注册/撤销/查询各一个入口，每次调用一次。它们与 add/
+    # remove 分处不同 obj，否则「只用静态动词」的产物也会拖进 COM 注册代码。
+    'src/libs/os_shellmenu/src/shellmenu_component.cpp::registerComponent':
+        'os.shellmenu.register_component 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_component.cpp::unregisterComponent':
+        'os.shellmenu.unregister_component 的实现，每次调用一次',
+    'src/libs/os_shellmenu/src/shellmenu_component.cpp::componentReady':
+        'os.shellmenu.component 的实现，每次启动一次',
+    'src/libs/os_shellmenu/src/shellmenu_component.cpp::componentDllName':
+        '组件文件名常量，三个入口各取一次',
     # fs.open 的三种写入模式共用 writeAll，readAll 只有加载路径用。
     # 见 fs 那组：它们都在 io.cpp 里，被 fn_open.cpp 跨 obj 调用。
     'src/libs/fs/src/io.cpp::readAll': '只有 fs.open 的加载路径用',
@@ -141,6 +153,7 @@ LOCAL_OK = {
     # 注意 `hitName` 与 `parseColor`：前者给脚本一个可打印的字符串，后者是
     # 属性赋值的颜色解析。两者都只在绑定层调一次，且都不是逐像素路径。
     'src/libs/ui/src/script/objects.cpp::unwrapView': '每个接收 view 的方法调一次',
+    'src/libs/ui/src/script/objects.cpp::unwrapWindow': '每个接收 window 的方法调一次',
     'src/libs/ui/src/script/objects.cpp::wrapView': '每次造控件/查找返回一次',
     'src/libs/ui/src/script/objects.cpp::wrapWindow': 'ui.window 调一次（一个进程一个窗口）',
     'src/libs/ui/src/script/objects.cpp::wrapPainter': '每次 on_paint 一次',
@@ -163,6 +176,7 @@ LOCAL_OK = {
     'src/libs/ui/src/platform/native_win32.cpp::runLoop': '每次 show() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::closeWindow': '每次 close() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::setTitle': '标题属性变化时一次',
+    'src/libs/ui/src/platform/native_win32.cpp::setEnabled': '启用/禁用窗口时一次（不随控件数变化）',
     'src/libs/ui/src/platform/native_win32.cpp::setTimer': '每次 after() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::killTimer': '每个定时器到点/取消一次',
     'src/libs/ui/src/platform/native_win32.cpp::toggleMaximize': '每次点最大化一次',

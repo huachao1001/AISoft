@@ -31,6 +31,13 @@ import src.launch as launch
 INSTANCE_NAME = "AIZip.SingleInstance"
 INBOX_DIR_NAME = "AiZip.inbox"
 
+# 空动作（「用爱压打开...」那一项的参数）在请求文件里的占位符。
+#
+# 空串没法直接写：请求文件的第二行是 `explicit`，留一个空行会让
+# `read_request` 把 action 读成下一个字段、路径整段丢失（见 write_request
+# 的注释）。这个字符串不可能是真实动作——所有动作都以 `-` 开头。
+EMPTY_ACTION = "<none>"
+
 # 每轮等这么久，够系统把同批进程拉起来。原版就是这个数。
 SETTLE_MS = 150
 # 上限：异常情况下不至于一直等。
@@ -107,9 +114,21 @@ def write_request(path, action, paths, explicit):
     双击压缩包 → 打开浏览；`-extract` → 问解到哪。不传的话，第二个进程的
     「打开包」请求会被收集者当成「解压」处理——用户双击一个 zip，屏幕上
     却弹出解压对话框。
+
+    ── 空动作必须写成占位符，不能留空行 ──
+    菜单第一项是「用爱压打开...」，它的参数**就是空串**（意思是「按后缀
+    推断 / 打开看看」）。早先这里直接 `write(action + "\\n")`，于是文件
+    第一行是空的；而 `read_request` 会过滤空行，整份请求因此**错位一行**：
+
+        写出:  "" / "0" / "C:\\a.zip"
+        读回:  action="0"  paths=[]        ← 路径全丢了
+
+    结果是主进程拿到一个「动作是 0、没有任何路径」的请求，走到
+    `paths[0]` 那一步时看到的是空列表——用户点「用爱压打开」或「压缩」，
+    屏幕上却弹出「这不是压缩文件」。判据必须是「读回与写出一字不差」。
     """
     handle = open(path, "w", "utf-8")
-    handle.write(action + "\n")
+    handle.write((action if action != "" else EMPTY_ACTION) + "\n")
     handle.write("1\n" if explicit else "0\n")
     for item in paths:
         handle.write(item + "\n")
@@ -148,7 +167,11 @@ def read_request(path):
             lines.append(stripped)
     if len(lines) < 2:
         return None
+    # 空动作写成了占位符（见 EMPTY_ACTION），读回来要还原成空串——上层
+    # 判「没有显式开关」用的正是 `action == ""`。
     action = lines[0]
+    if action == EMPTY_ACTION:
+        action = ""
     explicit = lines[1] == "1"
     paths = []
     for i in range(2, len(lines)):

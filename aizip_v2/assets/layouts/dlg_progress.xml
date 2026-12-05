@@ -1,54 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  进度对话框：一条大进度条 + 叠在上面的两行文字与关闭按钮。
+  进度对话框：一条铺满整块的进度条 + 叠在上面的两行文字 + 右上角关闭按钮。
 
   ── 为什么根是 FrameLayout ──
   进度条要铺满整块，文字与按钮叠在它上面。LinearLayout 会把子视图排队，
   叠不了。FrameLayout 的子视图按各自的 x/y 落位，正是这里要的。
 
-  ── 为什么没有标题栏 ──
-  原版就是这样：整窗就是一条进度条，靠深浅两色拉开对比。所以这个 overlay
-  不带卡片、不带圆角，直接铺在窗口内容之上。
--->
-<FrameLayout width="match" height="match" align="center">
+  ── 为什么这棵树既当「独立窗口」又当「overlay」 ──
+  `show_dialog` 首选独立窗口（`DIALOG_AS_WINDOW`），此时窗口就开成卡片的
+  大小，`mask` 被脚本藏起来——底下没有主界面可压暗。退到 overlay 时窗口
+  是整块主界面，`mask` 重新出现、负责挡住点击。两种模式共用一棵树，是因为
+  「进度框长什么样」跟「它挂在哪」是两件事。
 
-  <!-- 遮罩：进度期间不允许点到下面的东西 -->
+  ── 为什么没有系统标题栏 ──
+  整窗就是一条进度条，靠深浅两色拉开对比。标题栏由脚本关掉
+  （`win.system_frame = False`），窗口自上而下都是可拖的（根节点
+  `dragable="true"`）——用户要从任何位置拖动它，而不只是一条 30px 的边。
+-->
+<FrameLayout width="match" height="match" align="center" dragable="true">
+
+  <!-- 遮罩：只有 overlay 模式用得到，独立窗口时脚本会把它藏起来 -->
   <View id="mask" width="match" height="match" background="#66000000"/>
 
-  <FrameLayout width="560" height="176" background="#EEF2F8" borderRadius="6">
+  <FrameLayout id="card" width="560" height="176" background="#EEF2F8"
+               borderRadius="8" dragable="true">
 
-  <!-- 铺满整块的进度条：轨道极浅、填充稍深，文字叠在上面仍然清楚 -->
+    <!-- 铺满整块的进度条：轨道极浅、填充稍深，文字叠在上面仍然清楚 -->
     <ProgressBar id="bar" width="match" height="match" value="0" track_height="0"
                  track_color="#EDF2FB" fill_color="#BFD3F7"/>
 
-    <!-- 叠在进度条上的内容：左侧文字撑满余量，右侧关闭按钮 -->
-    <LinearLayout orientation="horizontal" width="match" height="match"
-                  paddingLeft="34">
+    <!-- 右上角关闭：与主窗口标题栏那个按钮同一规格（role="close"）。
+         role 补齐系统外观：透明底、悬停红底白叉、图标取自系统图标字体。
+         绝对落位（x/y）而不是排进文字那一列——它要贴右上角，且不该把
+         文字区挤窄。 -->
+    <Button id="btnCancel" role="close" width="46" height="32" x="514" y="0"/>
 
-      <!-- ── 文字块靠上下两个弹簧居中 ──
-           这一层必须是 `match` 高度：`align` 是「本容器怎么排自己的子项」，
-           不是「我这一块在父容器里怎么摆」，所以写在竖排容器上的
-           `align="center"` 只会影响它自己的子项（而子项都是 match 宽，
-           看不出效果）——文字于是贴着卡片顶边。用弹簧是唯一能同时保持
-           「文字居中、关闭按钮贴顶」的写法：父容器只有一个 crossAlign，
-           给不出逐子项的对齐。 -->
-      <LinearLayout orientation="vertical" weight="1" height="match"
-                    paddingRight="12">
+    <!-- 文字块：左侧，靠上下两个弹簧垂直居中。
+         这一层必须是 `match` 高度：`align` 是「本容器怎么排自己的子项」，
+         不是「我这一块在父容器里怎么摆」，所以写在竖排容器上的
+         `align="center"` 只会影响它自己的子项（而子项都是 match 宽，
+         看不出效果）——文字于是贴着卡片顶边。用弹簧是唯一能同时保持
+         「文字居中、关闭按钮贴顶」的写法。
 
-        <View weight="1" height="1"/>
+         ── paddingRight 为什么是 66 而不是 60 ──
+         关闭按钮占 x∈[514,560]、宽 46。文字区必须止于 514 之前，右侧才
+         不会被 × 压住。卡片宽 560，所以 paddingRight 至少要 46；再留 20
+         的视觉间隙就是 66。实测 60 时，长文件名（包内路径可以很长）的末
+         几个字会正好钻到关闭按钮下面。 -->
+    <LinearLayout orientation="vertical" width="match" height="match"
+                  paddingLeft="34" paddingRight="66">
 
-        <!-- 主行：动作 + 文件名 -->
-        <TextView id="file" width="match" height="46" bold="true" font_size="20"
-                  text_align="1"/>
-        <!-- 副行：百分比与大小 -->
-        <TextView id="detail" width="match" height="34" marginTop="8"
-                  font_size="14" text_align="1"/>
+      <View weight="1" height="1"/>
 
-        <View weight="1" height="1"/>
-      </LinearLayout>
+      <!-- 主行：动作 + 文件名 -->
+      <TextView id="file" width="match" height="46" bold="true" font_size="20"
+                text_align="1"/>
+      <!-- 副行：百分比与大小 -->
+      <TextView id="detail" width="match" height="34" marginTop="8"
+                font_size="14" text_align="1"/>
 
-      <Button id="btnCancel" icon="close" icon_placement="only" width="58"
-              height="52" icon_size="16"/>
+      <View weight="1" height="1"/>
     </LinearLayout>
 
   </FrameLayout>

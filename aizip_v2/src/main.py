@@ -512,7 +512,7 @@ class AiZipApp:
             self.progress_dialog = dialogs.ProgressDialog(self)
             self.message_dialog = dialogs.MessageDialog(self)
 
-    def show_dialog(self, dialog_root):
+    def show_dialog(self, dialog_root, progress):
         """把一份对话框显示出来。
 
         ── 默认走独立窗口 ──
@@ -533,9 +533,14 @@ class AiZipApp:
         的那份会让它继续参与命中测试——即使不可见也要遍历一遍，而更糟的是
         `find(id)` 可能摸到上一个对话框的控件。独立窗口那条路每次新建窗口，
         所以那棵树是新的；但 overlay 那条必须显式清。
+
+        ── `progress` 是干什么的 ──
+        只有进度框要关掉系统标题栏（它短命、自带 role="close"）。这个参数
+        必须由调用方显式传：本语言没有默认参数，而且「哪一份布局是进度框」
+        不该靠树里的 id 去猜。
         """
         if DIALOG_AS_WINDOW["on"]:
-            self.show_dialog_window(dialog_root)
+            self.show_dialog_window(dialog_root, progress)
             return
         self.dialog_host.clear()
         self.dialog_host.add(dialog_root)
@@ -544,7 +549,7 @@ class AiZipApp:
         self.win.layout()
         self.win.invalidate()
 
-    def show_dialog_window(self, dialog_root):
+    def show_dialog_window(self, dialog_root, progress):
         """把弹窗做成独立小窗：建窗、显示，但不进自己的消息循环。
 
         ── 为什么不能给它跑 `show()` ──
@@ -584,6 +589,16 @@ class AiZipApp:
         win.min_height = height
         win.resizable = False
         win.maximizable = False
+        # ── 进度框关掉系统标题栏 ──
+        #
+        # 它是一个「做完就自己消失」的短命窗口，系统标题栏（带 − □ ×）既占
+        # 一条高度，又和右上角那个 role="close" 重复。关掉之后布局根节点的
+        # `dragable` 让整块都能拖。
+        #
+        # 只对进度框这么做：四个参数框仍然要系统标题栏（用户可能想最小化、
+        # 想右键系统菜单），它们的设计尺寸也是按「带标题栏」量的。
+        if progress:
+            win.system_frame = False
         win.set_content(dialog_root)
         app_icon = ui.icon("aizip.ico")
         if app_icon is not None:
@@ -1444,7 +1459,7 @@ class AiZipApp:
 
     def package_title(self):
         if self.archive_path is None:
-            return "AiZip"
+            return "爱压"
         return util.archive_name(self.archive_path.replace("\\", "/"))
 
     # ── 打开 ──
@@ -1916,10 +1931,19 @@ def perform_pending(app):
       |---|---|
       | 打开一个包（双击/拖放/右键用爱压打开） | 要——他要浏览 |
       | 打不开（不是压缩文件） | 不要——只要那个提示 |
-      | `-compress`（弹参数框） | 要——确认后要浏览产物 |
-      | `-extract`（弹目录框） | 要——同上 |
+      | `-compress`（弹参数框） | 不要——框本身完成这次压缩 |
+      | `-extract`（弹目录框） | 不要——框本身完成这次解压 |
       | `-compress-zip` / `-extract-here` / `-extract-to-folder` | 不要——一键完成 |
       判据里没有「出错」这一栏：出错一律只弹提示，不要主界面。
+
+    ── 为什么两个「弹框」动作也不要主界面 ──
+    用户右键点「添加到压缩文件...」，意图是「让我选参数」，不是「打开爱压」。
+    主窗口这时只会成为一个挡在参数框旁边、与本次操作无关的窗口，用户还得
+    先关掉它。弹框自己是独立窗口、有自己的消息循环宿主（见 main 末尾的
+    `show_hidden`），完全不需要主界面陪着。
+
+    想看包里的内容，用户会在右键里点「用爱压打开...」——那是唯一该给主界面
+    的入口。
 
     ── 为什么五个动作要分开处理 ──
     它们对「要不要弹框」的判断完全不同：
@@ -1971,8 +1995,16 @@ def perform_pending(app):
             app.ensure_dialogs()
             app.message_dialog.open("找不到要压缩的文件")
             return False
+        # ── 只弹参数框，不露主窗口 ──
+        #
+        # 右键「添加到压缩文件...」的意图是「让我选参数」，不是「打开爱压」。
+        # 返回 True 会让主界面跟着出现：用户在资源管理器里点一下，屏幕上却
+        # 冒出一个和这次操作无关的浏览器窗口，还得先关掉它。
+        #
+        # 参数框自己就是一个完整窗口，能独立跑消息循环（见 main 末尾的
+        # `dialog_open` 分支），所以这里返回 False 就够了。
         app.begin_compress(sources)
-        return True
+        return False
 
     if action == launch.ACTION_QUICK_ZIP:
         sources = app.usable_sources(paths)
@@ -1994,10 +2026,16 @@ def perform_pending(app):
     if action == launch.ACTION_EXTRACT_TO_FOLDER:
         app.extract_to_folder(paths[0])
         return False
-    # `-extract`：弹目标目录框。确认之后用户要看着解出来的东西，所以要主界面。
+    # `-extract`：只弹目标目录框，不露主窗口。
+    #
+    # 用户的意图是「把它解到我要的地方」，选目录这件事由那个框自己完成。
+    # 早先这里返回 True，于是「解压到...」会先弹出一个主界面（还停在一个
+    # 空白的「拖放压缩包到这里」首页上），用户得先关掉它才看得见目录框。
+    #
+    # 解完之后是否要看内容，是用户下一步的事——他可以从菜单再点
+    # 「用爱压打开...」，那条路（`not explicit` 分支）才该给主窗口。
     if app.open_path(paths[0]):
         app.on_extract(None)
-        return True
     return False
 
 

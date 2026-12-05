@@ -62,7 +62,11 @@ def report(summary):
 
 
 def parse_args(argv, script):
-    """统一取三个位置参数：pcc、构建目录、.pylib 目录。"""
+    """统一取三个位置参数：pcc、构建目录、.pylib 目录。
+
+    多余的参数不在这里解释：它们只有特定库的测试用（`os.dll` 要内核目录、
+    `os.shellmenu` 要组件探针目录），由各自的脚本按 `argv[4:]` 自行取用。
+    """
     if len(argv) < 4:
         print('用法: %s <pcc.exe> <build 目录> <lib 目录>' % script,
               file=sys.stderr)

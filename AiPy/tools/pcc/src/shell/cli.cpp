@@ -392,6 +392,84 @@ std::vector<std::pair<std::string, std::string>> collectResources(
   return resources;
 }
 
+// 本次产物里有没有链进这几个函数中的任意一个。
+//
+// `linkResult.functions` 是 `模块.函数` 的形状（见 link.cpp 的
+// `result->functions.push_back(group.module + "." + function)`），所以这里
+// 拼出来逐个比即可，不需要再维护一张额外的集合。
+bool anyFunctionLinked(const LinkResult& linkResult,
+                       const std::string& module,
+                       const std::vector<std::string>& functions) {
+  for (const std::string& function : functions) {
+    const std::string qualified = module + "." + function;
+    for (const std::string& linked : linkResult.functions) {
+      if (linked == qualified) return true;
+    }
+  }
+  return false;
+}
+
+// 把本次真正需要的载荷文件解到输出目录。
+//
+// ── 为什么要看函数，而不只看模块 ──
+//
+// 一个模块里可能混着两种能力。`os.shellmenu` 的静态动词（`add`/`remove`）
+// 只写注册表，一行 dll 都不需要；动态菜单（`register_component`）必须带那个
+// 进程内 COM 组件。只按模块名筛，用静态动词的程序也会平白多一个 165 KB 的
+// dll——而那正是「一刀切全部打包」。
+//
+// 所以载荷可以声明 `triggerFunctions`：只有本次链进来的函数里有其中之一时
+// 才解它。没有声明就退回「模块被链接即带」，与改动之前一致。
+//
+// ── 为什么在这里而不是 `link` 里 ──
+//
+// 载荷文件不参与链接，它们的归宿是「exe 旁边」——那要等输出路径确定之后
+// 才知道。`relink` 只负责回答「哪些模块、哪些函数被链进来了」，落盘这一步
+// 跟着产物走。
+//
+// ── 失败只警告不中断 ──
+//
+// exe 本身已经可用（载荷只影响右键菜单这类可选功能）。为了一个拷贝失败
+// 丢掉整个打包结果，比少一个 dll 更难解释。
+void extractPayloads(const LinkResult& linkResult, const std::string& outDir,
+                     std::string* error) {
+  // 「模块.函数」→ 便于按模块查。`linkResult.functions` 就是这种形状。
+  std::vector<std::string> written;
+  for (const auto& entry : linkResult.moduleArchives) {
+    Pylib pylib;
+    std::string local;
+    if (!pylib.open(entry.second, &local)) {
+      if (error != nullptr) *error = local;
+      continue;
+    }
+    for (const PylibPayload& payload : pylib.payloadForModule(entry.first)) {
+      // 声明了触发函数就要求至少一个真的被链接进来。
+      if (!payload.triggerFunctions.empty() &&
+          !anyFunctionLinked(linkResult, payload.module,
+                             payload.triggerFunctions)) {
+        continue;
+      }
+      std::vector<std::uint8_t> bytes;
+      if (!pylib.readPayload(payload.path, &bytes, &local)) {
+        if (error != nullptr) *error = local;
+        continue;
+      }
+      const std::string name = baseName(payload.path);
+      // 多个归档提供同名载荷时只写一次（同一个 dll 被两个归档各带一份）。
+      bool duplicated = false;
+      for (const std::string& existing : written) {
+        if (existing == name) duplicated = true;
+      }
+      if (duplicated) continue;
+      if (writeFileBytes(joinPath(outDir, name), bytes)) {
+        written.push_back(name);
+      } else if (error != nullptr) {
+        *error = "cannot write " + joinPath(outDir, name);
+      }
+    }
+  }
+}
+
 int bundleMain(const std::string& source, const std::string& output,
                const std::string& buildDir, std::string libraryDir,
                const std::string& iconPath, const std::string& version,
@@ -500,6 +578,17 @@ int bundleMain(const std::string& source, const std::string& output,
   if (!bundleExecutable(relinked, bytecode, output, &size, &error, resources)) {
     std::fprintf(stderr, "%s\n", error.c_str());
     return 1;
+  }
+
+  // ── 载荷文件：解到产物 exe 旁边 ──
+  //
+  // 只解本次真的链进来的模块名下的那些（`os.shellmenu` 的右键菜单组件是
+  // 唯一一个）。顺序放在 bundle 之后：那一刻输出目录一定存在，且失败时
+  // 只留一句警告——exe 本身已经能跑。
+  extractPayloads(linkResult, dirName(absolutePath(output)), &error);
+  if (!error.empty()) {
+    std::fprintf(stderr, "warning: %s\n", error.c_str());
+    error.clear();
   }
   const std::uint64_t payload = fileSize(bytecode);
 

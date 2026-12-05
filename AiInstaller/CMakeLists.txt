@@ -111,6 +111,7 @@ add_library(aipy_pylib_setup STATIC
   ${SETUP_PYLIB_ROOT}/src/script_util.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_self_path.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_is_elevated.cpp
+  ${SETUP_PYLIB_ROOT}/src/fn_can_write_machine_registry.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_manifest.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_has_payload.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_package_file_size.cpp
@@ -139,6 +140,8 @@ add_library(aipy_pylib_setup STATIC
   ${SETUP_PYLIB_ROOT}/src/fn_remove_empty_dir.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_delete_on_reboot.cpp
   ${SETUP_PYLIB_ROOT}/src/fn_replace_on_reboot.cpp
+  ${SETUP_PYLIB_ROOT}/src/fn_remove_file_ex.cpp
+  ${SETUP_PYLIB_ROOT}/src/file_removal.cpp
 )
 
 target_include_directories(aipy_pylib_setup

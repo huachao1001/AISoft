@@ -166,6 +166,101 @@ struct ArchiveHandle {
 
 namespace {
 
+// ───────── 未标记代码页的条目名：UTF-8 Beta 模式的补救 ─────────
+//
+// ZIP 只在「名字确实是 UTF-8」时才置 flag 0x800。没置标志的名字，7-Zip 按
+// CP_OEMCP 解释。Windows 一旦打开「Beta: 使用 Unicode UTF-8 提供全球语言
+// 支持」，CP_OEMCP 就变成 65001——于是 GBK 名字被当成 UTF-8 解，非法字节
+// 全部退化成 U+FFFD（用户看到的乱码）。关掉该选项的机器上 CP_OEMCP 是 936，
+// 同一份包是正常的。
+//
+// 不能一律改成 936：那样「资源管理器在 UTF-8 模式下压出来的包」（UTF-8
+// 字节、同样没有标志）反而会坏。所以先按默认解一遍，**出现 U+FFFD 才说明
+// 默认代码页是错的**，那时再按 locale 的原生 ANSI 代码页重解一次，取坏字符
+// 更少的那次。普通机器（CP_OEMCP 本来就是 936）候选为空，行为一点不变。
+constexpr wchar_t kNameReplacement = 0xFFFD;
+
+int CountBadNameChars(const std::vector<ArchiveHandle::Entry>& entries) {
+  int bad = 0;
+  for (const auto& entry : entries) {
+    for (wchar_t ch : entry.path) {
+      if (ch == kNameReplacement) ++bad;
+    }
+  }
+  return bad;
+}
+
+// locale 原生 ANSI 代码页。读注册表数值或 GetACP 都不行：UTF-8 Beta 模式
+// 下后者已经被改成 65001，而这里要的正是「没开 Beta 时它该是什么」。
+UINT NativeAnsiCodePage() {
+  wchar_t buffer[16] = {};
+  const int written =
+      ::GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE, buffer, 16);
+  if (written <= 0) return 0;
+  return static_cast<UINT>(::wcstoul(buffer, nullptr, 10));
+}
+
+z7::ISetProperties* QuerySetProperties(z7::IInArchive* archive) {
+  z7::ISetProperties* props = nullptr;
+  if (archive->QueryInterface(z7::kIidISetProperties,
+                              reinterpret_cast<void**>(&props)) != S_OK) {
+    return nullptr;
+  }
+  return props;
+}
+
+bool ForceNameCodePage(z7::IInArchive* archive, UINT codePage) {
+  z7::ISetProperties* props = QuerySetProperties(archive);
+  if (props == nullptr) return false;
+  const wchar_t* names[1] = {L"cp"};
+  PROPVARIANT value;
+  ::PropVariantInit(&value);
+  value.vt = VT_UI4;
+  value.ulVal = codePage;
+  const HRESULT hr = props->SetProperties(names, &value, 1);
+  ::PropVariantClear(&value);
+  props->Release();
+  return hr == S_OK;
+}
+
+// 传空属性表即「回到默认」：ZipHandler 的 SetProperties 会先 InitMethodProps()
+// 把 _forceCodePage 清回 false，再因为 numProps == 0 直接返回。
+void ResetNameCodePage(z7::IInArchive* archive) {
+  z7::ISetProperties* props = QuerySetProperties(archive);
+  if (props == nullptr) return;
+  props->SetProperties(nullptr, nullptr, 0);
+  props->Release();
+}
+
+// 枚举全部条目，返回名字里 U+FFFD 的个数（0 表示这份代码页看起来是对的）。
+int ReadEntries(z7::IInArchive* opened, const std::wstring& fallbackName,
+                std::vector<ArchiveHandle::Entry>* out) {
+  out->clear();
+  uint32_t count = 0;
+  if (opened->GetNumberOfItems(&count) != S_OK) return -1;
+  out->reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    ArchiveHandle::Entry entry;
+    entry.path = GetStringProp(opened, i, z7::kpidPath);
+    if (entry.path.empty()) entry.path = GetStringProp(opened, i, z7::kpidName);
+    if (entry.path.empty() && !fallbackName.empty()) entry.path = fallbackName;
+    if (entry.path.empty()) continue;
+    entry.isDir = GetBoolProp(opened, i, z7::kpidIsDir);
+    entry.encrypted = GetBoolProp(opened, i, z7::kpidEncrypted);
+    GetUInt64Prop(opened, i, z7::kpidSize, &entry.size);
+    GetUInt64Prop(opened, i, z7::kpidPackSize, &entry.packSize);
+    entry.hasMtime = GetMTimeProp(opened, i, &entry.modifiedMillis);
+    entry.method = GetStringProp(opened, i, z7::kpidMethod);
+    uint64_t crc = 0;
+    if (GetUInt64Prop(opened, i, z7::kpidCRC, &crc)) {
+      entry.crc = static_cast<uint32_t>(crc);
+      entry.hasCrc = true;
+    }
+    out->push_back(std::move(entry));
+  }
+  return CountBadNameChars(*out);
+}
+
 // 打开阶段的回调：只为让 7z 的头部加密能要口令。
 class OpenCallback final : public z7::IArchiveOpenCallback {
  public:
@@ -1015,12 +1110,50 @@ int aizip_open(const wchar_t* path, const wchar_t* password, void** outArchive) 
     if (!::IsEqualGUID(guid, candidates[0])) candidates.push_back(guid);
   }
 
-  uint64_t size = kutil::FileSize(filePath);
-  if (volumePaths.size() > 1) {
-    size = 0;
-    for (const std::wstring& volume : volumePaths) size += kutil::FileSize(volume);
+  // ── RAR4 / RAR5 按**文件头**区分，别靠 handler 挨个试 ──
+  //
+  // 两者签名前 7 字节相同（`Rar!\x1a\x07`），只有第 8 字节不同：RAR4 是
+  // `0x00`、RAR5 是 `0x01`。而不论把哪个排在前面，另一个都会白白走一遍
+  // `FindSignatureInStream`。
+  //
+  // 这里直接读那 8 个字节定序。读不到（打不开、文件太短）时保持扩展名的
+  // 猜测，让下层给出真正的错误。
+  if (candidates[0] == z7::kClsidRar) {
+    uint8_t head[8] = {};
+    bool isRar5 = false;
+    if (handle->stream->Seek(0, STREAM_SEEK_SET, nullptr) == S_OK) {
+      uint32_t processed = 0;
+      if (handle->stream->Read(head, sizeof(head), &processed) == S_OK &&
+          processed == sizeof(head)) {
+        isRar5 = (head[7] == 0x01);
+      }
+    }
+    if (isRar5) {
+      // 把 RAR5 挪到最前，RAR4 顺延：命中第一个就停下，不再试后者。
+      candidates[0] = z7::kClsidRar5;
+      for (std::size_t i = 1; i < candidates.size(); ++i) {
+        if (candidates[i] == z7::kClsidRar5) {
+          candidates[i] = z7::kClsidRar;
+          break;
+        }
+      }
+    }
   }
-  const uint64_t maxCheck = size > 0 ? size : (1ull << 23);
+
+  // ── 签名搜索上限：1 MB，**不是整个文件** ──
+  //
+  // 这个参数是 `IInArchive::Open` 的 `maxCheckStartPosition`：允许 handler
+  // 从文件头往后找多远来定位自己的格式签名。早先传的是文件大小，症状是
+  // 「打开 1.4 GB 的 rar 要两三秒」。
+  //
+  // 机理：认不出签名的 handler 会调 `FindSignatureInStream`，那条循环一直
+  // 读到 `limit`——传 1.4 GB 就等于把整个文件读一遍（1 MB 一批）。上面那段
+  // 按文件头定序是第一道保险，这里是第二道：任何格式猜错时都不再扫全文件。
+  //
+  // 7-Zip 自己用的是 `1 << 20`（见 NsisIn 里 `proc > (1 << 20)` 直接放弃），
+  // 足够覆盖「文件头前面有一点垃圾」的真实场景。压缩包的签名不可能离文件
+  // 头一兆以上——那种文件本来也就不是这个格式。
+  const uint64_t maxCheck = 1ull << 20;
 
   z7::IInArchive* opened = nullptr;
   GUID openedClsid = {};
@@ -1054,35 +1187,41 @@ int aizip_open(const wchar_t* path, const wchar_t* password, void** outArchive) 
   handle->hasHandlerClsid = true;
   handle->password = usedPassword;
 
-  uint32_t count = 0;
-  if (opened->GetNumberOfItems(&count) != S_OK) {
+  // 有些格式（bzip2、xz、lzma）本身不保存文件名，条目属性里没有 kpidPath。
+  // 官方 7-Zip 用「包主名去扩展名」当文件名，这里保持一致。
+  const std::wstring fallbackName = kutil::FileStem(kutil::BaseName(filePath));
+
+  // ── 先按 7-Zip 的默认判断解一遍 ──
+  //
+  // 这一遍就是修复前的行为：带 UTF-8 标志的包、CP_OEMCP 本来就是 936 的机器
+  // 上，它给出的就是正确名字，下面那条补救分支根本不会进入。
+  int badChars = ReadEntries(opened, fallbackName, &handle->entries);
+  if (badChars < 0) {
     delete handle;
     SetError(L"读取压缩包目录失败");
     return 0;
   }
 
-  // 有些格式（bzip2、xz、lzma）本身不保存文件名，条目属性里没有 kpidPath。
-  // 官方 7-Zip 用「包主名去扩展名」当文件名，这里保持一致。
-  const std::wstring fallbackName = kutil::FileStem(kutil::BaseName(filePath));
-  handle->entries.reserve(count);
-  for (uint32_t i = 0; i < count; ++i) {
-    ArchiveHandle::Entry entry;
-    entry.path = GetStringProp(opened, i, z7::kpidPath);
-    if (entry.path.empty()) entry.path = GetStringProp(opened, i, z7::kpidName);
-    if (entry.path.empty() && !fallbackName.empty()) entry.path = fallbackName;
-    if (entry.path.empty()) continue;
-    entry.isDir = GetBoolProp(opened, i, z7::kpidIsDir);
-    entry.encrypted = GetBoolProp(opened, i, z7::kpidEncrypted);
-    GetUInt64Prop(opened, i, z7::kpidSize, &entry.size);
-    GetUInt64Prop(opened, i, z7::kpidPackSize, &entry.packSize);
-    entry.hasMtime = GetMTimeProp(opened, i, &entry.modifiedMillis);
-    entry.method = GetStringProp(opened, i, z7::kpidMethod);
-    uint64_t crc = 0;
-    if (GetUInt64Prop(opened, i, z7::kpidCRC, &crc)) {
-      entry.crc = static_cast<uint32_t>(crc);
-      entry.hasCrc = true;
+  // ── 有 U+FFFD 才做代码页补救 ──
+  //
+  // 只对 ZIP 这类「名字由 handler 现场解码」的容器有效：它们取 kpidPath 时
+  // 才调 GetUnicodeString(..., _forceCodePage, _specifiedCodePage)，所以
+  // Open 之后再 SetProperties 也来得及。7z 自己的名字是 UTF-16，永远不含
+  // U+FFFD，天然跳过。
+  if (badChars > 0) {
+    const UINT nativeCodePage = NativeAnsiCodePage();
+    if (nativeCodePage != 0 && nativeCodePage != CP_UTF8 &&
+        ForceNameCodePage(opened, nativeCodePage)) {
+      std::vector<ArchiveHandle::Entry> retry;
+      const int retryBad = ReadEntries(opened, fallbackName, &retry);
+      // 只在「确实变好」时采纳；否则留用默认那一遍，避免把本来只是文件名
+      // 里真的带 U+FFFD 的包弄坏。
+      if (retryBad >= 0 && retryBad < badChars) {
+        handle->entries.swap(retry);
+        badChars = retryBad;
+      }
+      ResetNameCodePage(opened);
     }
-    handle->entries.push_back(std::move(entry));
   }
 
   *outArchive = handle;

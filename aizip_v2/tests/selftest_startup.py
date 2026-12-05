@@ -121,12 +121,22 @@ def main():
     check("quick-zip wants main", wants, False)
     check("quick-zip main hidden", visible, False)
 
-    print("── 要参数框的动作：要主界面（确认后要浏览结果）──")
-    # `-compress` 只弹参数框，不改主窗口状态；这里只断言「它不自己决定
-    # 关闭主界面」。真正点确定之后的行为由 selftest_dialogs 覆盖。
+    print("── 要参数框的动作：只弹框，不露主界面 ──")
+    # 用户点「添加到压缩文件...」要的是「让我选参数」，不是「打开爱压」。
+    # 早先这里断言 True（主界面跟着出现），结果是屏幕上多出一个与本次操作
+    # 无关的浏览器窗口，用户还得先关掉它。
+    #
+    # 仍要弹框：`dialog` 为真，主流程末尾会走 `show_hidden()` 给它跑消息循环。
     wants, visible, dialog = run_case(launch.ACTION_COMPRESS, [src], True)
-    check("compress wants main", wants, True)
+    check("compress wants main", wants, False)
+    check("compress main hidden", visible, False)
     check("compress shows dialog", dialog, True)
+
+    print("── 要目录框的动作：同样只弹框 ──")
+    wants, visible, dialog = run_case(launch.ACTION_EXTRACT, [archive], True)
+    check("extract wants main", wants, False)
+    check("extract main hidden", visible, False)
+    check("extract shows dialog", dialog, True)
 
     print("done")
 

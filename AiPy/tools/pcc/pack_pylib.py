@@ -1,4 +1,4 @@
-"""构建期打 .pylib：ZIP（deflate）里放 manifest + 静态库 + 可选字节码。
+﻿"""构建期打 .pylib：ZIP（deflate）里放 manifest + 静态库 + 可选字节码。
 
 为什么写包用 Python 而读包用 C++：
   - 写包只在构建期发生，那时一定有 Python，`zipfile` 直接可用
@@ -223,6 +223,16 @@ def main(argv):
     parser.add_argument('--no-functions', action='store_true',
                         help='skip the symbol scan. core.pylib has no script '
                              'functions, so scanning it would only cost time')
+    parser.add_argument('--file', action='append', default=[],
+                        metavar='MODULE:ROLE[@func,...]=PATH',
+                        help='extra payload file (not a library) owned by a '
+                             'module: shipped inside the archive and extracted '
+                             'next to the packed exe only when that module is '
+                             'used. Optional @func list narrows it further: '
+                             'only when one of those functions is linked. '
+                             'Repeatable. Example: '
+                             '--file os.shellmenu:shellmenu@register_component'
+                             '=D:\\x\\shellmenu.dll')
     parser.add_argument('--module-spec', action='append', default=[],
                         help='one module inside a merged archive, written as '
                              'name[:symbol_prefix[:subsystem]]. Repeat for each '
@@ -301,6 +311,49 @@ def main(argv):
             files.append(('lib/%s/%s%s' % (options.platform, role, suffix),
                           path))
 
+    # ── 载荷文件：不是库，但必须随产物落到 exe 旁边 ──
+    #
+    # `os.shellmenu` 的右键菜单组件是一个进程内 COM DLL：它由资源管理器
+    # 加载，因此不能链接进 exe。它又必须「随产物走」，否则拿到 exe 的人
+    # 还得再找一份 DLL。把它塞进 `.pylib`（构建期产物 = 交付形态）之后，
+    # `pcc --exe` 链接完顺手解到输出目录，用户看到的就是「exe + 一个 dll」。
+    #
+    # 载荷归**模块 + 触发函数**所有：一个 dll 只服务某个模块的某几个函数。
+    # `system.pylib` 里装着十几个模块，而 `os.shellmenu` 一个模块里又混着
+    # 「静态动词（不需要 dll）」与「动态菜单（需要 dll）」两种用法——只按
+    # 模块判，用静态动词的程序也会多出一个 dll。
+    #
+    # 规格形状：MODULE:ROLE[@func1,func2]=PATH。`@` 之后是可选的触发函数，
+    # 只有脚本真的调了其中之一才带这个文件；省略就退回「模块被链接即带」。
+    payload_files = []
+    for spec in options.file:
+        head, separator, source = spec.partition('=')
+        module_name, colon, role_and_trigger = head.partition(':')
+        module_name = module_name.strip()
+        role, at, trigger_text = role_and_trigger.partition('@')
+        role = role.strip()
+        # 触发函数写成 `模块前缀去掉` 的短名（`register_component`），与
+        # manifest 的 `functions` 同一套名字。也可以写带点的全名，这里统一
+        # 去掉模块前缀，后面拼回去。
+        triggers = []
+        if at:
+            for raw in trigger_text.split(','):
+                name = raw.strip()
+                prefix = module_name + '.'
+                if name.startswith(prefix):
+                    name = name[len(prefix):]
+                if name:
+                    triggers.append(name)
+        if not separator or not module_name or not role or not source.strip():
+            raise SystemExit('--file needs MODULE:ROLE[@func,...]=PATH, got %r'
+                             % spec)
+        if not os.path.isfile(source):
+            raise SystemExit('--file: no such file: %s' % source)
+        # 归档内用「角色 + 原文件名」。角色名稳定（脚本按它找），原文件名
+        # 决定落盘后叫什么——`.dll` 才会被 `LoadLibrary` 当成模块加载。
+        stored = 'files/%s/%s' % (role, os.path.basename(source))
+        payload_files.append((module_name, role, stored, source, triggers))
+
     manifest = {
         'module': options.module,
         'formatVersion': MANIFEST_FORMAT_VERSION,
@@ -312,6 +365,16 @@ def main(argv):
         # 不写这个字段，好让旧读取端不受影响。
         'bare_names': bare_names,
     }
+    # 载荷文件表：模块 → [{role, path}]。读取端（pcc --exe）只解「本次
+    # 链进来的模块」名下的那些，所以没用 shellmenu 的程序不会多一个 dll。
+    if payload_files:
+        payload_table = []
+        for module_name, role, stored, _source, triggers in payload_files:
+            entry = {'module': module_name, 'role': role, 'path': stored}
+            if triggers:
+                entry['triggerFunctions'] = triggers
+            payload_table.append(entry)
+        manifest['payload'] = payload_table
     # 合并归档的模块表。有了它，一个包可以回答「我提供哪些模块、每个模块
     # 有哪些函数、各自要什么子系统」。没有它的包（绝大多数第三方库）仍然
     # 走单模块形态：`module` 字段就是唯一答案。
@@ -339,9 +402,16 @@ def main(argv):
                          json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         for stored_path, source in files:
             archive.write(source, stored_path)
+        for _module, _role, stored, source, _triggers in payload_files:
+            archive.write(source, stored)
         if options.bytecode:
             archive.write(options.bytecode,
                           'bytecode/%s.bc' % options.module)
+
+    if payload_files:
+        print('  payload: %s'
+              % ', '.join('%s <- %s' % (role, os.path.basename(stored))
+                          for _m, role, stored, _, _t in payload_files))
 
     if options.no_functions:
         print('%s -> %s [%s] (%d files: %s)'

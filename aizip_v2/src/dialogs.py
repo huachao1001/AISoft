@@ -116,7 +116,7 @@ class CompressDialog:
         self.path.text = os.path.join(base_dir, stem + "." + self.extension())
         self.volume.text = ""
         self.password.text = ""
-        self.app.show_dialog(self.root)
+        self.app.show_dialog(self.root, False)
 
     def format_value(self):
         index = self.format_group.checked_index
@@ -218,7 +218,7 @@ class ExtractDialog:
     def open(self, default_dir, on_done):
         self.target.text = default_dir
         self.on_done = on_done
-        self.app.show_dialog(self.root)
+        self.app.show_dialog(self.root, False)
 
     def on_browse(self, event):
         self.app.set_status("当前版本请直接编辑目标路径")
@@ -262,7 +262,7 @@ class InputDialog:
         self.edit.text = initial
         self.edit.password = is_password
         self.on_done = on_done
-        self.app.show_dialog(self.root)
+        self.app.show_dialog(self.root, False)
 
     def on_ok(self, event):
         text = self.edit.text
@@ -297,7 +297,7 @@ class MessageDialog:
 
     def open(self, text):
         self.message.text = text
-        self.app.show_dialog(self.root)
+        self.app.show_dialog(self.root, False)
 
     def on_ok(self, event):
         self.app.hide_dialog()
@@ -328,7 +328,7 @@ class ProgressDialog:
         self.file.text = ""
         self.detail.text = ""
         self.bar.value = 0
-        self.app.show_dialog(self.root)
+        self.app.show_dialog(self.root, True)
 
     def update(self, done, total, name):
         """刷新一帧。
