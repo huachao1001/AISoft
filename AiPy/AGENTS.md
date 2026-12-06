@@ -106,14 +106,15 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 **它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
 `src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
-现有十五个：
+现有十六个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
 | `src/libs/threading` | `threading` | 线程 |
 | `src/libs/fs` | `fs` | 文件对象、`open` / `input`（裸名） |
-| `src/libs/os` | `os` | 目录与文件系统操作 |
+| `src/libs/os` | `os` | 目录与文件系统操作；安装/部署所需的系统动作（进程、提权、收尾、选盘、消息框） |
 | `src/libs/os_path` | `os.path` | 路径查询 |
+| `src/libs/os_registry` | `os.registry` | 注册表：读写字符串值、删整棵子树、判存在 |
 | `src/libs/time` | `time` | 时间与格式化 |
 | `src/libs/json` | `json` | 数据交换 |
 | `src/libs/archive` | `archive` | 块压缩（XPRESS_HUFF）、`bytes` 的小端定长整数 |
@@ -125,6 +126,23 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/os_shellmenu` | `os.shellmenu` | 资源管理器右键菜单加项 |
 | `src/libs/os_filedialog` | `os.filedialog` | 系统文件对话框、资源管理器定位 |
 | `src/libs/ui` | `ui` | 属性驱动的自绘界面（View 树 + 原生窗口） |
+
+**`os.registry` 为什么存在**：`os.fileassoc` 与 `os.shellmenu` 各自只要几个固定
+的键路径，而通用的「按任意路径读写注册表」不属于它们中的任何一个。安装器是这类
+调用方的第一个：它要按清单写的显示名建卸载项、要判断某个条目落在 HKLM 还是
+HKCU。放在 `os.` 下而不是新开一个顶层名字，判据与托盘、文件关联同一条——它操作的
+是操作系统，不是语言能力。
+
+**它与 `src/winreg.cpp` 不是一回事**：那个是 `HKCU\Software\Classes` 下的专用
+工具（`os.fileassoc` 与 `os.shellmenu` 共用），只认那几个键路径。`os.registry`
+是通用的 `RegCreateKeyExW` / `RegSetValueExW` / `RegDeleteTreeW` 包装，根键由调用
+方给。
+
+**`os` 里那批安装/部署动作**（`remove_force` / `move_on_reboot` /
+`cleanup_script` / `relaunch_elevated` / `default_install_dir` / `message` /
+`exit` / `run` / `launch` / `elevated` / `rmdir`）是同一个判据：它们都是「碰
+Win32 的通用动作」，不含任何安装器的业务知识。安装器脚本只按顺序调用它们；
+换成别的部署工具（更新器、绿色版解压器）同样能用。
 
 **路径/换行/错误描述的共用层不在这个目录里**，它在 `src/fsutil.cpp` +
 `include/aipy/fsutil.h`。判据就是上面那一行：`src/libs/` 下每个目录都是一个

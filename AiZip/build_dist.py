@@ -53,17 +53,30 @@ def find_pcc():
 
 
 def find_packer():
-    """找 aiinstaller_pack.exe（AiInstaller 的打包器）。
+    """找 AiInstaller 的打包器（`aiinstaller_pack.py`）。
 
-    发布形态是它与 AiSetup.exe 并排放在 `AiInstaller/dist/`，所以只找那一个
-    目录就够；`--installer` 由打包器自己补成同目录的 AiSetup.exe。
+    ── 为什么它是脚本、不是 exe ──
+    AiInstaller 已经零 C++：打包器在构建机上跑，那里一定有解释器。所以这里
+    找的是 `.py`，用当前解释器去调它——`subprocess` 直接执行 `.py` 会报
+    `WinError 193`（不是有效的 Win32 应用程序）。
     """
     from_env = os.environ.get('AIINSTALLER_PACK', '')
     if from_env and os.path.exists(from_env):
         return from_env
     candidate = os.path.abspath(
-        os.path.join(ROOT, '..', 'AiInstaller', 'dist', 'aiinstaller_pack.exe'))
+        os.path.join(ROOT, '..', 'AiInstaller', 'dist', 'aiinstaller_pack.py'))
     return candidate if os.path.exists(candidate) else ''
+
+
+def packer_command(packer, arguments):
+    """拼出「用解释器跑打包脚本」的命令行。
+
+    `packer` 已经是 `.py`（见 find_packer），所以前面要带上 `sys.executable`。
+    写成单独一个函数而不是内联：以后打包器若真做成 exe，只改这一处。
+    """
+    if packer.lower().endswith('.py'):
+        return [sys.executable, packer] + list(arguments)
+    return [packer] + list(arguments)
 
 
 def build_setup(dist, packer):
@@ -101,17 +114,23 @@ def build_setup(dist, packer):
     shutil.copy2(manifest, os.path.join(stage, 'setup.ini'))
 
     output = os.path.join(dist, 'AiZipSetup.exe')
-    command = [packer, '--root', stage, '--out', output]
+    arguments = ['--root', stage, '--out', output]
     # 安装包自己的 exe 图标与程序图标一致，用户在资源管理器里一眼认得出。
     icon = os.path.join(ROOT, 'assets', 'aizip.ico')
     if os.path.exists(icon):
-        command = command + ['--icon', icon]
-    result = subprocess.run(command, capture_output=True, text=True)
+        arguments = arguments + ['--icon', icon]
+    result = subprocess.run(packer_command(packer, arguments),
+                            capture_output=True, text=True,
+                            encoding='utf-8', errors='replace')
     if result.returncode != 0:
         print('  打包安装包失败：')
         print(result.stdout)
         print(result.stderr)
         return False
+    # ── 安装器要跟安装包放在一起吗 ──
+    #
+    # 不要。`AiSetup.exe` 是打包时用的**输入**，已经打进 `AiZipSetup.exe` 里
+    # 了；把它也放进 dist 等于让用户多拿一个能装别的东西的通用安装器。
     return True
 
 
@@ -179,13 +198,13 @@ def main():
     # ── 安装包 ──
     #
     # 用 AiInstaller 的打包器合成：清单 + dist 里的成品，产出一个自带安装器
-    # 的 exe。打包器与 AiSetup.exe 并排放在 AiInstaller\dist\，所以它自己
-    # 就能找到安装器本体，这里只给软件包目录与产物路径。
+    # 的 exe。打包器是 Python 脚本（AiInstaller 零 C++），`--installer` 缺省
+    # 指向 AiInstaller\build\AiSetup.exe，所以这里只给软件包目录与产物路径。
     #
     # 失败只警告不中断：dist 里的程序本身是可用的，安装包只是交付形态之一。
     packer = find_packer()
     if packer == '':
-        print('提示：找不到 aiinstaller_pack.exe（先构建 AiInstaller），未生成安装包。')
+        print('提示：找不到 aiinstaller_pack.py（先构建 AiInstaller），未生成安装包。')
     elif not build_setup(dist, packer):
         print('提示：未能生成 AiZipSetup.exe，其余产物已就绪。')
 

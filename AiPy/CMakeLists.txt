@@ -545,6 +545,17 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os/src/fn_makedirs.cpp
   src/libs/os/src/fn_remove.cpp
   src/libs/os/src/fn_rename.cpp
+  src/libs/os/src/fn_rmdir.cpp
+  src/libs/os/src/fn_run.cpp
+  src/libs/os/src/fn_launch.cpp
+  src/libs/os/src/fn_remove_force.cpp
+  src/libs/os/src/fn_move_on_reboot.cpp
+  src/libs/os/src/fn_cleanup_script.cpp
+  src/libs/os/src/fn_elevated.cpp
+  src/libs/os/src/fn_relaunch_elevated.cpp
+  src/libs/os/src/fn_message.cpp
+  src/libs/os/src/fn_exit.cpp
+  src/libs/os/src/fn_default_install_dir.cpp
   # os.path：路径查询（模块名带点，符号前缀是 os_path）
   src/libs/os_path/src/module.cpp
   src/libs/os_path/src/fn_exists.cpp
@@ -585,6 +596,13 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/sys/src/module.cpp
   src/libs/sys/src/fn_argv.cpp
   src/libs/sys/src/fn_executable.cpp
+  # os.registry：通用注册表读写（HKLM / HKCU，任意相对路径）
+  src/libs/os_registry/src/module.cpp
+  src/libs/os_registry/src/support.cpp
+  src/libs/os_registry/src/fn_write_text.cpp
+  src/libs/os_registry/src/fn_read_text.cpp
+  src/libs/os_registry/src/fn_delete_tree.cpp
+  src/libs/os_registry/src/fn_exists.cpp
   # os.fileassoc：关联文件默认打开
   src/libs/os_fileassoc/src/module.cpp
   src/libs/os_fileassoc/src/assoc_paths.cpp
@@ -1002,6 +1020,7 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "json:json:"
   "archive:archive:"
   "sys:sys:"
+  "os.registry:os_registry:"
   "os.fileassoc:os_fileassoc:"
   "os.tray:os_tray:gui"
   "os.shellmenu:os_shellmenu:"
@@ -1604,7 +1623,7 @@ if(AIPY_BUILD_TESTS)
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
         fs os os.path time json archive sys threading os.tray os.fileassoc
-        os.shellmenu os.filedialog os.dll custom ui archive7z)
+        os.shellmenu os.filedialog os.dll custom ui archive7z os.registry)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})

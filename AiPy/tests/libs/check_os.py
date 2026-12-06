@@ -78,6 +78,96 @@ entries.sort()
 print("sorted " + str(entries))
 '''
 
+# ── 部署/安装类动作 ──
+#
+# 这批函数（rmdir / run / launch / message / exit / remove_force …）是给安装器
+# 一类程序用的通用系统动作，没有 CPython 对应物。这里只验**能验的那部分**：
+# 返回值约定与「真的做了什么」，不验它弹出的东西长什么样——消息框与 UAC 在
+# 自动化里点不动，而它们是否正确由图上的行为决定，脚本层验不到。
+
+RMDIR = '''import os
+
+# 建一棵树，删空目录，再删非空目录（必须失败）。
+os.makedirs("t/a/b")
+print("empty:" + str(os.rmdir("t/a/b")))
+print("gone:" + str(os.path.exists("t/a/b")))
+with open("t/a/keep.txt", "w") as handle:
+    handle.write("x")
+print("nonempty:" + str(os.rmdir("t/a")))
+print("still:" + str(os.path.exists("t/a")))
+# 不存在：不删任何东西，也不失败（调用方常常对它没把握）。
+print("missing:" + str(os.rmdir("t/nope")))
+'''
+
+RMDIR_EXPECTED = '''empty:True
+gone:False
+nonempty:False
+still:True
+missing:False
+'''
+
+RUN = '''import os
+
+# 裸文件名走 PATH（CreateProcessW 的 lpApplicationName 不查 PATH，库要自己补）。
+print("ok:" + str(os.run("cmd.exe", "/c exit 0", ".")))
+print("code:" + str(os.run("cmd.exe", "/c exit 7", ".")))
+# 找不到的可执行文件：-1；启动失败：-2。两者分开，调用方能说清原因。
+print("missing:" + str(os.run("aipy_no_such_program_xyz.exe", "", ".")))
+'''
+
+RUN_EXPECTED = '''ok:0
+code:7
+missing:-1
+'''
+
+EXIT = '''import os
+
+print("before")
+os.exit(3, "诊断信息")
+print("after")
+'''
+
+EXIT_EXPECTED = '''before
+'''
+
+REMOVE_FORCE = '''import os
+import os.path
+
+with open("victim.txt", "w") as handle:
+    handle.write("x")
+result = os.remove_force("victim.txt", False)
+print("error:" + repr(result[0]))
+print("restarted:" + str(result[1]))
+print("shell:" + str(result[2]))
+print("gone:" + str(os.path.exists("victim.txt")))
+# 已经不在的文件：删除按成功处理（幂等），卸载时那条路径可能早被用户删了。
+again = os.remove_force("victim.txt", False)
+print("again_error:" + repr(again[0]))
+'''
+
+REMOVE_FORCE_EXPECTED = '''error:''
+restarted:False
+shell:True
+gone:False
+again_error:''
+'''
+
+MESSAGE_AND_DEFAULT_DIR = '''import os
+
+# 默认安装目录：只认固定盘、非系统盘优先。这条断言不写死盘符（本机是哪几个
+# 盘由机器决定），只验「返回的是绝对路径且以子目录结尾」。
+here = os.default_install_dir("AiPy\\\\Probe")
+print("absolute:" + str(len(here) > 2 and here[1] == ":"))
+print("tail:" + str(here.lower().endswith("aipy\\\\probe")))
+# elevated 只返回布尔，不弹任何东西。
+print("elevated_type:" + str(os.elevated() == True or os.elevated() == False))
+'''
+
+MESSAGE_AND_DEFAULT_DIR_EXPECTED = '''absolute:True
+tail:True
+elevated_type:True
+'''
+
 
 def main(argv):
     parsed = libtest.parse_args(argv, 'check_os.py')
@@ -110,11 +200,49 @@ def main(argv):
                            build_dir, lib_dir, cwd=work)
 
         print()
+        print('── 部署/安装类动作 ──')
+        libtest.check_case(pcc, scratch, 'rmdir 只删空目录', 'rmdir', RMDIR,
+                           RMDIR_EXPECTED, build_dir, lib_dir, cwd=work)
+        libtest.check_case(pcc, scratch, 'run 的退出码与失败码', 'run', RUN,
+                           RUN_EXPECTED, build_dir, lib_dir, cwd=work)
+        libtest.check_case(pcc, scratch, 'remove_force 的返回值三元组',
+                           'remove_force', REMOVE_FORCE,
+                           REMOVE_FORCE_EXPECTED, build_dir, lib_dir, cwd=work)
+        libtest.check_case(pcc, scratch, '默认安装目录与 elevated',
+                           'default_dir', MESSAGE_AND_DEFAULT_DIR,
+                           MESSAGE_AND_DEFAULT_DIR_EXPECTED,
+                           build_dir, lib_dir, cwd=work)
+
+        # exit 要独占一条：它真的结束进程，混在别的用例里会截断输出。
+        script = libtest.write_script(scratch, 'exit_probe', EXIT)
+        exe = os.path.join(scratch, 'exit_probe.exe')
+        built = libtest.build_exe(pcc, script, exe, build_dir, lib_dir)
+        if built.returncode != 0:
+            libtest.check('exit 探针打包', False,
+                          built.stderr.strip() or built.stdout.strip())
+        else:
+            code, out, err = libtest.run_exe(exe)
+            libtest.check('exit(3) 结束进程并写 stderr',
+                          code == 3 and out == EXIT_EXPECTED
+                          and '诊断信息' in err,
+                          'rc=%r out=%r err=%r' % (code, out, err))
+
+        print()
         print('── 函数级按需：每个函数单独一个探针 ──')
         probes = [
             ('listdir', 'import os\nprint(len(os.listdir(".")) >= 0)\n'),
             ('makedirs', 'import os\nprint(os.makedirs("probe_dir"))\n'),
             ('remove', 'import os\nprint(os.remove("aipy_no_such_file.txt"))\n'),
+            ('rmdir', 'import os\nprint(os.rmdir("probe_dir"))\n'),
+            ('run', 'import os\nprint(os.run("cmd.exe", "/c exit 0", "."))\n'),
+            ('launch', 'import os\nprint(os.launch("cmd.exe", "/c exit 0", "."))\n'),
+            ('remove_force', 'import os\n'
+                             'print(len(os.remove_force("nope.txt", False)))\n'),
+            ('move_on_reboot', 'import os\n'
+                               'print(os.move_on_reboot("nope.txt", ""))\n'),
+            ('elevated', 'import os\nprint(os.elevated())\n'),
+            ('default_install_dir', 'import os\n'
+                                    'print(len(os.default_install_dir("x")) > 0)\n'),
         ]
         for name, source in probes:
             script = libtest.write_script(scratch, 'only_' + name, source)
