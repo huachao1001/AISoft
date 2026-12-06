@@ -102,7 +102,30 @@ with OPEN(path5) as f:
 
 path6b = DIR + "/seekbin.txt"
 
-# ── 6. seek / tell（对拍用字节偏移：文本模式的 tell 值两边无法一致）──
+# ── 6. 二进制模式：read 返回 bytes，逐字节可切片、可拼接 ──
+#
+# 这一组与 CPython 逐行对拍：两边都是 bytes、下标都是 0..255 的整数、
+# 切片拼接写回磁盘逐字节相同。安装包解析依赖这条——它要按字节读
+# magic / u32 / u64，并在中间插入一段数据。历史上 `read()` 固定返回 str，
+# `len` 因此是 UTF-8 字符数而非字节数，症状是「整文件复制正确、中间插一段
+# 就坏」，极难定位。
+header("binary")
+pathbin = DIR + "/bytes.bin"
+with OPEN(pathbin, "wb") as f:
+    f.write(b"\\x00\\x01\\xffMZ")
+with OPEN(pathbin, "rb") as f:
+    blob = f.read()
+print("bytes_type " + str(type(blob)))
+print("bytes_len " + str(len(blob)))
+print("bytes_head " + str(blob[0]) + "," + str(blob[2]) + "," + str(blob[3]) + "," + str(blob[4]))
+print("bytes_slice " + str(len(blob[1:3])))
+with OPEN(DIR + "/bytes2.bin", "wb") as f:
+    f.write(blob[0:2] + b"XY" + blob[2:])
+with OPEN(DIR + "/bytes2.bin", "rb") as f:
+    again = f.read()
+print("bytes_joined " + str(len(again)) + " " + str(again == blob[0:2] + b"XY" + blob[2:]))
+
+# ── 7. seek / tell（对拍用字节偏移：文本模式的 tell 值两边无法一致）──
 header("seek")
 with OPEN(path6b, "w") as f:
     f.write("abc")

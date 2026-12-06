@@ -131,7 +131,11 @@ def check_library_boundary():
     base = os.path.join(ROOT, 'src', 'libs')
     if not os.path.isdir(base):
         return failures
-    for dirpath, _, filenames in os.walk(base):
+    for dirpath, dirs, filenames in os.walk(base):
+        # `third_party/` 是冻结的上游源码树（目前只有 7-Zip）。它不属于
+        # 本项目，扫描它只会把上游的 `Window` / `Registry` 之类误报成本项目
+        # 越界——那会让「升级 7-Zip」变成「先改上游代码」。
+        dirs[:] = [d for d in dirs if d != 'third_party']
         rel_dir = os.path.relpath(dirpath, ROOT).replace('\\', '/')
         owns_ui_names = (rel_dir == SELF_DEFINED_UI_LIBRARY or
                          rel_dir.startswith(SELF_DEFINED_UI_LIBRARY + '/'))
@@ -197,7 +201,6 @@ def check_no_pyui_include():
                         failures.append('%s: include 了 %s'
                                         % (rel, name_included))
     return failures
-
 
 # ── 「每个控件都是自绘的」──
 #

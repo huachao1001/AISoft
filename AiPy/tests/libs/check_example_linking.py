@@ -82,6 +82,45 @@ def bare_name_map(lib_dir):
     return mapping
 
 
+def whole_archive_functions(lib_dir):
+    """整库链接的库：`{模块: {函数, ...}}`。
+
+    ── 为什么这条判据必须先问 manifest ──
+
+    「调什么链什么」在按函数抽取的库上是对的：`/INCLUDE` 点名一个符号，
+    只有一个 `.obj` 被抽出来。而整库链接（`/WHOLEARCHIVE`）按**库文件**
+    生效——脚本调 `archive7z.version` 一个函数，产物里也会出现全部六个。
+
+    那不是退化，是「格式 handler 靠全局对象注册，那些对象没人引用」的
+    唯一解法（见 `pack_pylib.py` 的 `--whole-archive`）。所以判据要按库的
+    声明分两种：这里的模块，期望集合是它的**全部**函数。
+
+    不这样分时的症状是这条测试对**正确**的产物报失败，然后人去把判据改成
+    「包含」——而那会让整库链接之外的每个库都失去保护。
+    """
+    out = {}
+    for base in (lib_dir, os.path.join(lib_dir, 'lib')):
+        if not os.path.isdir(base):
+            continue
+        for name in sorted(os.listdir(base)):
+            if not name.endswith('.pylib'):
+                continue
+            with zipfile.ZipFile(os.path.join(base, name)) as archive:
+                manifest = json.loads(
+                    archive.read('manifest.json').decode('utf-8'))
+            if not manifest.get('wholeArchive'):
+                continue
+            entries = manifest.get('modules') or [{
+                'module': manifest['module'],
+                'functions': manifest.get('functions') or [],
+            }]
+            for entry in entries:
+                module = entry['module']
+                out[module] = set('%s.%s' % (module, function)
+                                  for function in entry.get('functions') or [])
+    return out
+
+
 def extensions_of(pcc, script, scratch):
     """字节码里的扩展表：编译器记下的「真的调用到的模块.函数」。"""
     bc = os.path.join(scratch, 'probe.bc')
@@ -157,6 +196,13 @@ def main(argv):
     bares = bare_name_map(lib_dir)
     print('裸名解析表：%s'
           % ', '.join('%s → %s' % item for item in sorted(bares.items())))
+    # 整库链接的库：它们的期望集合是 manifest 里的**全部**函数，不是脚本
+    # 实际调到的那几个。理由见 `whole_archive_functions`。
+    whole = whole_archive_functions(lib_dir)
+    if whole:
+        print('整库链接的库：%s'
+              % ', '.join('%s（%d 个函数）' % (module, len(functions))
+                          for module, functions in sorted(whole.items())))
     print()
 
     scratch = tempfile.mkdtemp(prefix='aipy_link_check_')
@@ -220,6 +266,11 @@ def main(argv):
                 continue
             # 与链接器做同一次裸名解析。
             expected = sorted(bares.get(item, item) for item in expected)
+            # 整库链接的库：期望集合换成它的全部函数。脚本调了其中任何一个，
+            # 整库就进产物——这是那条链接方式本身的语义。
+            for module, functions in whole.items():
+                if any(item.startswith(module + '.') for item in expected):
+                    expected = sorted(set(expected) | functions)
             linked_any = linked_any or bool(expected)
 
             exe = os.path.join(scratch, os.path.basename(script) + '.exe')

@@ -53,6 +53,12 @@ bool parseManifest(const std::string& text, PylibManifest* manifest,
   manifest->nativeLibrary = root.getString("nativeLibrary");
   manifest->bytecode = root.getString("bytecode");
   manifest->subsystem = root.getString("subsystem");
+  // 整库链接是 bool 字段。分两步取而不是加一个 getBool：这一处判据很直白，
+  // 而为它扩展 JSON 接口会让「它能返回哪些类型」多一种（见 json.h 的 Type）。
+  if (const JsonValue* whole = root.get("wholeArchive")) {
+    manifest->wholeArchive = (whole->type == JsonValue::Type::Bool &&
+                              whole->text == "true");
+  }
   manifest->functions = jsonStringArray(root, "functions");
   manifest->bareNames = jsonStringArray(root, "bare_names");
 

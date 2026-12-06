@@ -312,10 +312,11 @@ def ensure_stage(stage):
         if result.returncode != 0:
             # 退路：直接复制（慢，但能用）。
             shutil.copytree(source, link)
-    # kernel dll 要被测试找到：产物在 stage 里跑，dll 必须同目录。
-    dll = os.path.join(ROOT, 'dist', 'AiZipKernel.dll')
-    if os.path.exists(dll):
-        shutil.copy2(dll, os.path.join(stage, 'AiZipKernel.dll'))
+    # ── 这里不再拷 AiZipKernel.dll ──
+    #
+    # 7-Zip 内核静态链在产物里（`archive7z` 系统库），所以产物在 stage 里
+    # 跑时不需要任何同目录的 dll。留着那一步的症状反而更糟：文件早就不存在，
+    # `if os.path.exists` 每次都跳过，而读代码的人会以为「某个测试还依赖它」。
 
 
 def build_one(pcc, lib_dir, stage, name):

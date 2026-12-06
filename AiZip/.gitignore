@@ -9,6 +9,6 @@ dist/
 fixture_*
 build/stage/
 
-# 自检要的 dll 由 run_tests.py 从 dist/ 拷进 stage，仓库里不留副本
+# 自检产出的 exe / dll 是派生物，仓库里不留副本
 tests/*.dll
 tests/*.exe

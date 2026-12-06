@@ -40,20 +40,11 @@ find_program(AIPY_PYTHON NAMES python3 python
              HINTS ENV PYTHON
              DOC "跑 tools/check_no_ui.py 的解释器")
 
-# AiZipKernel.dll 所在的目录。
-#
-# 它是另一个仓库（AiZip）的产物，所以不参与本项目构建：这里只记录一个
-# 位置，`aipy_lib_os_dll` 拿它去验证「脚本经 os.dll 真的能调到原生函数」。
-# 显式指定优先（`-DAIPY_AIZIP_KERNEL_DIR=...`），否则按两个仓库并排的约定。
-# 都找不到时那条测试会**失败**而不是跳过——没验证和验证通过不该长得一样。
-if(NOT DEFINED AIPY_AIZIP_KERNEL_DIR)
-  set(_aizip_guess ${CMAKE_CURRENT_SOURCE_DIR}/../AiZip/dist)
-  if(EXISTS ${_aizip_guess}/AiZipKernel.dll)
-    get_filename_component(AIPY_AIZIP_KERNEL_DIR ${_aizip_guess} ABSOLUTE)
-  else()
-    set(AIPY_AIZIP_KERNEL_DIR "")
-  endif()
-endif()
+# AiZipKernel.dll 曾经在这里被记录成一个目录变量，供 `aipy_lib_os_dll`
+# 拿它验证「脚本经 os.dll 真的能调到原生函数」。7-Zip 内核后来静态链进了
+# `archive7z`（AiPy 自己的库），那个 DLL 不再存在——而那条测试验的签名规则
+# 与 AiZip 无关，所以夹具改成项目内的 `tests/tools/dll_probe.cpp`（真共享库，
+# 判据只依赖本项目构建）。这一段因此不再需要。
 
 if(NOT AIPY_PYTHON)
   # 问 conda 要它自己的解释器。`conda run` 会激活 base 环境再执行，
@@ -107,7 +98,22 @@ if(NOT AIPY_PYTHON)
 endif()
 
 if(MSVC)
-  add_compile_options(/utf-8 /W4 /permissive- /Zc:__cplusplus)
+  # ── 只给 C / C++，不能用裸 add_compile_options ──
+  #
+  # 这几个是 `cl.exe` 的开关。裸写在 add_compile_options 里会一起进
+  # `ASM_MASM` 的规则，而 `ml64` 对 `/Zc:__cplusplus` 的处理是把它当
+  # `/Z` 的参数、然后**静默不产出 .obj**——编译报告「成功」，归档时才发现
+  # 找不到那个文件（LNK1181）。实测：MSVC 2022 的 ml64 收到
+  # `/Zc:__cplusplus` 时不报错、不写输出，退出码 0。
+  #
+  # sash 不是唯一的受害者：`/permissive-`、`/utf-8` 在 ml64 里只产生
+  # A4018 警告，但那几个 `/Z*` 会被拆成合法的单字母选项。统一按语言挡住
+  # 最省事，也最不会有下一个受害者。
+  # 每一条各用一个生成器表达式：一条里的 `;` 会被当成列表分隔符，拼出来的
+  # 参数就成了 `$<1:/utf-8`（实测报「无法打开源文件 $<1:/utf-8」）。
+  foreach(_flag /utf-8 /W4 /permissive- /Zc:__cplusplus)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:${_flag}>)
+  endforeach()
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
   # 静态 CRT：宿主不需要装 VC 运行库。这与「产物体积优先」是同一件事。
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -260,10 +266,16 @@ target_include_directories(pcc PRIVATE
   # 和 VM 认的名字分叉，症状是「编译通过、运行期 except 永远不匹配」。
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-# 读 `.pylib` 需要解 deflate。用 7-Zip 的最小裁剪（third_party/7z），
+# 读 `.pylib` 需要解 deflate。用 7-Zip 的源码（`src/libs/archive/third_party/7z`），
 # 而不是自己写 inflate：deflate 的位数与回溯拷贝是经典的正确性陷阱。
 # 只有 pcc 需要它——VM 侧不解 ZIP。
-add_subdirectory(third_party/7z)
+#
+# ── 为什么源码在 archive 库里，而不是顶层 third_party ──
+#
+# 7-Zip 是 `archive` 的源码依赖（pcc 只用它的 deflate 解码器，将来的
+# `7z.pylib` 用它的完整内核）。核心 VM 不认识压缩，所以它不属于语言层。
+# 这里只是把 `aipy_deflate` 从那个目录引出来链接。
+add_subdirectory(src/libs/archive/third_party/7z)
 target_link_libraries(pcc PRIVATE aipy_deflate)
 
 # ── 布局编译器 ──
@@ -558,6 +570,17 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/json/src/codec.cpp
   src/libs/json/src/fn_dumps.cpp
   src/libs/json/src/fn_loads.cpp
+  # archive：XPRESS_HUFF 块压缩 + bytes 的大小端读写
+  src/libs/archive/src/module.cpp
+  src/libs/archive/src/codec.cpp
+  src/libs/archive/src/bytes_le.cpp
+  src/libs/archive/src/fn_available.cpp
+  src/libs/archive/src/fn_compress.cpp
+  src/libs/archive/src/fn_decompress.cpp
+  src/libs/archive/src/fn_get_u32.cpp
+  src/libs/archive/src/fn_get_u64.cpp
+  src/libs/archive/src/fn_pack_u32.cpp
+  src/libs/archive/src/fn_pack_u64.cpp
   # sys：命令行与进程信息
   src/libs/sys/src/module.cpp
   src/libs/sys/src/fn_argv.cpp
@@ -728,8 +751,154 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
 # （见 pylib.cpp 的 hostPlatformKey），先让它保持可见，别让人以为
 # 「已经跨平台了」。
 add_library(aipy_pylib_system STATIC ${AIPY_SYSTEM_LIBRARY_SOURCES})
+# ── archive7z：完整 7-Zip（整库链接） ──
+#
+# ── 为什么单独一个 pylib，不并进 system.pylib ──
+#
+# 7-Zip 的格式 / 编解码器注册对象靠静态初始化，而静态库的 `.obj` 没被引用
+# 就会被链接器丢掉。实测：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回 0；
+# 加 `/WHOLEARCHIVE` 才返回 1。
+#
+# `/WHOLEARCHIVE` 按**库文件**生效，不能只作用于其中几个 `.obj`。所以它
+# 一旦并进 `system.pylib`，任何 `import archive7z` 的产物都会把整个
+# `system_pylib.lib`（fs/os/ui/tray 全部）整库拉进来——按需链接就废了。
+# 分开之后，整库链接的作用范围停在 `archive7z.lib` 身上。
+#
+# 代价是明确的：用到它的产物多 1.56 MB 代码。不用它的产物一个字节都不多。
+#
+# ── 为什么语言要在这里启起 ──
+#
+# 7-Zip 有 C 源文件（`C/Alloc.c`、`LzmaDec.c`）与 MASM 汇编。两者都得在
+# 用它们的 `foreach(... Z7_C_SOURCES ...)` **之前**就 enable，否则 CMake
+# 生成阶段报 `Missing variable is: CMAKE_C_COMPILE_OBJECT`——那句话完全
+# 指不出根因。
+enable_language(C)
+enable_language(ASM_MASM)
+# 7-Zip 的格式 / 编解码器注册对象靠静态初始化，而静态库的 `.obj` 没被引用
+# 就会被链接器丢掉。实测：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回 0；
+# 加 `/WHOLEARCHIVE` 才返回 1。
+#
+# `/WHOLEARCHIVE` 按**库文件**生效，不能只作用于其中几个 `.obj`。所以它
+# 一旦并进 `system.pylib`，任何 `import archive7z` 的产物都会把整个
+# `system_pylib.lib`（fs/os/ui/tray 全部）整库拉进来——按需链接就废了。
+# 分开之后，整库链接的作用范围停在 `archive7z.lib` 身上。
+#
+# 代价是明确的：用到它的产物多 1.56 MB 代码。不用它的产物一个字节都不多。
+set(AIPY_ARCHIVE7Z_SOURCES
+  src/libs/archive7z/src/module.cpp
+  # 内核胶水（原 AiZipKernel.dll 的实现，现在静态编进来）
+  src/libs/archive7z/src/aizip_kernel.cpp
+  src/libs/archive7z/src/kstreams.cpp
+  src/libs/archive7z/src/kutil.cpp
+  src/libs/archive7z/src/z7api.cpp
+  src/libs/archive7z/src/support.cpp
+  # 脚本层：方法表 + 每个模块函数一个编译单元
+  src/libs/archive7z/src/methods.cpp
+  src/libs/archive7z/src/fn_open.cpp
+  src/libs/archive7z/src/fn_version.cpp
+  src/libs/archive7z/src/fn_error.cpp
+  src/libs/archive7z/src/fn_is_archive_path.cpp
+  src/libs/archive7z/src/fn_needs_password.cpp
+  src/libs/archive7z/src/fn_begin_compress.cpp
+  # 7-Zip 的静态入口与两个导出表（格式 / 编解码器注册）
+  ${AIPY_7Z_DIR}/CPP/7zip/Archive/Z7StaticExports.cpp
+  ${AIPY_7Z_DIR}/CPP/7zip/Archive/ArchiveExports.cpp
+  ${AIPY_7Z_DIR}/CPP/7zip/Compress/CodecExports.cpp
+)
+
+add_library(aipy_pylib_archive7z STATIC ${AIPY_ARCHIVE7Z_SOURCES})
+# ── 7-Zip 的源码清单来自哪 ──
+#
+# `sources.cmake` 由 7z 子目录 include，写进的是**子目录作用域**，父目录
+# 看不见。所以那边在 include 之后把三个列表 PARENT_SCOPE 出来（见
+# `third_party/7z/CMakeLists.txt` 末尾）。
+#
+# 不用「父目录再 include 一次」：那份清单里除了三个列表还有一份 `Z7_ASM_*`
+# 的配套设置，二次 include 会让同名变量互相覆盖，生成阶段报
+# 「required internal CMake variable not set」。
+# ── 必须排除 WIN32_LEAN_AND_MEAN ──
+#
+# 顶层 CMakeLists 全局加了它，而它会把 OLE 相关声明（LPUNKNOWN / LPCOLESTR /
+# PROPVARIANT）排除掉——7-Zip 的 IUnknown 包装全依赖这些。症状是一屏
+# 「语法错误: 标识符 LPUNKNOWN」，看起来像 7-Zip 源码坏了。
+#
+# 目录属性在这里显式重置，而不是在命令行上加 /U：后者与 /D 冲突并触发
+# D9025（重写选项）。与 `archive/third_party/7z/CMakeLists.txt` 同一条理由。
+get_directory_property(_archive7z_inherited_defs COMPILE_DEFINITIONS)
+if(_archive7z_inherited_defs)
+  list(REMOVE_ITEM _archive7z_inherited_defs WIN32_LEAN_AND_MEAN)
+  set_directory_properties(PROPERTIES COMPILE_DEFINITIONS
+                          "${_archive7z_inherited_defs}")
+endif()
+# 7-Zip 的完整内核：所有格式与编解码器。这是 1.56 MB 代码的来源，也是
+# 它必须单独一个 pylib 的原因（见上面那段说明）。
+foreach(_f IN LISTS Z7_CPP_SOURCES)
+  target_sources(aipy_pylib_archive7z PRIVATE ${AIPY_7Z_DIR}/${_f})
+endforeach()
+foreach(_f IN LISTS Z7_C_SOURCES)
+  target_sources(aipy_pylib_archive7z PRIVATE ${AIPY_7Z_DIR}/${_f})
+endforeach()
+# ── MASM 汇编：LZMA / AES / SHA / CRC 的加速版 ──
+#
+# 这些 `.asm` 提供 `AesCbc_Encode_HW`、`Sha256_UpdateBlocks_HW`、
+# `CrcUpdateT12` 这类硬件加速符号。纯 C 路径在 `#ifdef` 里引用它们，所以
+# **不编汇编就链接不过**（不是「慢一点」，是 11 个未解析符号）。
+#
+# ── 为什么用 add_custom_command 生成 .asm ──
+#
+# 7-Zip 的汇编用 `include ../../../../Asm/x86/7zAsm.asm` 引用共享宏，而
+# MASM 按**当前工作目录**解析相对 include，CMake 的 ASM_MASM 规则固定以
+# 构建目录为 CWD。所以生成一份把那条 include 换成绝对路径的副本。
+#
+# 生成目标必须是 `.asm` 文件本身（不是 `.obj`）：`ASM_MASM` 的编译规则
+# 挂在源文件上，只有 CMake 认为「这个 .asm 由某个 custom command 产出」
+# 时，才会在编译它之前先跑那条命令。直接 `file(WRITE)` 的话文件在配置期
+# 就存在了，CMake 不再为它建立生成依赖，增量构建时会拿旧内容。
+set(AIPY_7Z_ASM_DIR ${CMAKE_CURRENT_BINARY_DIR}/archive7z_asm)
+file(MAKE_DIRECTORY ${AIPY_7Z_ASM_DIR})
+file(TO_NATIVE_PATH "${AIPY_7Z_DIR}/Asm/x86/7zAsm.asm" AIPY_7Z_ASM_SHARED)
+set(AIPY_7Z_ASM_GEN "")
+foreach(_f IN LISTS Z7_ASM_SOURCES)
+  get_filename_component(_name ${_f} NAME_WE)
+  set(_out ${AIPY_7Z_ASM_DIR}/${_name}.asm)
+  add_custom_command(
+    OUTPUT ${_out}
+    COMMAND ${CMAKE_COMMAND}
+            -DIN=${AIPY_7Z_DIR}/${_f}
+            -DSHARED=${AIPY_7Z_ASM_SHARED}
+            -DOUT=${_out}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rewrite_asm_include.cmake
+    DEPENDS ${AIPY_7Z_DIR}/${_f}
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rewrite_asm_include.cmake
+    COMMENT "生成 ${_name}.asm（改写共享 include 为绝对路径）"
+    VERBATIM)
+  list(APPEND AIPY_7Z_ASM_GEN ${_out})
+endforeach()
+set_source_files_properties(${AIPY_7Z_ASM_GEN} PROPERTIES
+  LANGUAGE ASM_MASM COMPILE_OPTIONS "/c")
+target_sources(aipy_pylib_archive7z PRIVATE ${AIPY_7Z_ASM_GEN})
+# LZMA 解码的汇编加速版需要这个宏才会被 LzmaDec.c 调用。
+set_source_files_properties(${AIPY_7Z_DIR}/C/LzmaDec.c PROPERTIES
+  COMPILE_DEFINITIONS "Z7_LZMA_DEC_OPT")
+
+target_include_directories(aipy_pylib_archive7z
+  PUBLIC include src/libs/archive7z/include
+  PRIVATE src/libs/archive7z/src
+          ${AIPY_7Z_DIR}/CPP ${AIPY_7Z_DIR}/CPP/7zip ${AIPY_7Z_DIR}/C)
+target_link_libraries(aipy_pylib_archive7z PRIVATE
+  aipy oleaut32 ole32 user32 advapi32 shell32)
+if(MSVC)
+  # 7-Zip 是旧式 C++：/W4 + /permissive- 会刷满警告。
+  target_compile_options(aipy_pylib_archive7z PRIVATE
+    $<$<COMPILE_LANGUAGE:C,CXX>:/WX->
+    $<$<COMPILE_LANGUAGE:C,CXX>:/wd4996 /wd4244 /wd4267 /wd4100 /wd4189>
+    $<$<COMPILE_LANGUAGE:C,CXX>:/wd4701 /wd4702 /wd4706 /wd4310 /wd4464>
+    $<$<CONFIG:Release>:/GL->)
+endif()
+
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
+         src/libs/archive/include
          src/libs/os_tray/include src/libs/os_fileassoc/include
          src/libs/os_shellmenu/include
          src/libs/os_filedialog/src
@@ -782,8 +951,8 @@ set(AIPY_DIST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dist CACHE PATH
 # backend/pylib.h。
 #
 # 打包含在构建期用 Python（zipfile 直接可用），读包在用户机器上用 C++
-# （deflate 解码走 third_party/7z）。这与「编译器必须是 C++」是同一条约束
-# 的两个方向。
+# （deflate 解码走 src/libs/archive/third_party/7z）。这与「编译器必须是 C++」
+# 是同一条约束的两个方向。
 #
 # 函数清单从静态库自己的 COFF 符号表读，不依赖 link.exe 的输出格式——
 # 当前的 link.exe 已经不认 /dump 了。
@@ -831,6 +1000,7 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "os.path:os_path:"
   "time:time:"
   "json:json:"
+  "archive:archive:"
   "sys:sys:"
   "os.fileassoc:os_fileassoc:"
   "os.tray:os_tray:gui"
@@ -903,6 +1073,25 @@ if(WIN32)
     /utf-8 /W4 /permissive-)
   target_link_libraries(aipy_shellmenu_shell_probe PRIVATE
     ole32 oleaut32 uuid shell32 shlwapi user32)
+
+  # ── os.dll 的夹具 DLL ──
+  #
+  # 它是 `aipy_lib_os_dll` 的被调目标：那条测试验的是「脚本经 os.dll 能不能
+  # 真的调到原生函数、签名有没有传错」。夹具必须是一个**真共享库**（不是
+  # 静态库），否则 `LoadLibrary` 那条路径根本走不到。
+  #
+  # 以前借的是 `AiZipKernel.dll`——另一个仓库的产物。那个内核后来静态链进
+  # `archive7z`，DLL 不再存在，于是这条测试变成「找不到夹具就失败」，而它
+  # 验的东西与 AiZip 无关。夹具放进本项目后，判据只依赖本项目的构建。
+  add_library(aipy_dll_probe SHARED tests/tools/dll_probe.cpp)
+  source_group("tests" FILES tests/tools/dll_probe.cpp)
+  target_compile_definitions(aipy_dll_probe PRIVATE
+    UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_compile_options(aipy_dll_probe PRIVATE
+    $<$<COMPILE_LANGUAGE:C,CXX>:/utf-8;/W4;/permissive->)
+  set_target_properties(aipy_dll_probe PROPERTIES
+    OUTPUT_NAME "dll_probe"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 # 载荷文件表：`--file 模块:角色=路径`。只给 `system.pylib` 用——它是唯一
@@ -973,9 +1162,9 @@ add_dependencies(aipy_clean_split_pylibs aipy_pylib_system)
 # 一个目录里。
 #
 # 两者都不进 dist：dist 里出现它们等于告诉用户「这个库可以用」。
-set(AIPY_STANDALONE_TARGETS text custom threading)
-set(AIPY_STANDALONE_NAMES text custom threading)
-set(AIPY_STANDALONE_PUBLISH OFF OFF ON)
+set(AIPY_STANDALONE_TARGETS text custom threading archive7z)
+set(AIPY_STANDALONE_NAMES text custom threading archive7z)
+set(AIPY_STANDALONE_PUBLISH OFF OFF ON ON)
 
 set(AIPY_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
 set(AIPY_DIST_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
@@ -986,6 +1175,12 @@ foreach(index RANGE ${last_standalone})
   list(GET AIPY_STANDALONE_NAMES ${index} module_name)
   list(GET AIPY_STANDALONE_PUBLISH ${index} publish)
   set(archive ${CMAKE_CURRENT_BINARY_DIR}/${module_name}.pylib)
+  # 整库链接型库：format handlers 靠静态初始化注册（见 CMakeLists 里
+  # `archive7z` 那段的说明）。其它库按函数 /INCLUDE 抽取。
+  set(whole_flag)
+  if(target_name STREQUAL "archive7z")
+    set(whole_flag --whole-archive)
+  endif()
   list(APPEND AIPY_PYLIB_ARCHIVES ${archive})
   if(publish)
     list(APPEND AIPY_DIST_PYLIB_ARCHIVES ${archive})
@@ -998,6 +1193,7 @@ foreach(index RANGE ${last_standalone})
             --library $<TARGET_FILE:aipy_pylib_${target_name}>
             --symbol-prefix ${target_name}
             --platform ${AIPY_PYLIB_PLATFORM}
+            ${whole_flag}
             --output ${archive}
     DEPENDS $<TARGET_FILE:aipy_pylib_${target_name}>
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/pcc/pack_pylib.py
@@ -1407,8 +1603,8 @@ if(AIPY_BUILD_TESTS)
     # 失败时的判据仍然按模块分开——一份测试同时验九个库，红了分不清是
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
-        fs os os.path time json sys threading os.tray os.fileassoc os.shellmenu
-        os.filedialog os.dll custom ui)
+        fs os os.path time json archive sys threading os.tray os.fileassoc
+        os.shellmenu os.filedialog os.dll custom ui archive7z)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})
@@ -1423,9 +1619,9 @@ if(AIPY_BUILD_TESTS)
                        $<TARGET_FILE:pcc>
                        ${CMAKE_CURRENT_BINARY_DIR}
                        $<TARGET_FILE_DIR:aipy_pylib_system>
-                       # 第四个参数只有 os.dll 用：AiZipKernel.dll 所在目录。
-                       # 其它库会忽略多余的位置参数。
-                       ${AIPY_AIZIP_KERNEL_DIR}
+                       # 第四个参数只有 os.dll 用：夹具 DLL（dll_probe.dll）
+                       # 所在目录。其它库会忽略多余的位置参数。
+                       ${CMAKE_CURRENT_BINARY_DIR}
                        # 第五个参数只有 os.shellmenu 用：组件 COM 探针所在目录。
                        # 那个目录里同时有两个探针——`aipy_shellmenu_probe`
                        # 验组件本体（不看注册表），

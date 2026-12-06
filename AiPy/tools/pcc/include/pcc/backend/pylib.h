@@ -99,6 +99,16 @@ struct PylibManifest {
   // 只是会在背后多一个黑窗口。那是不是错误取决于库在做什么，不该让脚本
   // 作者去记一个 `--gui` 开关。
   std::string subsystem;
+  // 这个库必须**整库链接**（`/WHOLEARCHIVE:`），不能按函数 `/INCLUDE` 抽取。
+  //
+  // ── 判据是「它有没有靠静态初始化注册自己」 ──
+  //
+  // 7-Zip 的格式与编解码器用全局对象的构造函数注册（`CRegisterArc
+  // g_RegisterArc;`），那些对象没有任何外部引用。静态库按 `.obj` 抽取时
+  // 它们被整体丢弃——实测：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回 0，
+  // 整库链接才返回 1。症状（「能打开文件、却一个格式都不认」）不会报错，
+  // 只会让所有解压失败，所以必须是库自己的显式属性。
+  bool wholeArchive = false;
   // 合并归档的模块表。空表示这是单模块包（绝大多数第三方库）：
   // 此时 `module` / `functions` / `bareNames` / `subsystem` 就是全部答案。
   //

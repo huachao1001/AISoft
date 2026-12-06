@@ -142,7 +142,14 @@ aipy::Value readMethod(const aipy::Value& self, const aipy::Value* args, int cou
   const std::size_t length = takeLength(state, wanted);
   std::string out = state->content.substr(state->position, length);
   state->position += length;
-  // 到末尾返回空串而不是 None：CPython 的 read() 在 EOF 就是 ""。
+  // ── 二进制模式返回 bytes，不是 str ──
+  //
+  // 文本模式到末尾返回 ""（CPython 的 read() 在 EOF 就是 ""）；二进制模式
+  // 返回 b""。两者必须是**不同类型**：`data[0]` 在 bytes 上是 0..255 的
+  // 整数、在 str 上是单字符，而安装包解析要逐字节读结构（magic、u32、u64）。
+  // 返回 str 时 `len(data)` 是字符数、下标按 UTF-8 码点走，读二进制会静默
+  // 错位——症状是「整文件复制正确、中间插一段就坏」，极难定位。
+  if (state->binary) return aipy::Value::bytes(std::move(out));
   return aipy::Value(std::move(out));
 }
 
@@ -151,7 +158,10 @@ aipy::Value readlineMethod(const aipy::Value& self, const aipy::Value* args,
                            int count) {
   FileState* state = stateOf(self);
   if (!requireReadable(state, "readline")) return aipy::Value();
-  if (state->position >= state->content.size()) return aipy::Value(std::string());
+  if (state->position >= state->content.size()) {
+    return state->binary ? aipy::Value::bytes(std::string())
+                         : aipy::Value(std::string());
+  }
 
   const long long limit = count >= 1 ? args[0].toInt() : -1LL;
   const std::size_t newline = state->content.find('\n', state->position);
@@ -168,6 +178,7 @@ aipy::Value readlineMethod(const aipy::Value& self, const aipy::Value* args,
 
   std::string out = state->content.substr(state->position, end - state->position);
   state->position = end;
+  if (state->binary) return aipy::Value::bytes(std::move(out));
   return aipy::Value(std::move(out));
 }
 
@@ -179,8 +190,10 @@ aipy::Value readlinesMethod(const aipy::Value& self, const aipy::Value*, int) {
     const std::size_t newline = state->content.find('\n', state->position);
     const std::size_t end =
         newline == std::string::npos ? state->content.size() : newline + 1;
-    lines.push_back(aipy::Value(
-        state->content.substr(state->position, end - state->position)));
+    std::string part = state->content.substr(state->position, end - state->position);
+    // 二进制模式下每一行都是 bytes，与 read() 一致。
+    lines.push_back(state->binary ? aipy::Value::bytes(std::move(part))
+                                  : aipy::Value(std::move(part)));
     state->position = end;
   }
   return aipy::Value::list(std::move(lines));
@@ -199,7 +212,22 @@ aipy::Value writeMethod(const aipy::Value& self, const aipy::Value* args, int co
     aipy::raiseException("TypeError", "write 需要 1 个参数");
     return aipy::Value();
   }
-  const std::string text = args[0].toString();
+
+  // ── bytes 按原样写，不能走 toString() ──
+  //
+  // `toString()` 对 bytes 给的是 repr（`b'\x00MZ'`），写进文件就是一段
+  // 文本字面量——整文件复制能过（因为是同一份 repr 再 repr？不是，会坏），
+  // 而中途改写必然毁掉二进制。所以 bytes 必须取 `asString()` 那片原始字节。
+  //
+  // 文本模式收到 bytes 是类型错（CPython 也报 TypeError）：文本模式会把
+  // `\n` 换成 CRLF，二进制里恰好有 0x0A 时会被静默改掉，那是最难查的一类
+  // 数据损坏。宁可当场报错。
+  const bool givenBytes = args[0].isBytes();
+  if (givenBytes && !state->binary) {
+    aipy::raiseException("TypeError", "文本模式不能写入 bytes（会破坏换行与编码）");
+    return aipy::Value();
+  }
+  const std::string text = givenBytes ? args[0].asString() : args[0].toString();
 
   // 追加模式下每次写都落在末尾（CPython 的 "a" 就是这样）。
   if (state->append) state->position = state->content.size();
@@ -219,7 +247,7 @@ aipy::Value writeMethod(const aipy::Value& self, const aipy::Value* args, int co
   state->position += text.size();
   state->dirty = true;
 
-  // CPython 的 write 返回**写入的字符数**，不是字节数。
+  // CPython 的 write 返回**写入的字符数**（二进制模式是字节数）。
   return aipy::Value(static_cast<long long>(state->binary ? text.size()
                                                          : aipy::utf8Length(text)));
 }

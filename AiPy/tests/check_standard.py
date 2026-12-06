@@ -76,6 +76,13 @@ def main(argv):
     # 不导出任何脚本可见的名字，留在 `libs/` 下等于让目录名说谎。现在它是
     # `src/io.cpp` + `include/aipy/fsutil.h`，与 `utf8.cpp` 同一层，自然不在
     # 这个列表的管辖范围内。
+    # `third_party/` 是冻结的上游源码树（7-Zip），不是本项目的库源码：没有
+    # module.cpp、不用宏，也不该被要求「一函数一文件」。
+    def walk_own(directory):
+        for base, dirs, files in os.walk(directory):
+            dirs[:] = [d for d in dirs if d != 'third_party']
+            yield base, files
+
     shared_layers = set()
 
     system_libraries = []
@@ -97,7 +104,7 @@ def main(argv):
         # 下面（一个函数一个文件仍然是硬要求，只是它们不都躺在一个目录里）。
         # 判据是「每个 fn_*.cpp 里恰好一行 FUNCTION 宏」，与它放在哪一层无关。
         module_cpp = None
-        for base, _, files in os.walk(src_dir):
+        for base, files in walk_own(src_dir):
             if 'module.cpp' in files:
                 module_cpp = os.path.join(base, 'module.cpp')
                 break
@@ -121,7 +128,7 @@ def main(argv):
         bad = []
         produced = 0
         fn_files = 0
-        for base, _, files in os.walk(src_dir):
+        for base, files in walk_own(src_dir):
             for file_name in sorted(files):
                 if not file_name.startswith('fn_') or not file_name.endswith('.cpp'):
                     continue

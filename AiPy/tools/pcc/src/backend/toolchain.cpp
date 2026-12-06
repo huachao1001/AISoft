@@ -52,6 +52,14 @@ std::string MsvcToolchain::quoteInclude(const std::string& symbol) const {
   return "/INCLUDE:" + symbol;
 }
 
+std::string MsvcToolchain::quoteWholeArchive(const std::string& path) const {
+  // MSVC 的 `/WHOLEARCHIVE:路径` 里路径**不加引号**：link.exe 把冒号之后
+  // 整段当参数值，加引号会变成路径的一部分，报 LNK1356「找不到指定为已
+  // 整体存档的库 "..."」。含空格的路径靠命令行层面的引号处理（command
+  // 是逐个参数传给 CreateProcess 的，每个参数各自被引起来）。
+  return "/WHOLEARCHIVE:" + path;
+}
+
 std::string MsvcToolchain::outputFlag(const std::string& path) const {
   return "/OUT:" + path;
 }

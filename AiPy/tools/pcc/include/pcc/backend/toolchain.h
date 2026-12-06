@@ -47,6 +47,15 @@ class Toolchain {
   virtual std::string bareSymbol(const std::string& module,
                                  const std::string& bare) const = 0;
   virtual std::string quoteInclude(const std::string& symbol) const = 0;
+  // 整库链接一个库文件。
+  //
+  // 与 quoteInclude 相对：那个是按符号抽取，这个是「整个库全进产物」。
+  // 需要它的库靠自己构造的全局对象注册自己（7-Zip 的格式 handler），
+  // 那些对象没人引用，按符号抽取时会被丢弃。
+  //
+  // 是平台细节：MSVC 是 `/WHOLEARCHIVE:<路径>`，GNU ld 是
+  // `-Wl,--whole-archive <路径> -Wl,--no-whole-archive`。
+  virtual std::string quoteWholeArchive(const std::string& path) const = 0;
   virtual std::string outputFlag(const std::string& path) const = 0;
   // 产物子系统的链接参数。
   //
@@ -90,6 +99,7 @@ class MsvcToolchain : public Toolchain {
   std::string bareSymbol(const std::string& module,
                          const std::string& bare) const override;
   std::string quoteInclude(const std::string& symbol) const override;
+  std::string quoteWholeArchive(const std::string& path) const override;
   std::string outputFlag(const std::string& path) const override;
   std::vector<std::string> subsystemFlags(Subsystem kind) const override;
   std::vector<std::string> systemLibraries() const override;

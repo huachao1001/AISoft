@@ -63,6 +63,16 @@ LOCAL_OK = {
     # json：解析与序列化天然分处两个入口，各自只被一个 fn_* 调。
     'src/libs/json/src/codec.cpp::parse': '只有 json.loads 用',
     'src/libs/json/src/codec.cpp::serialize': '只有 json.dumps 用',
+    # archive：压缩与解压各自只被一个 fn_* 调，且都是「一次调用一整块」——
+    # 不在循环里，也不逐字节跨 obj。`available` 是启动时问一次的能力探测。
+    # 三者放在 codec.cpp 是因为它们共用一对 compressapi 句柄的 RAII 与那段
+    # 「上界调用故意失败」的绕法；拆开会让那条绕法出现三份。
+    'src/libs/archive/src/codec.cpp::compressBuffer':
+        'archive.compress 的实现，每次调用压一整块',
+    'src/libs/archive/src/codec.cpp::decompressBuffer':
+        'archive.decompress 的实现，每次调用解一整块',
+    'src/libs/archive/src/codec.cpp::available':
+        'archive.available 的实现，启动时探测一次',
     # os_fileassoc：注册表操作全部每次调用一次，不在循环里。
     'src/libs/os_fileassoc/src/assoc_paths.cpp::executablePath':
         'query 与 register 各调一次（取当前 exe 路径）',
@@ -257,6 +267,19 @@ LOCAL_OK = {
     'src/libs/os_dll/src/dll_state.cpp::LastError': 'os.dll.error 的实现，每次取一次',
     'src/libs/os_dll/src/dll_mutex.cpp::AcquireMutex': 'os.dll.mutex 的实现，每次启动一次',
     'src/libs/os_dll/src/dll_mutex.cpp::ReleaseMutex': 'os.dll.mutex_release 的实现，每次收集结束一次',
+    # archive7z 的包装层：三张方法表各由一种句柄用一次；两个工具函数一个
+    # 是「从 Value 取句柄」（每个方法调一次），一个是「推进一轮并把
+    # 出参搬成 Value」（每个 step 调一次）。都不在循环里。
+    'src/libs/archive7z/src/methods.cpp::archiveMethods':
+        'open 造包句柄时一次（方法表是句柄的属性，只建一份）',
+    'src/libs/archive7z/src/methods.cpp::extractMethods':
+        'pack.extract 建会话时一次',
+    'src/libs/archive7z/src/methods.cpp::compressMethods':
+        'begin_compress 建会话时一次',
+    'src/libs/archive7z/src/support.cpp::handleOf':
+        '每个方法调一次（把 Value 的 host 取出来）',
+    'src/libs/archive7z/src/support.cpp::stepOnce':
+        '每个 step 调一次（推进一轮，把出参搬成 Value）',
 }
 
 # ── 必须在循环里、每次迭代都调的：必须 inline 在头文件 ──
@@ -272,6 +295,29 @@ HOT = {
 # 因为每个使用者 obj 都会生成一份副本——全 inline 会让多个库各涨 1 KB。
 HEADER_INLINE = {
     'include/aipy/fsutil.h::toNativeUtf8(const wchar_t*)': '见 HOT',
+}
+
+# ── 整段搬来的子系统：按文件豁免，不逐函数登记 ──
+#
+# 判据是「这些文件里的函数之间是一个**固定的流水线**，不是一组可复用的
+# 工具」。它们在原实现（`AiZipKernel.dll`）里就是一个 DLL 的内部布局，搬到
+# 这里时只换了命名空间、没有重新划分编译单元——所以「每个函数只有一个
+# 调用者」是那份设计的形状，不是本次引入的问题。
+#
+# 逐函数登记在这里会是 60 行「XX 的实现，调用一次」，而那条判据存在的理由
+# 是「找出碰巧长在那里的函数」。流水线内部没有这种候选：它们本来就不该被
+# 别处复用。真正需要这条判据的是**对外的包装层**（`support.cpp` 与各个
+# `fn_*.cpp`），那些仍然逐条登记。
+WHOLE_SUBSYSTEM = {
+    'src/libs/archive7z/src/aizip_kernel.cpp':
+        '7-Zip 会话/进度/取消的实现，原 AiZipKernel.dll 的主体，'
+        '线性流水线（open → 枚举 → 解压/压缩），内部调用天然各一处',
+    'src/libs/archive7z/src/kstreams.cpp':
+        '7-Zip 的流包装（打开输入/输出、收集分卷），只在会话内部用',
+    'src/libs/archive7z/src/kutil.cpp':
+        '路径/时间/来源收集工具，只被 aizip_kernel.cpp 的会话代码用',
+    'src/libs/archive7z/src/z7api.cpp':
+        '格式表与 handler 创建，只被会话入口用',
 }
 
 
@@ -295,7 +341,11 @@ def lib_dirs():
 
 def sources_in(directory):
     out = []
-    for base, _, files in os.walk(directory):
+    for base, dirs, files in os.walk(directory):
+        # `third_party/` 是冻结的上游源码树（7-Zip）。它的 .cpp 不是本项目的
+        # 编译单元，不该进「跨 obj 调用」的判据——它们既不参与本项目的
+        # /Gy 内联策略，也不该被要求登记 LOCAL_OK。
+        dirs[:] = [d for d in dirs if d != 'third_party']
         for name in files:
             if name.endswith(('.cpp', '.cc')):
                 out.append(os.path.join(base, name))
@@ -304,7 +354,8 @@ def sources_in(directory):
 
 def headers_in(directory):
     out = []
-    for base, _, files in os.walk(directory):
+    for base, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d != 'third_party']
         for name in files:
             if name.endswith(('.h', '.hpp')):
                 out.append(os.path.join(base, name))
@@ -376,9 +427,23 @@ def qualified_definition(sources, name):
 
 
 def callers_of(sources, name, definer):
-    """调用点所在的 .cpp（排除定义处）。"""
+    """调用点所在的 .cpp（排除定义处）。
+
+    ── 为什么「取地址」也算一次调用 ──
+
+    本项目里确实有函数从不被直接调用、只把地址交给另一层去调：会话推进
+    就是那样（`stepOnce(&aizip_extract_step, ...)`），因为「把脚本函数传进
+    C++」在本语言里做不到，只能反过来传 C++ 函数进去。只认 `name(` 时这些
+    函数会被算成「0 个调用者」，而它们恰恰是跨 obj 传过去的——判据漏掉的
+    正是它该抓的那一半。
+
+    症状不是报错，而是催人去把这些函数标进 LOCAL_OK，于是表里多出一条
+    「从没被调用」的假记录。
+    """
     out = []
-    pattern = re.compile(r'\b%s\s*\(' % re.escape(name))
+    # 两种写法都算一次引用：`name(...)` 与 `&name`（取地址交给别人调）。
+    pattern = re.compile(r'(?:(?<![\w&])%s\s*\(|&\s*%s\b)'
+                         % (re.escape(name), re.escape(name)))
     for source in sources:
         body = strip_comments(read(source))
         if not pattern.search(body):
@@ -430,6 +495,8 @@ def main(argv):
                     os.path.relpath(definer, root).replace('\\', '/'), name)
                 if key in LOCAL_OK:
                     notes.append((key, LOCAL_OK[key]))
+                elif key.split('::', 1)[0] in WHOLE_SUBSYSTEM:
+                    notes.append((key, WHOLE_SUBSYSTEM[key.split('::', 1)[0]]))
                 else:
                     unclassified.append(
                         '%s 只被 %d 个编译单元调用，且不在 LOCAL_OK 表里'
@@ -474,7 +541,9 @@ def main(argv):
         base = os.path.join(root, base_name)
         if not os.path.isdir(base):
             continue
-        for directory, _, files in os.walk(base):
+        for directory, dirs, files in os.walk(base):
+            # 上游源码树（7-Zip）用的是它自己的风格，不受本项目的体积约束。
+            dirs[:] = [d for d in dirs if d != 'third_party']
             for name in files:
                 if not name.endswith(('.cpp', '.h')):
                     continue

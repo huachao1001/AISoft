@@ -93,6 +93,13 @@ else:
 而 `error` 文本是空的（内核根本没报错）。现在 `os.dll.call` 的 `'i'` 按
 32 位有符号解读，`'q'` 才是 64 位（见 AiPy 的 `dll_call.cpp`）。
 
+**内核已经不用 DLL 了，但这条语义仍然住在 C++ 里。** 7-Zip 现在静态链进
+`archive7z` 系统库，`step()` 返回的是 `"running" / "done" / "canceled" /
+"error"` 四个字符串——`-2` 在 `stepOnce()` 里就已经分类完（见
+`src/libs/archive7z/src/support.cpp`）。所以界面层现在不会看到
+`4294967294`。但**分类只做一次**这条仍然成立：`kernelapi.py` 不再自己判
+`-2`，也不该开始判——两处各判一次时，含糊的那个会赢。
+
 **产物清理不能只靠工作线程**：`RunOnce` 在「看见取消」时会丢弃产物，但
 「编码器刚好干完、用户才按取消」那一刻它返回的是成功。所以
 `CompressSession::Run` 末尾按最终 `status_ == -2` 再删一次（`DeleteFile`
@@ -109,6 +116,14 @@ else:
 只验第一条时，一个「把 4294967294 也当取消」的补丁能通过，而产物可能还
 留在磁盘上。`selftest_dialogs` 的「压缩取消」一节用真源文件、真点 ×、真
 看产物，做过反向验证：把 `os.dll` 的 `'i'` 改回 64 位解读，这一节当场变红。
+
+只验第一条时，一个「把 4294967294 也当取消」的补丁能通过，而产物可能还
+留在磁盘上。`selftest_dialogs` 的「压缩取消」一节用真源文件、真点 ×、真
+看产物，做过反向验证：把 `os.dll` 的 `'i'` 改回 64 位解读，这一节当场变红。
+
+（内核改成静态链接之后，这条反向验证仍然有意义：`os.dll` 这一层还在，它
+仍是 AIZip 单实例锁的实现；而「取消」那条判据现在盯的是 `archive7z` 的分类
+结果——只有一处能做错，改错就红。）
 
 **测试夹具要够大、压不动**：几 KB 的文本在一轮 step 内就压完，那时点取消
 只会落进「完成后才取消」，验不到中途取消。用伪随机内容凑十几 MB（压不动）
@@ -209,7 +224,22 @@ COM 加载、`has_component` 全都正常。
 & "D:\Software\miniconda3\envs\ys\python.exe" build_dist.py
 ```
 
-产出在 `dist\`：`AiZip.exe` + `AiZipKernel.dll` + `shellmenu.dll` + `AiZipSetup.exe`。
+**前提：AiPy 必须检出在 `AiZip/` 的同级目录。** 7-Zip 源码只有一份，在
+`AiPy/src/libs/archive/third_party/7z`，而内核现在是 AiPy 的
+`archive7z` 系统库（静态链进产物），所以打包要走 AiPy 的构建：
+`pcc --exe` 需要 `dist/lib/archive7z.pylib` 在库目录里。以前本仓库自己带
+一份 740 文件的副本，而 AiPy 另有一份 37 文件的裁剪版，两棵树逐字节相同、
+各维护一份。现在合并成一份，代价是 AiZip 不再是自包含仓库，换掉的是
+「升级 7-Zip 时两处源码漂移」这一类缺陷（症状是「同一个包，pcc 能读、
+AiZip 解不开」）。
+
+找不到时打包会直接报缺哪个 `.pylib`，不会退化成「能打开文件、一个格式都
+不认」。
+
+产出在 `dist\`：`AiZip.exe` + `shellmenu.dll` + `AiZipSetup.exe`。
+**没有 `AiZipKernel.dll` 了**——内核在 exe 里。少一个文件不是目的，真正的
+收益是「丢了那个 dll」这一类故障不再存在：它以前只会表现为「启动后什么包
+都打不开」，而安装器漏拷一次就中招。
 
 端到端必须真的跑，不能只看编译通过：
 

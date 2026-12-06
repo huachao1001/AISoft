@@ -220,6 +220,11 @@ def main(argv):
     parser.add_argument('--subsystem', default='',
                         help='"gui" when the library needs a windowed '
                              'executable (no console window)')
+    parser.add_argument('--whole-archive', action='store_true',
+                        help='link this library with /WHOLEARCHIVE instead of '
+                             'per-function /INCLUDE. Needed when the library '
+                             'registers itself through static initializers '
+                             'that nothing references (7-Zip format handlers)')
     parser.add_argument('--no-functions', action='store_true',
                         help='skip the symbol scan. core.pylib has no script '
                              'functions, so scanning it would only cost time')
@@ -388,6 +393,19 @@ def main(argv):
     # 作者该关心的事。脚本里 `import tray` 就是唯一的信号。
     if options.subsystem:
         manifest['subsystem'] = options.subsystem
+    # ── 整库链接 ──
+    #
+    # 7-Zip 靠静态初始化对象注册格式与编解码器（`CRegisterArc g_RegisterArc;`），
+    # 而那些对象没有任何外部引用。静态库按 `/INCLUDE` 逐个抽取时它们会被
+    # 整体丢弃——实测：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回 0，加
+    # `/WHOLEARCHIVE` 才返回 1。
+    #
+    # 所以「这个库必须整库链接」是**库自己的属性**，不是链接器临时决定的：
+    # 写进 manifest，`pcc` 据此给这个 `.lib` 加 `/WHOLEARCHIVE:`。
+    #
+    # 只在为真时写：绝大多数库没有这个需求，默认值不该出现在每个包里。
+    if options.whole_archive:
+        manifest['wholeArchive'] = True
     if len(libraries) > 1:
         # 平台 → 角色 → 归档内路径。读取端按角色取，不按文件名猜。
         manifest['platform_files'] = {

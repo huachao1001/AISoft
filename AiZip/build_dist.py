@@ -1,14 +1,20 @@
-﻿"""构建 dist/：AiZip.exe + AiZipKernel.dll + shellmenu.dll（+ 安装包）。
+﻿"""构建 dist/：AiZip.exe + shellmenu.dll（+ 安装包）。
 
 ── dist/ 里放什么 ──
 只放「拿到就能跑」的东西：
 
-  AiZip.exe           打包好的程序（launcher + 脚本 + 六份布局 + 图标）
-  AiZipKernel.dll     7z 引擎，必须与 exe 同目录
+  AiZip.exe       打包好的程序（launcher + 脚本 + 六份布局 + 图标 + 7z 内核）
   shellmenu.dll   右键菜单组件（AiPy 自带的通用 COM），pcc 自动解到这里
-  AiZipSetup.exe      成品安装包（AiInstaller 打的）
+  AiZipSetup.exe  成品安装包（AiInstaller 打的）
 
 不放 `.pylib`：那些是 pcc 打包时用的输入，用户不需要（也不需要 pcc 本身）。
+
+── 为什么没有 AiZipKernel.dll 了 ──
+
+7-Zip 内核现在静态链在 exe 里（`archive7z` 系统库），所以交付形态从
+「exe + 一个必须同目录的 dll」回到「一个 exe」。少一个文件不是目的，真正的
+收益是「丢了那个 dll」这一类故障——它以前只会表现为「启动后什么包都打不开」，
+而且安装器漏拷一次就中招。
 
 ── 为什么 exe 叫 AiZip.exe 而不是 aizip.exe ──
 和其它 Windows 程序一样，看得出这是个应用。文件名也是右键菜单 AppPath 指向
@@ -77,7 +83,7 @@ def build_setup(dist, packer):
         return False
 
     # 清单要的文件都在 dist 里备好了才打；缺一个就说明上游构建没跑完。
-    required = ('AiZip.exe', 'AiZipKernel.dll', 'shellmenu.dll')
+    required = ('AiZip.exe', 'shellmenu.dll')
     missing = [name for name in required
                if not os.path.exists(os.path.join(dist, name))]
     if missing:
@@ -123,20 +129,12 @@ def main():
         return 2
 
     dist = os.path.join(ROOT, 'dist')
-    # ── 先把内核 dll 挪出 dist 再清空 ──
+    # ── 清空 dist ──
     #
-    # kernel/ 的 CMake 把产物写进 `dist/`（它与 exe 同目录才能被
-    # `os.dll.load` 找到），而这里马上要 rmtree(dist)。不先挪走的话，
-    # 「刚构建好的内核被自己的打包脚本删掉，然后报找不到内核」——从头
-    # 构建时必然踩到，症状看起来像 kernel 没编。
-    #
-    # 挪到 `build/`：那是中间物目录，不会进发布件，下面找内核的第一站
-    # 也正是它。
-    kernel_in_dist = os.path.join(dist, 'AiZipKernel.dll')
-    kernel_in_build = os.path.join(ROOT, 'build', 'AiZipKernel.dll')
-    if os.path.exists(kernel_in_dist):
-        os.makedirs(os.path.dirname(kernel_in_build), exist_ok=True)
-        shutil.copy2(kernel_in_dist, kernel_in_build)
+    # 以前这里要先把 `AiZipKernel.dll` 挪出去，因为 kernel/ 的 CMake 直接把
+    # 产物写进 dist、而这里马上要 rmtree。内核静态链进来之后没有这个文件了，
+    # 那一段也一起删掉——留着一个「为了保住一个不存在的文件」的步骤，下次
+    # 读这段代码的人会以为内核还在外面。
     if os.path.isdir(dist):
         shutil.rmtree(dist)
     os.makedirs(dist)
@@ -161,15 +159,6 @@ def main():
         print(result.stdout)
         print(result.stderr)
         return 1
-
-    # 内核 dll 必须与 exe 同目录：`os.dll.load("AiZipKernel")` 按 exe 目录找。
-    source_dll = os.path.join(ROOT, 'build', 'AiZipKernel.dll')
-    if not os.path.exists(source_dll):
-        source_dll = os.path.join(ROOT, 'dist', 'AiZipKernel.dll')
-    if not os.path.exists(source_dll):
-        print('找不到 AiZipKernel.dll（先构建 kernel/）')
-        return 1
-    shutil.copy2(source_dll, os.path.join(dist, 'AiZipKernel.dll'))
 
     # ── 右键菜单组件：pcc 已经把它解到 exe 旁边 ──
     #

@@ -486,6 +486,22 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
     }
     if (info.subsystem == "gui") libraryWantsGui = true;
     // 库本身必须出现在命令行上，否则被点名的符号无从解析。
+    //
+    // ── 整库链接的库走 /WHOLEARCHIVE，而不是按函数 /INCLUDE ──
+    //
+    // 7-Zip 这类库靠自己构造的全局对象注册格式，那些对象没人引用，按 `.obj`
+    // 抽取时会被整体丢弃。实测：只 /INCLUDE 入口时 `aizip_open(zip)` 返回 0，
+    // 整库链接才返回 1——而症状是「能打开文件、一个格式都不认」，不报错。
+    //
+    // 整库链接是按**库文件**生效的，所以这类库必须自成一份 `.pylib`：并进
+    // `system.pylib` 会连带把 fs/os/ui 也整库拉进来，按需链接就废了。
+    //
+    // 这里只换「怎么把库交给链接器」，下面的流程（校验脚本调的每个函数
+    // 库里都有、记 functions、点名模块注册项与裸名、登记载荷）一条都不跳过：
+    // 整库链接**确实**把整个库拉进了产物，但「脚本用到了哪些函数」仍然要按
+    // 脚本的扩展表记——那是打印与断言的依据，写成库里的全部函数就等于
+    // 声称调用了一个根本没被调用的函数，`aipy_example_linking` 那种「恰好」
+    // 判据会当场失真。
     auto existing = extractedArchives.find(archive);
     if (existing == extractedArchives.end()) {
       const std::string libraryPath = joinPath(
@@ -493,7 +509,11 @@ bool relink(const std::string& buildDir, const std::string& libraryDir,
                           toolchain->librarySuffix());
       std::uint64_t size = 0;
       if (!pylib.extractLibrary(libraryPath, &size, error)) return false;
-      command.push_back(libraryPath);
+      if (pylib.manifest().wholeArchive) {
+        command.push_back(toolchain->quoteWholeArchive(libraryPath));
+      } else {
+        command.push_back(libraryPath);
+      }
       existing = extractedArchives.emplace(archive, libraryPath).first;
     }
     (void)existing;

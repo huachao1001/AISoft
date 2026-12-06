@@ -106,7 +106,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 **它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
 `src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
-现有十一个：
+现有十五个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
@@ -116,7 +116,10 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/os_path` | `os.path` | 路径查询 |
 | `src/libs/time` | `time` | 时间与格式化 |
 | `src/libs/json` | `json` | 数据交换 |
+| `src/libs/archive` | `archive` | 块压缩（XPRESS_HUFF）、`bytes` 的小端定长整数 |
+| `src/libs/archive7z` | `archive7z` | 完整 7-Zip：建包、枚举、解压（**整库链接**） |
 | `src/libs/sys` | `sys` | `argv()` / `executable()` |
+| `src/libs/os_dll` | `os.dll` | 按函数表调用本机共享库 |
 | `src/libs/os_tray` | `os.tray` | 托盘图标、右键菜单、左键回调 |
 | `src/libs/os_fileassoc` | `os.fileassoc` | 扩展名关联、图标 |
 | `src/libs/os_shellmenu` | `os.shellmenu` | 资源管理器右键菜单加项 |
@@ -128,6 +131,54 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块.函数`）。
 `fsutil` 三样都没有——它不导出任何脚本可见的名字，只是几个 C++ 工具函数。
 放进 `libs/` 会让它看起来像一个能 `import` 的库，而那正是「目录名在说谎」。
+
+**唯一的例外是 `src/libs/archive/third_party/7z/`：那是 7-Zip 的完整源码树，
+不是本项目的代码。** 它跟着 `archive` 走，因为它是这个库的源码依赖（pcc 用它
+的 deflate 解码器读 `.pylib`，`archive7z` 用它的完整内核）。它不含
+`module.cpp`、不用任何宏、也从不被 `import`——判据是「它测的是一份上游代码的
+边界」。所以 `check_standard` / `check_cross_obj` / `tools/check_no_ui.py`
+都把 `third_party/` 子目录当成**冻结的上游树**跳过：那些目录里的 `Window` /
+`Registry` / 违反本项目风格的头都属于 7-Zip，不是我们要改的东西。扫描它们
+不会发现本项目的缺陷，只会让「升级 7-Zip」变成「先修上游代码」。
+
+### `archive7z`：唯一的整库链接库，因此自成一份 `.pylib`
+
+**7-Zip 的格式与编解码器 handler 靠全局对象的构造函数注册自己**
+（`CRegisterArc g_RegisterArc;`），那些对象没有任何外部引用。静态库按 `.obj`
+抽取时它们会被整体丢弃——实测过：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回
+0，加 `/WHOLEARCHIVE` 才返回 1。而症状是「能打开文件、一个格式都不认」，不
+报错，只是所有解压都失败。
+
+所以这个需求是**库自己的属性**，不是链接器临时决定的：`pack_pylib.py` 把它写
+进 manifest 的 `wholeArchive` 字段（`--whole-archive`），`pcc` 据此给那个
+`.lib` 加 `/WHOLEARCHIVE:`。
+
+**为什么它不能并进 `system.pylib`**：`/WHOLEARCHIVE` 按**库文件**生效，不能只
+作用于其中几个 `.obj`。并进 `system` 之后，任何 `import archive7z` 的产物都会
+把整个 `system_pylib.lib`（fs / os / ui / tray 全部）整库拉进来——按需链接就
+废了。分开之后，整库链接的作用范围停在 `archive7z.lib` 身上。
+
+**代价是明确的**：用到它的产物多约 1.56 MB 代码（`.text` 178,701 →
+1,564,749）。不用它的产物一个字节都不多。
+
+**`archive7z` 的 manifest 函数清单仍然只记脚本真的调到的那些。** 产物里会有
+全部六个函数（整库链接的定义），但「这个脚本调了什么」那份记录必须是脚本的
+扩展表——`aipy_example_linking` 的「恰好」判据读的是它。所以那条测试要**先问
+manifest 的 `wholeArchive`**，对这类库把期望集合换成全部函数，其余库仍按
+「恰好」比。不然它会对着正确的产物报失败，然后人就会把判据改成「包含」——
+那会让整库链接之外每个库都失去保护。
+
+**MASM 汇编必须编，不能省。** `Asm/x86/*.asm` 提供 `AesCbc_Encode_HW`、
+`Sha256_UpdateBlocks_HW`、`CrcUpdateT12` 这些硬件加速符号，而 C 源在
+`#ifdef` 里引用它们——不编汇编链接不过。踩过两个坑：
+
+* `enable_language(ASM_MASM)` 必须在使用 `Z7_ASM_SOURCES` **之前**，否则报
+  `Missing variable is: CMAKE_C_COMPILE_OBJECT`，那句话完全指不出根因。
+* **全局的 `/Zc:__cplusplus` 不能被汇编规则继承。** ml64 把它当 `/Z` 的参数，
+  然后**静默不产出 `.obj`**：编译报告成功、退出码 0，归档时才发现文件不存在
+  （`LNK1181`）。所以 `add_compile_options` 里的 C/C++ 开关都按
+  `COMPILE_LANGUAGE:C,CXX` 收窄。`/permissive-`、`/utf-8` 只会产生 A4018
+  警告，但那几个 `/Z*` 会被拆成合法的单字母选项——统一挡住最省事。
 
 **为什么叫 `fsutil` 而不叫 `io`**：`io` 在 Python 里是一个**能 `import` 的
 标准库**。这一层却完全不导出脚本可见的名字，叫 `io` 会让人以为
@@ -148,15 +199,15 @@ pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块
 （含 ui）都不许 include 外部框架的头」变成无条件规则——放宽的是符号名，
 收紧的是依赖方向。
 
-**十一个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
+**十三个能力模块打包成一个 `system.pylib`。** 抽取粒度是 `.obj`，与「一个
 库里装几个模块」无关：`/INCLUDE` 点一个 `fn_*.obj` 仍然只抽一个。实测合并
 前后「只调 open」的产物 615,105 B → 615,105 B（+0）、「不用扩展」
 568,493 B → 568,493 B（+0），注册节仍是 `[('fs','open')]`。
 
-合并唯一真实的代价是**属性必须下移到模块级**：十个模块共享一份原生库，
+合并唯一真实的代价是**属性必须下移到模块级**：十几个模块共享一份原生库，
 但函数清单不同、裸名只有 `fs` 有、子系统只有 `os.tray` 要 `gui`。所以
 manifest 多了 `modules` 表，每个模块记自己的 `functions` / `bare_names` /
-`subsystem` / `symbolPrefix`。字段留在归档级就只能挑一个值代表十个模块。
+`subsystem` / `symbolPrefix`。字段留在归档级就只能挑一个值代表所有模块。
 
 **`threading` 不并进去。** 它的存在意义是证明「一个第三方库能独立打包、
 独立按需链接」；并进 `system` 之后这条能力就只剩代码里的一句注释。
@@ -1566,8 +1617,9 @@ core.pylib     (ZIP, deflate)
 **写包在构建期用 Python，读包在用户机器上用 C++。** 这不是随手选的分工，
 是两个约束的交点：写包只在构建机发生，那时一定有解释器，`zipfile` 直接
 可用；读包发生在终端用户机器上（`pcc --exe`），那里不能有解释器。
-所以 inflate **复用 7-Zip 的 `DeflateDecoder`**（`third_party/7z/`，35 个
-文件、220 KB），不自己写——手写 inflate 是纯风险，没有收益。
+所以 inflate **复用 7-Zip 的 `DeflateDecoder`**（`src/libs/archive/third_party/7z/`
+里的完整源码树，`aipy_deflate` 只从里面挑 6 个文件编），不自己写——手写
+inflate 是纯风险，没有收益。
 
 两条踩过的坑：
 
@@ -2024,7 +2076,7 @@ dist/
 
 所以打包清单是**三行**平行列表：目标名、模块名、是否发布。
 
-**系统库不再一模块一文件。** 十一个能力模块合进 `system.pylib`，所以发布目录
+**系统库不再一模块一文件。** 十三个能力模块合进 `system.pylib`，所以发布目录
 从十个文件降到三个（`core` + `system` + `threading`）。合并之后**必须**删掉
 残留的分库归档（`fs.pylib`、`os.pylib`…）：读取端先找 `<module>.pylib`，留
 一份旧的就会盖住 `system.pylib` 里的新版，而「哪个在生效」又变成两个答案。
@@ -2086,7 +2138,42 @@ cmake --build build
 cd build && ctest --output-on-failure
 ```
 
-二十八条测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
+### 只测改动过的模块
+
+**改了哪个模块就只跑那个模块的测试。全量跑是浪费时间，不是严谨。**
+
+判据是「这次改动可能破坏什么」，不是「把所有东西都跑一遍」。改
+`src/libs/archive7z/` 的一个 `fn_*.cpp`，`aipy_lib_ui` 与 `aipy_lib_os_tray`
+通过与否完全由同一次改动决定不了——它们要么本来就红、要么本来就绿，跑一遍
+只是多等 40 秒。
+
+```bat
+:: 只跑一个库
+ctest -R aipy_lib_archive7z --output-on-failure
+
+:: 跑几个相关的（正则）
+ctest -R "aipy_lib_archive|aipy_lib_archive7z|aipy_example_linking" --output-on-failure
+
+:: 看看有哪些测试名
+ctest -N
+```
+
+**什么时候才值得全量**：
+
+- 改了 `src/` 顶层（VM、`Value`、内建、字节码加载器）——那是所有库的地基
+- 改了 `include/aipy/` 下的公共头
+- 改了 `tools/pcc/`（编译器 / 链接器 / 打包器）——它决定每个产物怎么链
+- 改了 CMake 的全局设置（编译选项、`aipy_pylib_*` 目标、打包清单）
+- 交付之前
+
+**改一个库的 `fn_*.cpp` 或只改一个 `tests/libs/check_*.py` 时**：跑那一个
+就够，加一条 `aipy_example_linking`（它扫全部示例，能抓到「这个库的示例
+和产物注册节对不上」）。
+
+`aipy_cross_obj` 与 `aipy_standard` 是**静态扫描**，几秒钟完事，而且它们的
+判据覆盖整个 `src/libs/`——改任何库都值得一起跑，成本可忽略。
+
+三十五个测试。每个系统库一条（`aipy_lib_<库>`），另加语言层、逐字节对拍与发布契约：
 
 | 测试 | 作用 |
 |---|---|
@@ -2104,6 +2191,8 @@ cd build && ctest --output-on-failure
 | `aipy_lib_os_path` | `os.path`：四个查询、失败返回值、函数级按需、示例 |
 | `aipy_lib_time` | `time`：五个函数、格式化、函数级按需、示例 |
 | `aipy_lib_json` | `json`：往返、整数/浮点区分、失败返回 None、函数级按需、示例 |
+| `aipy_lib_archive` | `archive`：压缩往返（含空块、不可压数据）、u32/u64 字节序与偏移、失败返回 None、与安装包 Trailer 对拍、函数级按需、示例 |
+| `aipy_lib_archive7z` | `archive7z`：ZIP / 7Z 建包 → 枚举 → 解压往返、路径分隔符统一、失败返回 None、**整库链接真的生效**（格式注册没被丢）、打包器只记脚本调到的函数、示例 |
 | `aipy_lib_sys` | `sys`：`argv()` / `executable()`、函数级按需、示例 |
 | `aipy_lib_threading` | 线程库：`Thread`/`Event` 对齐、函数级按需、`with` 完整语义、提交时校验 |
 | `aipy_lib_os_tray` | `os.tray`：函数级按需、`gui` 子系统、失败返回值约定 |
@@ -2132,6 +2221,13 @@ cd build && ctest --output-on-failure
 一起）。按需链接退化时症状极轻：功能全对、测试全绿，只有产物偏大。而断言
 「产物里有 greet」在整库链接时同样成立，等于没验。
 
+**「恰好」在整库链接的库上意味着「它的全部函数」。** 脚本调
+`archive7z.version` 一个函数，产物里就会出现全部六个——那是
+`/WHOLEARCHIVE` 的定义，不是退化。所以这条测试先读每个 `.pylib` 的
+manifest，对 `wholeArchive` 为真的模块把期望集合换成它的全部函数；其余库
+仍然逐条比。不这样分时它会对**正确**的产物报失败，然后人就会把判据改成
+「包含」——那会让整库链接之外的每个库都失去保护。
+
 这条测试自己踩过一个坑：最初 `AIPY` 只回退一级，`EXAMPLES` 指向不存在的
 `tests/examples`，`os.walk` 一份也收不到，然后它报「全部通过」。空集合上的
 全称命题恒真——所以它现在会先断言「至少扫到一份示例」，且「至少一份真的
@@ -2148,6 +2244,21 @@ cd build && ctest --output-on-failure
 判据不是「禁止跨 obj」（共用层本来就是跨的），而是「**每个跨 obj 的调用点
 都被明确分类过**」：热循环里的必须 `inline`，只被一处调用的必须写明理由。
 理由写不出来，就说明那个函数只是碰巧在现在的位置。
+
+**两个新增的豁免类别，各自有判据。**
+
+`WHOLE_SUBSYSTEM` 是「整段搬来的子系统」——`archive7z` 的
+`aizip_kernel.cpp` / `kstreams.cpp` / `kutil.cpp` / `z7api.cpp`。它们原本是
+`AiZipKernel.dll` 的内部布局，搬过来只换了命名空间、没有重新划分编译单元，
+所以「每个函数只有一个调用者」是那份设计的形状。逐函数登记会变成 60 行
+「XX 的实现，调用一次」，而那条判据要找的是「碰巧长在那里的函数」——流水线
+内部没有这种候选。包装层（`support.cpp`、各个 `fn_*.cpp`）仍然逐条登记。
+
+`callers_of` 现在也把**取地址**算作一次引用（`&name`）。本项目里确实有函数
+从不被直接调用、只把地址交给另一层去调：会话推进就是那样
+（`stepOnce(&aizip_extract_step, ...)`），因为「把脚本函数传进 C++」在这个
+语言里做不到，只能反过来传 C++ 函数进去。只认 `name(` 时这些函数会被算成
+「0 个调用者」，而它们恰恰是跨 obj 传过去的——判据漏掉的正是它该抓的那一半。
 
 ## 体积判据必须看 `.text`，不能看文件大小
 
