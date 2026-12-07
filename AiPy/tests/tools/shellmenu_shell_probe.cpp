@@ -174,6 +174,18 @@ int wmain(int argc, wchar_t** argv) {
   // 「压缩到」这类固定前缀认。
   //
   // 不用项数：其他软件装的处理器会让项数在机器之间漂。
+  //
+  // ── 前缀认项必须与「dll 真的加载了」合取 ──
+  //
+  // 别家的处理器完全可能产出同样前缀的项（好压的菜单里就有「解压到…」
+  // 与「压缩到…」）。只看文案时，插件没加载会报成 `has_component:1`，
+  // 而调用方按序号去点这些项，点中的是**别家程序**的菜单——实测踩过：
+  // 一次未提权的外壳测试点了三项好压的菜单，把好压的窗口弹了出来。
+  //
+  // 外壳加载组件是进程内的，所以 `shellmenu.dll` 不在模块表里时，菜单里
+  // 就不可能出现它算出来的项。这条合取把「文案碰巧相同」排除掉。
+  const bool componentLoaded =
+      ::GetModuleHandleW(L"shellmenu.dll") != nullptr;
   bool found = false;
   int componentOrdinal = -1;   // 组件项里第几个（0 起，跳过分隔符）
   UINT targetId = 0;
@@ -181,9 +193,10 @@ int wmain(int argc, wchar_t** argv) {
     wchar_t text[512] = {};
     ::GetMenuStringW(popup, index, text, 512, MF_BYPOSITION);
     const std::wstring label = text;
-    if (label.find(L"用爱压") != std::wstring::npos ||
-        label.find(L"解压到") != std::wstring::npos ||
-        label.find(L"压缩到") != std::wstring::npos) {
+    if (componentLoaded &&
+        (label.find(L"用爱压") != std::wstring::npos ||
+         label.find(L"解压到") != std::wstring::npos ||
+         label.find(L"压缩到") != std::wstring::npos)) {
       found = true;
       ++componentOrdinal;
       if (componentOrdinal == invokeIndex) {
@@ -194,8 +207,7 @@ int wmain(int argc, wchar_t** argv) {
   // 外壳加载组件是**进程内**的，所以加载过就一定在本进程的模块表里。
   // 这一条把「合并出项了」与「根本没调组件」分开：没有它，别的处理器碰巧
   // 产出一句同样前缀的文案也会被当成通过。
-  const bool loaded =
-      ::GetModuleHandleW(L"shellmenu.dll") != nullptr;
+  const bool loaded = componentLoaded;
 
   std::printf("count:%d\n", count);
   std::printf("component_loaded:%d\n", loaded ? 1 : 0);

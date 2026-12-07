@@ -71,6 +71,16 @@ void setOwner(void* handle, void* ownerHandle);
 // 这个句柄此刻是不是可见（`IsWindowVisible`）。判据必须是真实状态，所以
 // 由平台层问系统，而不是由 `Window` 记一个布尔。
 bool isWindowVisible(void* handle);
+// 把窗口摆到它所在显示器的**工作区**中央（工作区 = 屏幕减去任务栏）。
+//
+// ── 为什么按工作区而不是整块屏幕 ──
+// 按整屏居中时，只要任务栏在底部，窗口的视觉中心就会偏上一点点——那正是
+// 用户说「没居中」时看到的东西。工作区才是「用户觉得可用的那块」。
+//
+// 取 `MonitorFromWindow(MONITOR_DEFAULTTONEAREST)` 而不是主显示器：多屏时
+// 弹窗应该出现在主窗口所在的那块屏上，摆到主屏去会让它看起来凭空跳到别的
+// 显示器。
+void centerOnScreen(void* handle);
 void setTitle(void* handle, const std::string& utf8Title);
 void invalidate(void* handle);
 

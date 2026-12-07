@@ -864,6 +864,7 @@ const PropertyEntry kWindowProperties[] = {
     AIPY_UI_WINDOW_PROP("minimizable"),
     AIPY_UI_WINDOW_PROP("maximizable"),
     AIPY_UI_WINDOW_PROP("enabled"),
+    AIPY_UI_WINDOW_PROP("center_on_screen"),
     AIPY_UI_WINDOW_PROP("width"),
     AIPY_UI_WINDOW_PROP("height"),
     AIPY_UI_WINDOW_PROP("min_width"),

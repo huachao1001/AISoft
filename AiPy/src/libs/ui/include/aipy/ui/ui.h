@@ -2526,6 +2526,17 @@ class Window : public std::enable_shared_from_this<Window> {
   // 窗口是否接受输入。模态弹窗打开时主窗口置假：它照样画、照样响应重绘，
   // 只是收不到鼠标与键盘——`EnableWindow(false)` 在系统眼里就是这个意思。
   bool enabled = true;
+  // 建窗时摆到所在显示器的**工作区**中央，而不是让系统按 `CW_USEDEFAULT`
+  // 层叠摆放。
+  //
+  // ── 为什么弹窗必须显式要求它 ──
+  // `CW_USEDEFAULT` 是按「第几个窗口」逐次右移下移的。主窗口先建、接着弹窗
+  // 建出来就带那段偏移，大窗口看不出来，560×176 的参数框一眼就偏——用户报
+  // 的是「弹窗没居中」。
+  //
+  // 与 `systemFrame` 一样是**声明**而不是调用 `center()`：调用式写法要求
+  // 「必须在建窗之后、显示之前」这条顺序，而那正是属性驱动要消灭的东西。
+  bool centerOnScreen = false;
   // 初始尺寸与最小尺寸（设计值）
   int initialWidth = 900;
   int initialHeight = 620;

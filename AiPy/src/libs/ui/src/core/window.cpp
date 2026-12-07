@@ -647,6 +647,12 @@ bool Window::setProperty(const std::string& name, const Value& value) {
   } else if (name == "resizable") {
     resizable = value.toBool();
     if (handle_ != nullptr) native::applyFrame(handle_, this);
+  } else if (name == "center_on_screen") {
+    // 建窗时生效；窗口已经在显示时立刻挪一次——脚本可能先 show 再设它。
+    centerOnScreen = value.toBool();
+    if (centerOnScreen && handle_ != nullptr) {
+      native::centerOnScreen(handle_);
+    }
   } else if (name == "minimizable") {
     minimizable = value.toBool();
     if (handle_ != nullptr) native::applyFrame(handle_, this);
@@ -706,6 +712,7 @@ Value Window::getProperty(const std::string& name) const {
   if (name == "minimizable") return Value(minimizable);
   if (name == "maximizable") return Value(maximizable);
   if (name == "enabled") return Value(enabled);
+  if (name == "center_on_screen") return Value(centerOnScreen);
   // 窗口建好之后读的是真实尺寸（物理像素），否则是初始设计值。
   if (name == "width") {
     return Value(static_cast<long long>(impl_->open ? impl_->width : 0));

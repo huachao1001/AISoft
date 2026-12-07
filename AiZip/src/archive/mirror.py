@@ -23,8 +23,8 @@
 import os
 import os.path
 
-import src.launch as launch
-import src.util as util
+import src.core.launch as launch
+import src.core.util as util
 
 
 STAGE_ROOT_NAME = ".stage"
@@ -271,7 +271,7 @@ def replace_slash(inner_path):
 def parent_of_on_disk(path):
     """磁盘路径的父目录。
 
-    ── 为什么不用 src.launch.parent_dir ──
+    ── 为什么不用 src.core.launch.parent_dir ──
     那个函数返回的是 `/` 风格，而这里要拼给 `os.makedirs` 用的是本机
     分隔符。多绕一层转换不如就地算清楚。
     """

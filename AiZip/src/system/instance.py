@@ -25,7 +25,7 @@ import os.path
 
 import os.dll
 
-import src.launch as launch
+import src.core.launch as launch
 
 
 INSTANCE_NAME = "AIZip.SingleInstance"

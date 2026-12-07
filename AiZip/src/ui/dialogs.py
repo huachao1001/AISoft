@@ -25,8 +25,8 @@ import os.path
 
 import ui
 
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 
 # 压缩格式：显示名 → 内核认的名字。

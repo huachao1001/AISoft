@@ -1358,6 +1358,12 @@ bool createWindow(Window* window) {
   // 我们这张，看得出闪。
   if (window->icon) setWindowIcon(handle, window->icon->platformHandle());
 
+  // ── 居中放在最后 ──
+  //
+  // 位置必须在**尺寸定下来之后**算：上面那段「无标题栏时按客户区反推窗口
+  // 尺寸」会改窗口大小，先居中再改尺寸就是按旧宽度算的中心，弹窗会偏左。
+  if (window->centerOnScreen) centerOnScreen(handle);
+
   // ── 这里**不**显示窗口，也不画 ──
   //
   // 早先这里 `ShowWindow` + `UpdateWindow` + `repaint`，结果是：`UpdateWindow`
@@ -1467,7 +1473,42 @@ bool isWindowVisible(void* handle) {
   return ::IsWindowVisible(static_cast<HWND>(handle)) != 0;
 }
 
-// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
+void centerOnScreen(void* handle) {
+  if (handle == nullptr) return;
+  HWND hwnd = static_cast<HWND>(handle);
+
+  // 窗口自己那块屏：多屏时弹窗应当出现在主窗口所在的显示器上。
+  // `MONITOR_DEFAULTTONEAREST` 保证句柄无效时也总能拿到一块。
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (monitor == nullptr ||
+      !::GetMonitorInfoW(monitor, &info)) {
+    return;
+  }
+
+  const RECT& work = info.rcWork;
+  RECT current{};
+  if (!::GetWindowRect(hwnd, &current)) return;
+  const int width = current.right - current.left;
+  const int height = current.bottom - current.top;
+
+  // 按**工作区**居中：任务栏占掉的那一条不算可用区域，按整屏居中会让视觉
+  // 中心偏上一点——那正是「看起来没居中」的来源。
+  int x = work.left + ((work.right - work.left) - width) / 2;
+  int y = work.top + ((work.bottom - work.top) - height) / 2;
+
+  // 窗口比工作区还大时（小屏 + 高 DPI），居中会算出负数让它露到屏幕外。
+  // 夹回工作区左上角，至少标题栏还够得着。
+  if (x < work.left) x = work.left;
+  if (y < work.top) y = work.top;
+
+  ::SetWindowPos(hwnd, nullptr, x, y, 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// 按字段重算样式。为什么需要它：`win.system_frame = False` 写在一行里，而
+// 它的效果必须在一行之后可见——否则脚本得把设置挪到 show() 之前，那是
 // **顺序依赖**，而顺序依赖正是属性驱动要消灭的东西。
 void applyFrame(void* handle, Window* window) {
   if (handle == nullptr || window == nullptr) return;
@@ -1862,6 +1903,7 @@ void closeWindow(void*) {}
 void setOwner(void*, void*) {}
 void setEnabled(void*, bool) {}
 bool isWindowVisible(void*) { return false; }
+void centerOnScreen(void*) {}
 void applyFrame(void*, Window*) {}
 void setWindowIcon(void*, void*) {}
 void frameInsets(void*, int* left, int* top, int* right, int* bottom) {

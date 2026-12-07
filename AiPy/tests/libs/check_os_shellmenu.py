@@ -536,21 +536,38 @@ def main(argv):
             # 逐个点组件算出来的每一项：每一项都要 S_OK。只点第一项不够——
             # 第一项恰好是「用爱压打开...」（参数为空），它的失败看起来像
             # 「打开了但没动作」，容易被误判成别的问题。
-            for ordinal in range(4):
-                clicked = subprocess.run(
-                    [os.path.join(probe_dir,
-                                  'aipy_shellmenu_shell_probe.exe'),
-                     shell_target, '--invoke', str(ordinal)],
-                    capture_output=True, text=True, encoding='utf-8',
-                    errors='replace')
-                # 序号超出实际项数时探针返回 4 且打印 invoke_target:-1，
-                # 那不是失败，只是这一轮没那么多项。
-                if 'invoke_target:-1' in clicked.stdout:
-                    break
-                check('聚合路径点第 %d 项返回成功' % ordinal,
-                      clicked.returncode == 0 and
-                      'invoke_result:0x00000000' in clicked.stdout,
-                      (clicked.stdout + clicked.stderr).strip())
+            #
+            # ── 组件没加载就一项都不点 ──
+            #
+            # 这一轮已经红在 `component_loaded` 上了（最常见的原因是没提权，
+            # 写 HKLM 被拒）。此时菜单里剩的全是**别家程序**的项，而它们的
+            # 文案可能同样带「解压到」/「压缩到」——继续按序号点就是在替用户
+            # 点别的软件。实测踩过：一次未提权的运行真的把好压的窗口弹了出来。
+            #
+            # 探针现在已经把「dll 加载了」与文案前缀合取，所以这里点也点不到
+            # 别家的项；但那条判据只该在组件真的可用时执行，否则它验的是
+            # 「别家的菜单能不能点」。
+            component_ready = 'component_loaded:1' in merged.stdout
+            if not component_ready:
+                check('组件未加载，跳过点击验证', False,
+                      '菜单里的项不是本组件的（常见原因：没提权，'
+                      '写 HKLM 被拒）')
+            else:
+                for ordinal in range(4):
+                    clicked = subprocess.run(
+                        [os.path.join(probe_dir,
+                                      'aipy_shellmenu_shell_probe.exe'),
+                         shell_target, '--invoke', str(ordinal)],
+                        capture_output=True, text=True, encoding='utf-8',
+                        errors='replace')
+                    # 序号超出实际项数时探针返回 4 且打印 invoke_target:-1，
+                    # 那不是失败，只是这一轮没那么多项。
+                    if 'invoke_target:-1' in clicked.stdout:
+                        break
+                    check('聚合路径点第 %d 项返回成功' % ordinal,
+                          clicked.returncode == 0 and
+                          'invoke_result:0x00000000' in clicked.stdout,
+                          (clicked.stdout + clicked.stderr).strip())
 
             # ── 真的走一遍 COM：组件算出的菜单必须按文件名变 ──
             #
