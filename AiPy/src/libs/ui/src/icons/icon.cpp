@@ -276,8 +276,18 @@ void appendSave(Path* path) {
 //
 // 为什么不做成 Path 的方法：那是「解析 SVG 时的工具」，不是路径本身的能力。
 // 放进 Path 会让 `ui.h` 多一个只在内部用的函数，而 Path 的公开面已经够大了。
+//
+// ── `connect` 决定起点要不要 `moveTo` ──
+//
+// AiUI 那边圆弧是往**一条**折线里追加点（`Stroke` 收集器），所以「上一段弧的
+// 终点 → 这一段弧的起点」之间那条直线是自然连上的。圆角矩形正是靠它：四段
+// 90° 弧首尾相接，中间的直边就是两点之间的连线段。
+//
+// 移植成 `Path` 时每段弧都从 `moveTo` 起笔，直边就全丢了——圆角矩形只剩四个
+// 孤立的角弧（实际大小看起来像四个括号、演示看起来像虚框）。所以 `connect`
+// 为真时跳过 `moveTo`，让 `cubicTo` 直接从上一个终点连下来。
 void arcTo(Path* path, float cx, float cy, float r, float fromRadians,
-           float sweepRadians, int steps) {
+           float sweepRadians, int steps, bool connect = false) {
   const float step = sweepRadians / static_cast<float>(steps);
   // 每一小段用 tan(step/4) 求控制点长度：这是把圆弧拟合为三次贝塞尔的标准
   // 系数，误差随段数平方下降。8 段之后肉眼不可分辨。
@@ -287,7 +297,7 @@ void arcTo(Path* path, float cx, float cy, float r, float fromRadians,
     const float a1 = a0 + step;
     const float c0 = std::cos(a0), s0 = std::sin(a0);
     const float c1 = std::cos(a1), s1 = std::sin(a1);
-    if (i == 0) {
+    if (i == 0 && !connect) {
       path->moveTo(cx + r * c0, cy + r * s0);
     }
     path->cubicTo(cx + r * (c0 - k * s0), cy + r * (s0 + k * c0),
@@ -352,6 +362,18 @@ void appendZoomInIcon(Path* path) { appendMagnifier(path, true); }
 void appendZoomOutIcon(Path* path) { appendMagnifier(path, false); }
 
 
+// 圆角矩形整圈：四段 90° 弧首尾相接——中间的直边靠相邻端点连成的线段。
+//
+// 最后一段要带回第一段的起点才闭合，否则右下角到起点之间会缺一条边。
+void appendRoundRect(Path* path, float l, float t, float rt, float b, float r) {
+  const float kPi = 3.14159265f;
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);              // 左上
+  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4, true);  // 右上
+  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4, true);        // 右下
+  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4, true);   // 左下
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4, true);          // 收口
+}
+
 // 旋转：圆角画框 + 左上角一小段带弧度的箭头。
 //
 // 弧不绕整圈：绕圈会把画框整个罩住，两者抢同一块地方，缩到 19px 就糊成
@@ -360,15 +382,10 @@ void appendZoomOutIcon(Path* path) { appendMagnifier(path, false); }
 void appendRotate(Path* path) {
   const float kPi = 3.14159265f;
   // 画框偏右下：左上那块要让给弧
-  const float l = 5.8f, t = 7.8f, rt = 22.0f, b = 22.2f, r = 3.0f;
-  // 圆角矩形整圈：四段 90° 弧接起来
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
-  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
-  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
-  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  appendRoundRect(path, 5.8f, 7.8f, 22.0f, 22.2f, 3.0f);
 
-  // 弧：圆心在框的左上角内侧，半径比框的半宽还大，整段绕在框外
+  // 弧：圆心在框的左上角内侧，半径比框的半宽还大，整段绕在框外。
+  // 必须独立起笔（`connect = false`），否则会从画框的终点连一条线过来。
   const float cu = 7.0f, cv = 7.7f, ar = 5.4f;
   const float aStart = kPi * 0.92f;
   const float aEnd = kPi * 1.70f;
@@ -414,12 +431,7 @@ void appendFitWindow(Path* path) {
 // 实际大小：方框 + 两条竖线夹着比例点，读作 1:1
 void appendZoomActual(Path* path) {
   const float kPi = 3.14159265f;
-  const float l = 1.4f, t = 1.4f, rt = 22.6f, b = 22.6f, r = 4.2f;
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
-  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
-  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
-  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  appendRoundRect(path, 1.4f, 1.4f, 22.6f, 22.6f, 4.2f);
   // 两条竖线按框宽的 28% 与 72% 处
   path->moveTo(7.3f, 7.1f);
   path->lineTo(7.3f, 16.0f);
@@ -432,13 +444,7 @@ void appendZoomActual(Path* path) {
 
 // 演示：屏幕 + 播放三角 + 支脚
 void appendPresent(Path* path) {
-  const float kPi = 3.14159265f;
-  const float l = 2.0f, t = 2.8f, rt = 22.0f, b = 18.2f, r = 2.8f;
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
-  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
-  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
-  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
-  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  appendRoundRect(path, 2.0f, 2.8f, 22.0f, 18.2f, 2.8f);
   // 播放三角也用描边：整排都是细线，一块实心会很扎眼
   path->moveTo(9.6f, 6.6f);
   path->lineTo(15.6f, 10.5f);
@@ -822,9 +828,15 @@ void Icon::drawVector(Canvas& canvas, const Rect& area, Color tint,
   const float basis = std::max(gridWidth_, gridHeight_);
   if (basis <= 0.0f) return;
   const float factor = static_cast<float>(side) / basis;
-  // 线宽分档，**不随比例缩放**：24px 时 1.5px，缩到 48px 时不该变 3px
-  // （那看起来像加粗体）。按边长分档与系统图标字体的粗细变化一致。
-  const int thickness = side <= 20 ? 1 : (side <= 40 ? 2 : 3);
+  // ── 线宽按网格等比缩放，不按尺寸分档 ──
+  //
+  // 原版是 `kStroke * g.k`，即 1.5 个网格单位换算成设备像素：24 网格画到
+  // 28px 时是 1.75px，落在一行像素上就成了「一条深线 + 两侧抗锯齿灰」。
+  //
+  // 早先这里分档（<=20 给 1、<=40 给 2），28px 直接取 2——整数线宽会整条
+  // 盖满两行像素、没有灰边，所以同一排图标看着比原版粗一档、黑一档。
+  // 实测深色像素占比 0.0451（原版 0.0279）、最暗值 32（原版 68）。
+  const float strokeWidth = 1.5f * factor;
 
   // 网格比目标小/宽时居中：把设计坐标系的原点对到正方形中心。
   const float offsetX =
@@ -837,7 +849,7 @@ void Icon::drawVector(Canvas& canvas, const Rect& area, Color tint,
   for (const Path& path : paths) {
     const Path scaled = path.scaled(factor, offsetX, offsetY);
     if (stroke) {
-      canvas.strokePath(scaled, thickness, tint);
+      canvas.strokePathF(scaled, strokeWidth, tint);
     } else {
       canvas.fillPath(scaled, tint);
     }

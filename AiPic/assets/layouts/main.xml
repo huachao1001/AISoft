@@ -15,7 +15,7 @@
   `SidePanel` 的 `collapsed` 把宽度收到 0，内容不隐藏只是被裁掉。
   展开/收起按钮在状态栏最左边——那个位置不随侧栏变化。
 -->
-<LinearLayout orientation="vertical" background="#F3F3F3">
+<LinearLayout orientation="vertical" background="#F3F4F6">
 
   <!-- 主区：横向两块，填满除状态栏之外的全部高度 -->
   <LinearLayout id="mainRow" orientation="horizontal" weight="1"
@@ -53,7 +53,7 @@
           align 只管交叉轴（这里即水平），主轴要靠 weight 分配剩余空间。
         -->
         <LinearLayout id="homePane" orientation="vertical" width="match"
-                      height="match" background="#F3F3F3" align="center">
+                      height="match" background="#F3F4F6" align="center">
 
           <View weight="1"/>
 
@@ -83,38 +83,48 @@
 
       <!--
         工具栏：固定 52 高的一条，八个图标按钮由脚本装配。
+
         为什么是独立一条而不是浮层：浮层会挡住图片下沿，而看图时那一块恰恰
         最需要看清（原版宁可少一点图片高度也不遮）。
+
+        ── 按钮外观与原版一致 ──
+        原版 `makeIconSpec` 给的是 `ButtonStyle::kSubtle` + 纯图标：透明底、
+        **无边框**、悬停才浮出一块。这里用 `style="subtle"` 得到同一套外观。
+        早先没写 style，落到默认的 outline（pane 底 + 1px 描边），于是八个
+        图标各套一个圆角方框——原版截图里没有那圈框。
+
+        尺寸也照抄：高 32、图标墨迹 19（`makeIconSpec` 的 `spec.iconSize`）。
+        按钮宽 32 而不是 36：原版 `padX = 8`，图标 19 时内容宽 19，
+        `minWidth` 之外的空隙只在悬停底色的左右各留一点。
       -->
-      <LinearLayout id="toolBar" orientation="horizontal" width="match"
-                    height="52" background="#FFFFFF" align="center"
-                    paddingLeft="12" paddingRight="12" gap="2">
+      <ButtonBar id="toolBar" width="match" height="52" background="#F7F8FA"
+                 centered="true" edge_pad="16" gap="4">
 
-        <View id="toolSpacerLeft" weight="1"/>
+        <!-- 缩放组 -->
+        <Button id="btnZoomIn" icon="zoom-in" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
+        <Button id="btnZoomOut" icon="zoom-out" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
 
-        <Button id="btnZoomIn" icon="zoom-in" width="36" height="32"/>
-        <Button id="btnZoomOut" icon="zoom-out" width="36" height="32"/>
+        <!-- 倍数组 -->
+        <Button id="btnFit" icon="fit-window" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
+        <Button id="btnActual" icon="zoom-actual" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
 
-        <View width="9"/>
+        <!-- 旋转 -->
+        <Button id="btnRotate" icon="rotate-right" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
 
-        <Button id="btnFit" icon="fit-window" width="36" height="32"/>
-        <Button id="btnActual" icon="zoom-actual" width="36" height="32"/>
+        <!-- 演示 -->
+        <Button id="btnPresent" icon="fullscreen" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
 
-        <View width="9"/>
+        <!-- 另存为 -->
+        <Button id="btnSaveAs" icon="save-as" style="subtle" icon_size="19"
+                width="32" height="32" icon_placement="none"/>
 
-        <Button id="btnRotate" icon="rotate-right" width="36" height="32"/>
-
-        <View width="9"/>
-
-        <Button id="btnPresent" icon="fullscreen" width="36" height="32"/>
-
-        <View width="9"/>
-
-        <Button id="btnSaveAs" icon="save-as" width="36" height="32"/>
-
-        <View id="toolSpacerRight" weight="1"/>
-
-      </LinearLayout>
+      </ButtonBar>
 
     </LinearLayout>
 
@@ -124,24 +134,21 @@
     状态栏行：横跨整窗，36 高。最左边是侧栏开关（位置固定），右边是状态本体。
   -->
   <LinearLayout id="statusRow" orientation="horizontal" width="match"
-                height="36" background="#FFFFFF" paddingLeft="12"
+                height="36" background="#F7F8FA" paddingLeft="12"
                 paddingRight="16" gap="12">
 
     <Button id="panelToggle" icon="chevron-right" width="28" height="26"
-            background="transparent"/>
+            style="subtle" background="transparent"/>
 
-    <StatusBar id="status" weight="1" height="match">
+    <!--
+      状态本体：路径 + 胶囊 + 右侧统计，由 `StatusBar` 自己排。
 
-      <TextView id="statusText" text="没有打开图片" weight="1" height="match"
-                textColor="#5A6270"/>
-      <TextView id="statusPixel" text="" width="96" height="match"
-                textColor="#8A919E" align="right"/>
-      <TextView id="statusZoom" text="" width="64" height="match"
-                textColor="#5A6270" align="right"/>
-      <TextView id="statusRotate" text="" width="72" height="match"
-                textColor="#8A919E" align="right"/>
-
-    </StatusBar>
+      ── 为什么不用几个 Label 拼 ──
+      原版的排版是「胶囊先占位、路径只拿剩下并从左侧裁」。线性容器排不出
+      这个互相挤让的关系：路径有多宽取决于胶囊占了多少，而胶囊不能被裁成
+      半个。所以内容交给字段属性，控件负责排版。
+    -->
+    <StatusBar id="status" weight="1" height="match" show_home="false"/>
 
   </LinearLayout>
 

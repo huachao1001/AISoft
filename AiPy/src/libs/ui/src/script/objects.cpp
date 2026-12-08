@@ -500,6 +500,21 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("zoom_badge"),
     AIPY_UI_PROP("fit_upscale"),
     AIPY_UI_PROP("interactive"),
+    // ── 状态栏字段 ──
+    //
+    // `StatusBar` 有容器与字段两种形态，这里补的是字段那一套。名字与原版
+    // `StatusFields` / `StatusStyle` 同名：`left` 路径、`tag` + `badges` 胶囊、
+    // `right` 右侧统计。漏登记的症状是「赋值抛 AttributeError」——而控件那边
+    // 早就认这些名字。
+    AIPY_UI_PROP("left"),
+    AIPY_UI_PROP("tag"),
+    AIPY_UI_PROP("right"),
+    AIPY_UI_PROP("badges"),
+    AIPY_UI_PROP("show_home"),
+    AIPY_UI_PROP("pad_x"),
+    AIPY_UI_PROP("tag_pad_x"),
+    AIPY_UI_PROP("tag_height"),
+    AIPY_UI_PROP("tag_radius"),
     // 图片内容走 `image` 属性：一段图片字节（`fs.open(p,"rb").read()`）。
     // 设 None 等于清空。
     AIPY_UI_PROP("image"),

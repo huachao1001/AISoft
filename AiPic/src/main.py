@@ -53,10 +53,7 @@ class AiPicApp:
         self.thumbs = self.root.find("thumbs")
         self.thumbs_host = self.root.find("thumbsHost")
         self.panel_toggle = self.root.find("panelToggle")
-        self.status_text = self.root.find("statusText")
-        self.status_pixel = self.root.find("statusPixel")
-        self.status_zoom = self.root.find("statusZoom")
-        self.status_rotate = self.root.find("statusRotate")
+        self.status_bar = self.root.find("status")
         self.tool_bar = self.root.find("toolBar")
         self.btn_home_open = self.root.find("btnHomeOpen")
         self.btn_zoom_in = self.root.find("btnZoomIn")
@@ -156,34 +153,68 @@ class AiPicApp:
                 button.enabled = has
 
     def refresh_status(self):
-        """状态栏四段：左路径+规格、像素坐标、缩放比、旋转角。
+        """状态栏：左侧路径 + 胶囊（格式/分辨率/大小/第几张），右侧倍数与坐标。
 
-        结构与原版一致——原版是「路径 + 胶囊（分辨率/大小/第几张）」在左，
-        「倍数 · 坐标 · 旋转」在右。
+        版式与原版 `StatusBar` 一致——胶囊先占位、路径只拿剩下的宽度并从左侧
+        裁。所以这里只负责**算出内容**，排布交给控件。
         """
-        if not self.has_image():
-            self.status_text.text = "没有打开图片"
-            self.status_pixel.text = ""
-            self.status_zoom.text = ""
-            self.status_rotate.text = ""
+        status = self.status_bar
+        if status is None:
             return
 
-        # 左段：文件名 + 分辨率（+ 第几张）
-        name = _base_name(self.current_path)
-        left = name + "   " + str(self.image_width) + "×" + str(self.image_height)
+        if not self.has_image():
+            status.left = "没有打开图片"
+            status.tag = ""
+            status.badges = []
+            status.right = "拖入图片或用 Ctrl+O 打开"
+            return
+
+        status.left = self.current_path
+        # 格式标签单独一个胶囊：它是「这是什么文件」，与规格不是一类。
+        status.tag = _format_label(self.current_path)
+
+        # 分辨率、文件大小、第几张：三样都是「关于这张图」的规格。
+        badges = []
+        badges.append(str(self.image_width) + "×" + str(self.image_height))
+
+        # 文件大小：读不到就不给这个胶囊，比显示 0 B 诚实。
+        size = 0
+        try:
+            size = os.path.getsize(self.current_path)
+        except Exception:
+            size = 0
+        if size is not None and size > 0:
+            badges.append(_format_bytes(size))
+
+        # 第几张 / 共几张：只在同目录有多张时才有意义。
         count = len(self.nav_paths)
         if count > 1 and self.nav_index >= 0:
-            left += "   " + str(self.nav_index + 1) + "/" + str(count)
-        self.status_text.text = left
+            badges.append(str(self.nav_index + 1) + "/" + str(count))
+        status.badges = badges
 
-        self.status_pixel.text = self.pixel_readout()
-        zoom = self.photo_view.zoom
-        self.status_zoom.text = str(int(zoom * 100 + 0.5)) + "%"
+        # 右侧：缩放、坐标、旋转。分隔符用原版那个「  ·  」。
+        right = _format_zoom(self.photo_view.zoom)
+        pixel = self.pixel_readout()
+        if pixel != "":
+            right += "  ·  " + pixel
         angle = self.photo_view.rotation
         if angle != 0:
-            self.status_rotate.text = "旋转 " + str(angle) + "°"
-        else:
-            self.status_rotate.text = ""
+            right += "  ·  旋转 " + str(angle) + "°"
+        status.right = right
+
+    def _status_error(self, message):
+        """打开失败时在状态栏报一句。
+
+        走字段形态而不是塞进某个子 Label：状态栏现在只有一套渲染路径，
+        两个地方各写一份「错误怎么显示」必然漂移。
+        """
+        status = self.status_bar
+        if status is None:
+            return
+        status.left = message
+        status.tag = ""
+        status.badges = []
+        status.right = ""
 
     def pixel_readout(self):
         """状态栏的像素坐标。
@@ -349,11 +380,11 @@ class AiPicApp:
         """打开一张图。失败时保持现状——用户点错一个文件不该把当前图弄丢。"""
         data = _read_bytes(path)
         if data is None:
-            self.status_text.text = "打不开：" + _base_name(path)
+            self._status_error("打不开：" + _base_name(path))
             return False
         info = image.info(data)
         if info is None:
-            self.status_text.text = "不是能识别的图片：" + _base_name(path)
+            self._status_error("不是能识别的图片：" + _base_name(path))
             return False
 
         # 解码与像素都在控件里：给它字节，它自己按文件头判断格式与 alpha。
@@ -361,7 +392,7 @@ class AiPicApp:
         # 重新布局（紧跟 `fit = True`），所以顺序是「换字节 → 适应窗口」。
         self.photo_view.image = data
         if not self.photo_view.has_image:
-            self.status_text.text = "解码失败：" + _base_name(path)
+            self._status_error("解码失败：" + _base_name(path))
             return False
 
         self.current_path = os.path.abspath(path)
@@ -556,7 +587,9 @@ class AiPicApp:
               + "x" + str(self.photo_view.bounds[3] - self.photo_view.bounds[1]))
         print("tool_visible:" + str(self.tool_bar.visible))
         print("panel_visible:" + str(self.side_panel.visible))
-        print("status:" + self.status_text.text)
+        print("status:" + self.status_bar.left)
+        print("status_badges:" + "|".join(self.status_bar.badges))
+        print("status_right:" + self.status_bar.right)
 
 
 def _read_bytes(path):
@@ -571,6 +604,83 @@ def _read_bytes(path):
 def _base_name(path):
     """取文件名。`os.path.basename` 已经认两种分隔符，这里直接用。"""
     return os.path.basename(path)
+
+
+def _extension(path):
+    """小写扩展名（含点）。没扩展名时返回空串。
+
+    ── 为什么不用 `rfind` ──
+    AiPy 的字符串没有这个方法。`split` 之后取最后一段与 `rfind` 等价，
+    而「最后一个点」正是我们要的：`a.tar.gz` 得 `.gz`。
+    """
+    parts = _base_name(path).split(".")
+    if len(parts) < 2:
+        return ""
+    # `.gitignore` 这类「点开头」没有扩展名：`split` 会给出一个空首段。
+    if parts[0] == "" and len(parts) == 2:
+        return ""
+    return "." + parts[len(parts) - 1].lower()
+
+
+def _format_label(path):
+    """格式标签：状态栏第一个胶囊。逐项照抄原版 `util::FormatLabel`。
+
+    没有专门文案时退回去掉点的大写后缀——用户至少能认出自己存的是什么。
+    """
+    ext = _extension(path)
+    if ext == ".png":
+        return "PNG"
+    if ext == ".jpg" or ext == ".jpeg" or ext == ".jpe":
+        return "JPEG"
+    if ext == ".bmp":
+        return "BMP"
+    if ext == ".gif":
+        return "GIF"
+    if ext == ".tif" or ext == ".tiff":
+        return "TIFF"
+    if ext == ".ico":
+        return "ICO"
+    if ext == ".webp":
+        return "WEBP"
+    if ext == "":
+        return ""
+    return ext[1:].upper()
+
+
+def _format_zoom(zoom):
+    """缩放百分比。低于 100% 时保留一位小数：50% 与 52% 对用户是两回事。"""
+    percent = int(zoom * 100.0 + 0.5)
+    if percent < 100:
+        tenth = int(zoom * 1000.0 + 0.5) % 10
+        return str(percent) + "." + str(tenth) + "%"
+    return str(percent) + "%"
+
+
+def _format_bytes(count):
+    """文件大小。1024 进制，与资源管理器和系统属性里的数字一致。
+
+    小于 10 时留一位小数，否则 1.9KB 与 2KB 分不出来。
+    """
+    if count < 1024:
+        return str(count) + " B"
+    kb = count / 1024.0
+    if kb < 1024.0:
+        if kb < 10.0:
+            return _one_decimal(kb) + " KB"
+        return str(int(kb + 0.5)) + " KB"
+    mb = kb / 1024.0
+    if mb < 1024.0:
+        if mb < 10.0:
+            return _one_decimal(mb) + " MB"
+        return str(int(mb + 0.5)) + " MB"
+    gb = mb / 1024.0
+    return _one_decimal(gb) + " GB"
+
+
+def _one_decimal(value):
+    """一位小数，四舍五入。写成两个整数是为了不引入浮点格式化。"""
+    scaled = int(value * 10.0 + 0.5)
+    return str(scaled // 10) + "." + str(scaled % 10)
 
 
 def ui_dialog_open():

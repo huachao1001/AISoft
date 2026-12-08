@@ -21,9 +21,14 @@ namespace ui {
 // ── Button ──
 
 Button::Button() {
-  // 主题角色：描边按钮 = pane 底 + controlBorder 描边 + text 墨色。
-  // 主题一变外观自动跟着变，不必重建按钮。
-  backgroundRole = &Theme::pane;
+  // ── 底色由 `drawSelf` 自己铺，基类那层不要 ──
+  //
+  // 早先这里设了 `backgroundRole = &Theme::pane`，于是 `View::draw` 先铺一整块
+  // 白（再让 `drawSelf` 按样式画一遍）。`outline` 时两层同色看不出来，但
+  // `subtle` 的常态底色是**透明**——那颗白方块就露在 `tool` 底色的工具栏上，
+  // 一排图标看起来各顶着个白底。原版那排是裸的。
+  //
+  // 描边仍然由 `borderRole` 管（`effectiveBorderColor` 只给 outline 用）。
   borderRole = &Theme::controlBorder;
   textRole = &Theme::text;
   foreground = 0xFF202020;
@@ -204,7 +209,6 @@ Size Button::measureSelf(const Size& available) {
 
 Color Button::effectiveForeground() const {
   // 前景色：悬停时可能换成另一色，因为底色变了之后原来的前景可能看不见。
-  //
   // 判据只有两条：`hover_foreground` 设过、且现在悬停/按下。不做「底色
   // 真的变了才换」这类推断——这个属性本来就是显式声明「悬停时要这个色」，
   // 再加一层条件只会让人猜不到它为什么没生效（而「设了没生效」是最难查的
@@ -214,8 +218,23 @@ Color Button::effectiveForeground() const {
   // `applyRoleDefaults`），于是「红底黑叉」不会出现。
   if (!enabled) return theme().textFaint;
   if (hoverForeground != kNoColor && (hovered || pressed)) return hoverForeground;
-  if (textRole != nullptr && foreground == 0xFF202020) return theme().*textRole;
+  // `ink` 与 `text` 差一档（#444444 / #202020），原版对 subtle/flat/ghost
+  // 用的是 `ink`。默认前景（没被脚本改过）时按样式取，脚本设过的照旧。
+  if (foreground == 0xFF202020) {
+    if (style == 1 || style == 2 || style == 3) return theme().ink;
+    if (textRole != nullptr) return theme().*textRole;
+  }
   return foreground;
+}
+
+Color Button::effectiveBorderColor() const {
+  // 只有 outline 有描边。其余样式靠底色差表达层次，这也是 AiUI 的规矩
+  // （`kSubtle` 无边框）。
+  //
+  // 不加这一条时基类照 `borderRole` 画框：`subtle` 按钮在纯图标工具栏上
+  // 就是八个圆角方框，而原版那排是裸图标。
+  if (style != 0) return kNoColor;
+  return View::effectiveBorderColor();
 }
 
 // ── 按钮配色：样式 × 状态 → 三个颜色 ──
@@ -291,11 +310,16 @@ void Button::resolvePalette(Color* fill, Color* edge, Color* ink) const {
       case 1:  // subtle
       case 2:  // flat
         *fill = pressed ? t.btnDownBg : (hovered ? t.hover : kNoColor);
-        if (!hoverInk) *ink = t.text;
+        // 墨色取 `ink`（#444444）而不是 `text`（#202020）。
+        //
+        // 原版 `Button::resolvePalette` 对 `kSubtle`/`kFlat` 给的是 `t.ink`。
+        // 差这一档在纯图标工具栏上看得出来：`text` 抗锯齿后最深处到 32，
+        // 原版是 68——同一排图标，一边像纯黑一边像深灰。
+        if (!hoverInk) *ink = t.ink;
         break;
       case 3:  // ghost
         *fill = kNoColor;
-        if (!hoverInk) *ink = t.text;
+        if (!hoverInk) *ink = t.ink;
         break;
       default:  // outline
         *fill = pressed ? t.btnDownBg : (hovered ? t.btnHoverBg : t.pane);

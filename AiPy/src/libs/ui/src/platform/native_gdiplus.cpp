@@ -644,7 +644,11 @@ class GdiplusCanvas : public Canvas {
   }
 
   void strokePath(const Path& path, int thickness, Color color) override {
-    if (path.empty() || alphaOf(color) == 0 || thickness <= 0) return;
+    strokePathF(path, static_cast<float>(thickness), color);
+  }
+
+  void strokePathF(const Path& path, float thickness, Color color) override {
+    if (path.empty() || alphaOf(color) == 0 || thickness <= 0.0f) return;
     Gdiplus::GraphicsPath gdi;
     toGdiPath(path, &gdi);
     Gdiplus::Pen pen(toGdi(color), static_cast<Gdiplus::REAL>(thickness));

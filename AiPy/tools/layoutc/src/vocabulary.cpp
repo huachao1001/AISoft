@@ -219,6 +219,20 @@ const Attribute kAttributes[] = {
     {"inset", "inset", ValueType::kInt},
     {"tagHeight", "tag_height", ValueType::kInt},
     {"tag_height", "tag_height", ValueType::kInt},
+    // ── 状态栏字段（`StatusBar` 自绘形态）──
+    //
+    // 与原版 `StatusFields` / `StatusStyle` 同名同义：`left` 是路径、
+    // `tag` + `badges` 是胶囊、`right` 是右侧一段。
+    {"left", "left", ValueType::kString},
+    {"tag", "tag", ValueType::kString},
+    {"right", "right", ValueType::kString},
+    {"badges", "badges", ValueType::kStringList},
+    {"showHome", "show_home", ValueType::kBool},
+    {"show_home", "show_home", ValueType::kBool},
+    {"tagPadX", "tag_pad_x", ValueType::kInt},
+    {"tag_pad_x", "tag_pad_x", ValueType::kInt},
+    {"tagRadius", "tag_radius", ValueType::kInt},
+    {"tag_radius", "tag_radius", ValueType::kInt},
     {"cardRadius", "card_radius", ValueType::kInt},
     {"card_radius", "card_radius", ValueType::kInt},
     {"edgePad", "edge_pad", ValueType::kInt},

@@ -422,6 +422,15 @@ class Canvas {
   // 它的形状，而后者只多两个方法。
   virtual void fillPath(const Path& path, Color color) = 0;
   virtual void strokePath(const Path& path, int thickness, Color color) = 0;
+  // 线宽带小数。
+  //
+  // ── 为什么需要这一条 ──
+  // 图标线宽来自「1.5 个网格单位 × 缩放系数」：24 网格画到 28px 时是 1.75px。
+  // 整数接口只能取 1 或 2，而 2 会整条盖满两行像素、没有抗锯齿灰边——同一排
+  // 图标看起来就比原版粗一档、黑一档（实测深色像素占比 0.0451 vs 0.0279）。
+  //
+  // GDI+ 的 `Pen` 本来就收浮点宽度，整数那条反而是损失精度的封装。
+  virtual void strokePathF(const Path& path, float thickness, Color color) = 0;
 
   // ── 位图 ──
   //
@@ -2583,12 +2592,49 @@ class TabView : public View {
   int hotTab_ = -1;
 };
 
-// 状态栏：一行内容 + 顶部一条分隔线。只是一个预先配好外观的容器。
+// 状态栏：一行内容 + 顶部一条分隔线。
+//
+// ── 两种形态 ──
+// 1. **容器**（默认）：子视图按线性排。`<StatusBar><Label .../></StatusBar>`
+//    就是这一种，dashboard 示例用的它。
+// 2. **字段**：`set_fields(...)` 之后走自绘，子视图全部隐藏。
+//
+// 为什么要第二种：原版状态栏的信息量不是「几个文字横排」——左边是一整条
+// 路径（放不下要从**左侧**裁掉，因为尾部才是文件名），中间是四个胶囊，
+// 右边是缩放与坐标。三段的排版互相挤让，靠线性容器排不出来：路径有多宽
+// 取决于胶囊占了多少，而胶囊不能被裁掉一半。
 class StatusBar : public GroupView {
  public:
   StatusBar();
   const char* kind() const override { return "statusbar"; }
   void drawSelf(Canvas& canvas) override;
+  void layoutChildren(const Rect& content) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  // ── 字段形态 ──
+  //
+  // 一旦设过 `left` / `badges` / `right` 中任意一项，就切到字段形态。切回
+  // 容器形态没有入口：状态栏一旦用来报状态，再塞子视图没有意义。
+  std::string left;                    // 路径。放不下时从左侧裁
+  std::string tag;                     // 格式标签（PNG / JPEG…），作为第一个胶囊
+  std::vector<std::string> badges;     // 其余胶囊：尺寸、大小、第几张
+  std::string right;                   // 右侧一段：缩放 + 坐标 + 旋转
+  bool showHome = false;               // 左侧先画一个小房子图标
+
+  // 版式（设计值，与原版 `StatusStyle` 同名同值）
+  int padX = 16;
+  int homeIconSize = 15;
+  int tagPadX = 6;
+  int tagHeight = 19;
+  int tagRadius = 4;
+
+ private:
+  // 子视图在这一层隐藏：布局、绘制、命中共用同一个谓词（见 `view.cpp`），
+  // 所以一条 `visible = false` 就够了。
+  void hideChildren();
+  bool hasFields() const;
+  bool fieldsMode_ = false;
 };
 
 // 按钮条：横向排一组按钮，间距与两端留白统一。
@@ -2640,6 +2686,13 @@ class Button : public View {
   void applyRoleDefaults() override;
   void syncWindowState() override;
   Color effectiveForeground() const override;
+  // 描边只属于 outline 样式。
+  //
+  // `borderRole` 在构造里就设成了 `controlBorder`，基类 `View::draw` 据此画
+  // 一圈描边。`resolvePalette` 里那句「style != 0 时 edge 保持 kNoColor」只
+  // 影响它自己返回的值，基类并不读——于是 `subtle` 按钮仍然套着圆角框，
+  // 纯图标工具栏上就是八个方框。这里按样式回答，绘制代码不必改字段。
+  Color effectiveBorderColor() const override;
 
   // 外观样式：0 outline、1 subtle、2 flat、3 ghost、4 primary。
   int style = 0;
