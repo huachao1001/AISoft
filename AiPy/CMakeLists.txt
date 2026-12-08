@@ -719,10 +719,12 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/widgets/statusbar.cpp
   src/libs/ui/src/widgets/buttonbar.cpp
   src/libs/ui/src/widgets/sidepanel.cpp
+  src/libs/ui/src/widgets/photoview.cpp
   src/libs/ui/src/script/fn/app/fn_window.cpp
   src/libs/ui/src/script/fn/app/fn_themes.cpp
   src/libs/ui/src/script/fn/icon/fn_icon.cpp
   src/libs/ui/src/script/fn/icon/fn_icons.cpp
+  src/libs/ui/src/script/fn/icon/fn_picture.cpp
   src/libs/ui/src/script/fn/resource/fn_load.cpp
   src/libs/ui/src/script/fn/fn_view.cpp
   src/libs/ui/src/script/fn/fn_adapter.cpp
@@ -742,6 +744,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_tag.cpp
   src/libs/ui/src/script/fn/fn_divider.cpp
   src/libs/ui/src/script/fn/fn_image.cpp
+  src/libs/ui/src/script/fn/fn_photo.cpp
   src/libs/ui/src/script/fn/fn_list.cpp
   src/libs/ui/src/script/fn/fn_scroll.cpp
   src/libs/ui/src/script/fn/fn_tree.cpp
@@ -914,6 +917,34 @@ if(MSVC)
     $<$<CONFIG:Release>:/GL->)
 endif()
 
+# ── image：图片的像素与编码（不进 system.pylib） ──
+#
+# ── 为什么单独一个包 ──
+#
+# 它内部链的是 WIC（`windowscodecs.lib`）。并进 `system.pylib` 之后，任何
+# `import image` 的产物都会把 WIC 那一串解码器拖进来——而绝大多数用 ui 的
+# 程序只需要画图标，从不解码磁盘图片。分开之后作用范围停在 image 自己身上。
+#
+# ── 它不认识界面 ──
+#
+# 只 include `<wincodec.h>` 与自己的头，不 include 任何 `ui/*`。边界由
+# `aipy_layers` 与这个库自己的测试守着：它编得出来、单独能跑，说明这条成立。
+add_library(aipy_pylib_image STATIC
+  src/libs/image/src/module.cpp
+  src/libs/image/src/decode.cpp
+  src/libs/image/src/encode.cpp
+  src/libs/image/src/transform.cpp
+  src/libs/image/src/fn_info.cpp
+  src/libs/image/src/fn_rotate.cpp
+  src/libs/image/src/fn_save.cpp
+)
+target_include_directories(aipy_pylib_image PUBLIC src/libs/image/include)
+target_link_libraries(aipy_pylib_image PRIVATE aipy)
+if(MSVC)
+  target_compile_options(aipy_pylib_image PRIVATE $<$<CONFIG:Release>:/GL->)
+endif()
+set_target_properties(aipy_pylib_image PROPERTIES OUTPUT_NAME "image_pylib")
+
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/archive/include
@@ -1027,7 +1058,6 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "os.filedialog:os_filedialog:"
   "os.dll:os_dll:"
   "ui:ui:gui")
-
 set(AIPY_SYSTEM_SPEC_FLAGS)
 foreach(spec ${AIPY_SYSTEM_MODULE_SPECS})
   list(APPEND AIPY_SYSTEM_SPEC_FLAGS --module-spec ${spec})
@@ -1181,9 +1211,9 @@ add_dependencies(aipy_clean_split_pylibs aipy_pylib_system)
 # 一个目录里。
 #
 # 两者都不进 dist：dist 里出现它们等于告诉用户「这个库可以用」。
-set(AIPY_STANDALONE_TARGETS text custom threading archive7z)
-set(AIPY_STANDALONE_NAMES text custom threading archive7z)
-set(AIPY_STANDALONE_PUBLISH OFF OFF ON ON)
+set(AIPY_STANDALONE_TARGETS text custom threading archive7z image)
+set(AIPY_STANDALONE_NAMES text custom threading archive7z image)
+set(AIPY_STANDALONE_PUBLISH OFF OFF ON ON ON)
 
 set(AIPY_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
 set(AIPY_DIST_PYLIB_ARCHIVES ${AIPY_SYSTEM_ARCHIVE})
@@ -1623,7 +1653,8 @@ if(AIPY_BUILD_TESTS)
     # 注册坏了、按需链接坏了，还是某个模块的语义和 CPython 对不上。
     set(AIPY_LIB_MODULES
         fs os os.path time json archive sys threading os.tray os.fileassoc
-        os.shellmenu os.filedialog os.dll custom ui archive7z os.registry)
+        os.shellmenu os.filedialog os.dll custom ui archive7z os.registry
+        image)
     foreach(module ${AIPY_LIB_MODULES})
       # `os.path` → 测试文件名 `check_os_path.py`
       string(REPLACE "." "_" target_key ${module})

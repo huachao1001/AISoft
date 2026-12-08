@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  看图窗口的整体布局。结构与原版（AiPic_bak 的 main_frame.xml）一一对应：
+
+  ── 纵向两段 ──
+  主区（weight=1）：左侧 `SidePanel` 缩略图侧栏 + 右侧「看图区 + 工具栏」。
+  底部 `StatusBar` 横跨整窗。
+
+  ── 为什么状态栏占满整窗而不是跟着看图区 ──
+  它报的是整窗的现状——当前图的规格、缩放、第几张——这些东西跟左右分栏
+  无关，一条完整的底线也比在侧栏边缘突然断掉更像「窗体的底边」。工具栏则
+  相反：它只对当前图片动手，所以留在看图区那一列里。
+
+  ── 侧栏可整体收起 ──
+  `SidePanel` 的 `collapsed` 把宽度收到 0，内容不隐藏只是被裁掉。
+  展开/收起按钮在状态栏最左边——那个位置不随侧栏变化。
+-->
+<LinearLayout orientation="vertical" background="#F3F3F3">
+
+  <!-- 主区：横向两块，填满除状态栏之外的全部高度 -->
+  <LinearLayout id="mainRow" orientation="horizontal" weight="1"
+                width="match" height="match">
+
+    <!--
+      侧栏：展开宽度 208（原版的值）。`SidePanel` 收起时宽度归零。
+      里面是缩略图列——它只是导航，宽度跟着侧栏走。
+    -->
+    <SidePanel id="sidePanel" expanded_width="208" width="208" height="match">
+
+      <ScrollView id="thumbs" width="match" height="match">
+
+        <LinearLayout id="thumbsHost" orientation="vertical" width="match"
+                      height="wrap" padding="6" gap="6"/>
+
+      </ScrollView>
+
+    </SidePanel>
+
+    <!-- 右侧：看图区（占满剩余高度）+ 工具栏（固定高度一条） -->
+    <LinearLayout id="viewColumn" orientation="vertical" weight="1"
+                  width="match" height="match">
+
+      <!-- 看图区：两层叠在同一个矩形里（图片层 + 空状态） -->
+      <FrameLayout id="stage" weight="1" width="match" height="match">
+
+        <!-- 图片层：`on_paint` 在脚本里绑（src/ui/photo.py） -->
+        <View id="photo" width="match" height="match"/>
+
+        <!--
+          空状态：没有打开图片时盖住看图区。
+          必须铺底色，否则下面的图片层会透上来（拖动残留的残影会露出来）。
+          上下各放一个弹性空白，把中间那列压到垂直中央——LinearLayout 的
+          align 只管交叉轴（这里即水平），主轴要靠 weight 分配剩余空间。
+        -->
+        <LinearLayout id="homePane" orientation="vertical" width="match"
+                      height="match" background="#F3F3F3" align="center">
+
+          <View weight="1"/>
+
+          <LinearLayout orientation="vertical" width="match" height="wrap"
+                        align="center">
+
+            <ImageView id="homeIcon" icon="image" width="96" height="96"
+                       fit="contain" align="center" foreground="#B8C0CC"/>
+
+            <TextView id="homeTitle" text="拖拽图片到这里" height="34"
+                      marginTop="24" textColor="#202020" align="center"
+                      fontSize="17" bold="true"/>
+
+            <TextView id="homeHint" text="也可以点下面的按钮，从磁盘里选一张"
+                      height="24" marginTop="6" textColor="#8A919E"
+                      align="center"/>
+
+            <Button id="btnHomeOpen" text="打开图片..." style="primary"
+                    width="148" height="36" marginTop="24"/>
+
+          </LinearLayout>
+
+          <View weight="1"/>
+        </LinearLayout>
+
+      </FrameLayout>
+
+      <!--
+        工具栏：固定 52 高的一条，八个图标按钮由脚本装配。
+        为什么是独立一条而不是浮层：浮层会挡住图片下沿，而看图时那一块恰恰
+        最需要看清（原版宁可少一点图片高度也不遮）。
+      -->
+      <LinearLayout id="toolBar" orientation="horizontal" width="match"
+                    height="52" background="#FFFFFF" align="center"
+                    paddingLeft="12" paddingRight="12" gap="2">
+
+        <View id="toolSpacerLeft" weight="1"/>
+
+        <Button id="btnZoomIn" icon="zoom-in" width="36" height="32"/>
+        <Button id="btnZoomOut" icon="zoom-out" width="36" height="32"/>
+
+        <View width="9"/>
+
+        <Button id="btnFit" icon="fit-window" width="36" height="32"/>
+        <Button id="btnActual" icon="zoom-actual" width="36" height="32"/>
+
+        <View width="9"/>
+
+        <Button id="btnRotate" icon="rotate-right" width="36" height="32"/>
+
+        <View width="9"/>
+
+        <Button id="btnPresent" icon="fullscreen" width="36" height="32"/>
+
+        <View width="9"/>
+
+        <Button id="btnSaveAs" icon="save-as" width="36" height="32"/>
+
+        <View id="toolSpacerRight" weight="1"/>
+
+      </LinearLayout>
+
+    </LinearLayout>
+
+  </LinearLayout>
+
+  <!--
+    状态栏行：横跨整窗，36 高。最左边是侧栏开关（位置固定），右边是状态本体。
+  -->
+  <LinearLayout id="statusRow" orientation="horizontal" width="match"
+                height="36" background="#FFFFFF" paddingLeft="12"
+                paddingRight="16" gap="12">
+
+    <Button id="panelToggle" icon="chevron-right" width="28" height="26"
+            background="transparent"/>
+
+    <StatusBar id="status" weight="1" height="match">
+
+      <TextView id="statusText" text="没有打开图片" weight="1" height="match"
+                textColor="#5A6270"/>
+      <TextView id="statusPixel" text="" width="96" height="match"
+                textColor="#8A919E" align="right"/>
+      <TextView id="statusZoom" text="" width="64" height="match"
+                textColor="#5A6270" align="right"/>
+      <TextView id="statusRotate" text="" width="72" height="match"
+                textColor="#8A919E" align="right"/>
+
+    </StatusBar>
+
+  </LinearLayout>
+
+</LinearLayout>

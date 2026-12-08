@@ -35,6 +35,14 @@ struct Window::Impl {
   };
   std::vector<Timer> timers;
   unsigned nextTimerId = 1;
+
+  // ── 脏矩形 ──
+  //
+  // 只在「这一帧要重画的那一块」上做文章。空矩形（`Rect{}`）表示整窗。
+  // 多次 `invalidateRect` 取并集 —— 动画每帧只标看图区，而状态栏那几次
+  // 文字变化会并进来，两者都不会漏。
+  Rect dirtyArea{};
+  bool hasDirtyArea = false;
 };
 
 Window::Window() : impl_(new Impl()) {}
@@ -75,6 +83,29 @@ Rect Window::frameInsets() const {
 }
 
 void Window::invalidate() {
+  // 整窗重画：把脏区标记清掉，平台层按整个客户区贴。
+  impl_->hasDirtyArea = false;
+  impl_->dirtyArea = Rect{};
+  if (handle_ != nullptr) native::invalidate(handle_);
+}
+
+void Window::invalidateRect(const Rect& area) {
+  if (area.isEmpty()) {
+    invalidate();
+    return;
+  }
+  if (impl_->hasDirtyArea) {
+    // 并集：动画帧与状态栏文字可能落在同一帧里
+    const int l = (std::min)(impl_->dirtyArea.left, area.left);
+    const int t = (std::min)(impl_->dirtyArea.top, area.top);
+    const int r = (std::max)(impl_->dirtyArea.right, area.right);
+    const int b = (std::max)(impl_->dirtyArea.bottom, area.bottom);
+    impl_->dirtyArea = Rect{l, t, r, b};
+  } else {
+    impl_->dirtyArea = area;
+    impl_->hasDirtyArea = true;
+  }
+
   if (handle_ != nullptr) native::invalidate(handle_);
 }
 
@@ -256,7 +287,10 @@ bool Window::wheel(int windowX, int windowY, int delta) {
   const ViewPtr target = content_->hitTest(windowX, windowY);
   for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
     if (probe->dispatchWheel(windowX, windowY, delta)) {
-      invalidate();
+      // **不在这里 invalidate**：被吃掉滚轮的那个视图自己会标脏区
+      // （`PhotoView` 标看图区、`ScrollView` 标自己）。这里无条件整窗重画
+      // 会把它刚设好的脏区冲掉——滚轮那一帧于是永远整窗重画，而侧栏、
+      // 工具栏、状态栏与缩放毫无关系。用户的感受是「滚轮按下去慢半拍」。
       return true;
     }
   }
@@ -283,11 +317,38 @@ bool Window::textInput(const std::string& utf8) {
 
 void Window::paintInto(Canvas& canvas) {
   layoutIfNeeded();
+  // 局部重绘：先把绘制限制在脏区里。
+  //
+  // 只裁「画」这一步，整棵树仍然走一遍——每个视图自己 `pushClip`，
+  // 落在脏区外的图元被外层这一刀切掉。这样「某个角落停在旧画面」不可能
+  // 发生（脏区之外本来就不该有变化），而「这一帧只画图片那块」成立了。
+  const bool clipped = impl_->hasDirtyArea && !impl_->dirtyArea.isEmpty();
+  if (clipped) {
+    canvas.pushClip(impl_->dirtyArea);
+  }
   // 先铺窗口底色：视图树可能不全覆盖客户区（透明背景透出来的就是这一层）。
   canvas.fillRect(Rect{0, 0, impl_->width, impl_->height}, background);
   if (content_) content_->draw(canvas);
   // 浮层最后画、用窗口坐标：它在整棵树之上（见 setOverlay 的注释）。
   if (overlay_ != nullptr) overlay_->drawOverlayAbsolute(canvas);
+  if (clipped) canvas.popClip();
+}
+
+// 这一帧要贴回窗口的那一块。空 ⇒ 整窗。
+Rect Window::dirtyAreaForPresent() const {
+  if (!impl_->hasDirtyArea || impl_->dirtyArea.isEmpty()) return Rect{};
+  return impl_->dirtyArea;
+}
+
+bool Window::hasClippedDraw() const {
+  return impl_->hasDirtyArea && !impl_->dirtyArea.isEmpty();
+}
+
+Rect Window::clipDrawArea() const { return impl_->dirtyArea; }
+
+void Window::clearDirtyArea() {
+  impl_->hasDirtyArea = false;
+  impl_->dirtyArea = Rect{};
 }
 
 // ── 窗口事件 ──
@@ -402,7 +463,10 @@ void Window::timerFired(unsigned id) {
     impl_->timers.erase(it);
     // 先摘再跑：回调里可能调 after / cancelTimers，那时表必须已经干净。
     if (fn) fn(Value());
-    invalidate();
+    // **不在这里 invalidate**：回调自己知道要重画哪一块（`View::invalidate`
+    // 或 `invalidateSelf`）。这里无条件整窗重画会把回调刚设好的脏区冲掉，
+    // 于是「每帧只画看图区」这件事在带定时器的动画上完全失效——实测
+    // 帧间隔因此从 16ms 变成 28ms。
     return;
   }
 }
@@ -435,7 +499,7 @@ void Window::frameTick() {
     break;
   }
   if (fn) fn(Value());
-  invalidate();
+  // 同 `timerFired`：不在这里无条件整窗重画。回调知道该画哪一块。
 }
 
 bool Window::hasFrameTimer() const {

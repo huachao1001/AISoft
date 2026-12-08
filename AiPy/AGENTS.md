@@ -1,4 +1,4 @@
-﻿# AiPy 开发约定
+# AiPy 开发约定
 
 Python 语义的 C++ 运行时。开头是设计理念（为什么是这个形态），后面是
 **必须遵守的铁律**（具体怎么守）。
@@ -106,7 +106,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 **它是 Python 语义，还是具体能力？** 语义留在 `src/` 顶层；能力进
 `src/libs/`。线程、文件、时间、JSON、网络、界面全属于后者。
 
-现有十六个：
+现有十七个：
 
 | 目录 | 模块名 | 能力 |
 |---|---|---|
@@ -126,6 +126,7 @@ PyUI 将来就是这样一个 `pylib`：它自带 `pyui_core`/`pyui_script`，�
 | `src/libs/os_shellmenu` | `os.shellmenu` | 资源管理器右键菜单加项 |
 | `src/libs/os_filedialog` | `os.filedialog` | 系统文件对话框、资源管理器定位 |
 | `src/libs/ui` | `ui` | 属性驱动的自绘界面（View 树 + 原生窗口） |
+| `src/libs/image` | `image` | 图片的像素与编码（尺寸、90° 重排、PNG/JPEG/BMP），**不认识界面** |
 
 **`os.registry` 为什么存在**：`os.fileassoc` 与 `os.shellmenu` 各自只要几个固定
 的键路径，而通用的「按任意路径读写注册表」不属于它们中的任何一个。安装器是这类
@@ -159,8 +160,28 @@ pylib（有 `module.cpp`、用 `AIPY_PYLIB_MODULE` 声明模块、导出 `模块
 `Registry` / 违反本项目风格的头都属于 7-Zip，不是我们要改的东西。扫描它们
 不会发现本项目的缺陷，只会让「升级 7-Zip」变成「先修上游代码」。
 
-### `archive7z`：唯一的整库链接库，因此自成一份 `.pylib`
+### `image`：为什么要单独一个包，而不是并进 `system.pylib`
 
+它链的是 WIC（`windowscodecs.lib`）。并进 `system.pylib` 之后，任何
+`import image` 的产物都会把 WIC 那一串解码器拖进来——而绝大多数用 `ui` 的
+程序只需要画图标，从不解码磁盘上的图片。分开之后整库链接的作用范围停在
+`image.lib` 身上。
+
+**它不认识界面，这是边界不是巧合。** 只 include `<wincodec.h>` 与自己的头，
+不 include 任何 `ui/*`。两边靠 `bytes` 对接：
+
+```
+image:  bytes → 尺寸 / 像素矩阵 / 旋转 / 重新编码成 bytes
+ui:     像素 → 屏幕（ui.picture(bytes) + Painter.draw_image）
+```
+
+`check_image.py` 静态扫源码守这条。反方向也不该通：`ui` 不 include
+`aipy/image/*`，所以「加一个图片格式」不会拖着界面库重编译。
+
+**为什么它是库而不是应用里的一段 Python。** 解码要 WIC、编码要 WIC、
+90° 重排要碰原始像素——三件都是平台能力，而应用侧全是 Python。
+
+### `archive7z`：唯一的整库链接库，因此自成一份 `.pylib`
 **7-Zip 的格式与编解码器 handler 靠全局对象的构造函数注册自己**
 （`CRegisterArc g_RegisterArc;`），那些对象没有任何外部引用。静态库按 `.obj`
 抽取时它们会被整体丢弃——实测过：只 `/INCLUDE` 入口时 `aizip_open(zip)` 返回
@@ -422,6 +443,74 @@ AiUI 里「能拖窗口」是 `View::setDragWindow`、「最大化按钮」是�
 **容器与控件不是两种类型。** `View` 是 Frame（子视图叠在各自 x/y），
 `GroupView` 是 Linear（按主轴排队），两者的差别只有 `layoutChildren`。没有
 `ViewGroup` ——「有没有子视图」是数据，不是类型。
+
+### 自定义绘制：`on_paint` 拿到的是 Canvas，不是控件
+
+「把一个自定义视图画出来」的常规路只有一条：绑 `on_paint`，在回调里用
+`painter` 画。它是这一层的绘制入口，不是「控件不够用时的补充」——
+一个波形图、一个进度环，全都这么写。
+
+```python
+def paint(p):
+    p.fill_rect(0, 0, p.width, p.height, "#FFFFFF")
+    p.draw_image(pic, x, y, w, h, turns, nearest)   # 90° 圈数 + 最近邻开关
+    p.line(x1, y1, x2, y2, 1, "#101010")
+    p.text("86", x, y, w, h, 12, "#121212", "center")
+
+view.on_paint = paint
+```
+
+**它有一个例外：`ui.photo()`（`PhotoView`）。** 判据是可量测的性能差异，
+不是「用 C++ 更舒服」：看图控件每帧要发成百上千次图元调用（像素网格一屏
+几百到几千格），每次都是一次跨语言调用——实测在那种写法下滚轮缩放到不了
+流畅帧率。移植进 C++ 之后一帧的全部工作是一次遍历。
+
+例外只开这一个控件，而且它的几何与动画公式与 SKILL 里那份原版逐行一致。
+**不要因为「这是个例外」就再开第二个**——下一个需要它的控件应当先问
+「是次数问题，还是表达能力问题」：表达能力问题补 `on_paint` 的原语，
+次数问题才考虑下沉。
+
+**单位是设计值，不是物理像素。** `p.width` / `p.height` 是「这块按 96 DPI
+算有多大」，与同一个回调里写的坐标、字号同一套。鼠标事件给的是**物理窗口
+坐标**，两者差一个 DPI——这是同一块代码在 100% 屏上对、在 150% 屏上偏的
+唯一原因，且脚本层完全看不出来（没有截图能力）。所以：
+
+| 从哪来 | 单位 | 怎么对齐 |
+|---|---|---|
+| `p.width` / `p.height` / 所有图元参数 | 设计值 | 直接当比例算 |
+| `view.bounds` | 物理像素 | 除 `p.scale / 96` |
+| `on_mouse_*` / `on_wheel` / `on_double_click` 的坐标 | 物理像素 | 减 `bounds` 左上角，再除 `p.scale / 96` |
+
+**几何计算要么全在设计值上，要么全在物理像素上。** 在 `on_paint` 里混用
+两者时，150% 屏上整幅图会画到 2/3 处就停——而 100% 屏上一切正常。
+
+`PhotoView` 内部**全部用设备像素**（画布坐标与鼠标事件同一套），不做设计值
+换算：它的输入输出都在那一层，中间加一次换算只会让「锚点像素钉住」在
+150% 屏上差半个像素。`dpi()` 在它里面只用在两处——笔画宽度、棋盘格边长。
+
+### 三个为「自己画」补的通用原语
+
+它们都不是为某个应用定做的，判据是「任何自绘视图都可能要」：
+
+| 入口 | 形状 | 为什么需要 |
+|---|---|---|
+| `View.on_wheel` | `[delta, x, y]` | 锚点缩放要「滚轮那一刻指针在哪个像素上」。只给 delta 时脚本只能绕视图中心缩放——用户指向某个细节滚滚轮，那个细节会往边上跑 |
+| `View.on_double_click` | `[x, y]` | 窗口类早就判好了双击（`CS_DBLCLKS`），但脚本层没有对应属性，于是「双击切换」只能写成 C++ 控件 |
+| `Icon.pixels(x, y, w, h)` | `bytes`（每像素 4 字节，A/R/G/B） | 显示一整屏的像素值。逐点调 `pixel()` 每读一个就锁一次位图，一屏几千格会掉到个位数帧率 |
+
+`pixels` 返回的字节数按**裁剪后**的实际尺寸算：传进去的框常超出图边界半格，
+库会裁到图内。调用方不能按请求的宽度当下标（会越界读到下一行），实际宽度是
+`len(data) // 4 // 实际行数`。
+
+**`on_double_click` 必须排在「双击 = 再点一次」那条通用路径之前。** 绑了它
+的视图对双击有自己的语义；降级成单击会让缩放先跳一格再切，看起来像两次误触。
+
+### 滚轮的两半必须分开验
+
+`win.wheel(x, y, delta)` 走的是「命中链 → `dispatchWheel`」，而真实滚轮还多
+两环：平台消息与坐标换算。只测前者时「脚本能滚、鼠标滚不动」照样全绿。
+`on_wheel` 的坐标同理——它来自 `dispatchWheel` 的参数，而那个参数是平台层
+`ScreenToClient` 之后的客户区坐标，两者必须一致。
 
 **平台切分是两组入口，不是一个文件**（`src/libs/ui/src/native.h`）：
 
@@ -2217,7 +2306,7 @@ ctest -N
 | `aipy_lib_os_fileassoc` | `os.fileassoc`：函数级按需、注册表写入能干净撤销 |
 | `aipy_lib_os_shellmenu` | `os.shellmenu`：函数级按需、三个目标各归其位、注册表能干净撤销（连 `*\shell` 空壳也清掉） |
 | `aipy_lib_os_filedialog` | `os.filedialog`：函数级按需（只调 reveal 不链三个对话框）、参数不够返回空值、裸名 `open` 与本库 `open` 同名共存 |
-| `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、回收视图（列表 / 树 / 网格 / 适配器基类 / 选中底色不错行）、示例关窗前不退出 |
+| `aipy_lib_image` | `image`：尺寸与透明区、像素级 90° 重排（四角换位、模 4）、PNG/JPEG/BMP 转换、失败返回 None、函数级按需、不 include 任何 `ui` 头 || `aipy_lib_ui` | `ui`：属性接管系统行为（命中测试）、布局、输入框按码点编辑、`on_paint`、定时器、`on_wheel` 带指针坐标、`on_double_click`、`picture.pixels` 读一块像素、`ui.photo` 原生看图控件（缩放 / 锚点 / 旋转 / 网格 / 真实帧循环）、XML 资源加载、无标题栏但保留边框、图标三种来源、`role` 自带系统按钮外观、回收视图（列表 / 树 / 网格 / 适配器基类 / 选中底色不错行）、示例关窗前不退出 |
 | `aipy_lib_custom` | **第三方库样板**：`examples/custom/` 真的编译、打包、按需、运行 |
 | `aipy_example_linking` | `examples/` 每份脚本的扩展表 == 产物注册节：调什么链什么，不多不少 |
 | `aipy_cross_obj` | 跨 `.obj` 调用都被分类：热循环必须 inline、单点调用须有理由；禁重量级 STL |

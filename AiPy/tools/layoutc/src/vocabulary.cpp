@@ -35,6 +35,7 @@ const Tag kTags[] = {
     {"Chip", "tag"},             {"Divider", "divider"},
     {"Separator", "divider"},    {"ImageView", "image"},
     {"Image", "image"},          {"Picture", "image"},
+    {"PhotoView", "photo"},      {"Photo", "photo"},
     {"ChoiceCard", "choice"},    {"Card", "choice"},
     {"Breadcrumb", "breadcrumb"}, {"BreadCrumbBar", "breadcrumb"},
     {"ListView", "list"},        {"List", "list"},
@@ -224,6 +225,30 @@ const Attribute kAttributes[] = {
     {"edge_pad", "edge_pad", ValueType::kInt},
     {"expandedWidth", "expanded_width", ValueType::kInt},
     {"expanded_width", "expanded_width", ValueType::kInt},
+    // ── 看图控件（PhotoView）──
+    //
+    // `zoom` / `rotation` / `fit` 三个是它的核心状态。`fit` 复用了上面
+    // 图片控件那条（`fit="contain"` 与 `fit="true"` 不会同时出现在一份布局里，
+    // 而按类型分派的是控件自己的 `setProperty`）。
+    {"zoom", "zoom", ValueType::kFloat},
+    {"rotation", "rotation", ValueType::kInt},
+    {"panX", "pan_x", ValueType::kInt},
+    {"pan_x", "pan_x", ValueType::kInt},
+    {"panY", "pan_y", ValueType::kInt},
+    {"pan_y", "pan_y", ValueType::kInt},
+    {"gridZoom", "grid_zoom", ValueType::kFloat},
+    {"grid_zoom", "grid_zoom", ValueType::kFloat},
+    {"maxZoom", "max_zoom", ValueType::kFloat},
+    {"max_zoom", "max_zoom", ValueType::kFloat},
+    {"animationMs", "animation_ms", ValueType::kInt},
+    {"animation_ms", "animation_ms", ValueType::kInt},
+    {"wheelStep", "wheel_step", ValueType::kFloat},
+    {"wheel_step", "wheel_step", ValueType::kFloat},
+    {"zoomBadge", "zoom_badge", ValueType::kBool},
+    {"zoom_badge", "zoom_badge", ValueType::kBool},
+    {"fitUpscale", "fit_upscale", ValueType::kBool},
+    {"fit_upscale", "fit_upscale", ValueType::kBool},
+    {"interactive", "interactive", ValueType::kBool},
     {"cardIconSize", "card_icon_size", ValueType::kInt},
     {"card_icon_size", "card_icon_size", ValueType::kInt},
     // ── 数值 ──

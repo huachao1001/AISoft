@@ -128,6 +128,14 @@ void setEnabled(void* handle, bool enabled);
 void setTimer(void* handle, unsigned id, int milliseconds);
 void killTimer(void* handle, unsigned id);
 
+// 单调时钟（毫秒）。动画与滚轮跟随都按**真实帧间隔**推进，不能用帧计数：
+// 定时器精度不足时帧间隔会抖，按固定步长推进会让轨迹忽快忽慢，那正是
+// 「不丝滑」的来源之一。
+//
+// 为什么单调而不是系统时间：用户改一次系统时钟，`GetSystemTime` 会跳，
+// 动画要么瞬间走完、要么停住。`QueryPerformanceCounter` 不受影响。
+int64_t monotonicMillis();
+
 // 光标在客户区里的矩形（`Input` 聚焦时每帧更新）。输入法的组字窗口与候选
 // 列表都贴它出现——不给的话候选框会留在窗口外，中文输入时用户找不到自己在
 // 打什么。`height` 用来告诉输入法「这一行别挡住」。
@@ -208,6 +216,16 @@ bool imageHasTransparency(const Image* image);
 // 存在的理由与 `imageHasTransparency` 同一条：颜色通道错位（红蓝互换）
 // 骗得过所有状态位，只有真的读一个像素能证明「读进来的颜色没被改过」。
 bool imagePixel(const Image* image, int x, int y, std::uint32_t* color);
+// 读一块矩形里的全部像素，按行优先写进 `out`（`width * height` 个 ARGB）。
+//
+// ── 为什么需要「一块」而不是逐点调 `imagePixel` ──
+// 每次 `LockBits` / `UnlockBits` 都是一次位图锁，单点版本一个像素走一遍。
+// 像素网格要显示一整屏的 RGB 值（几百到几千格），逐点调用就是一帧几千次锁
+// ——实测卡到个位数帧率。一次锁住可见区域、按行拷出来只走一遍。
+//
+// `out` 会被 `resize` 成 `width * height`；失败返回 false 且 `out` 清空。
+bool imagePixels(const Image* image, int x, int y, int width, int height,
+                 std::vector<std::uint32_t>* out);
 // ── 系统外壳图标 ──
 // `folder` 是资源管理器里那个**黄色文件夹**，`file` / `file:<ext>` 是按扩展名
 // 关联的文件类型图标（`.py` 与 `.svg` 长得不一样）。它们只能问 shell 要

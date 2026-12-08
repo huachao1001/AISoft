@@ -429,6 +429,57 @@ class Canvas {
   // 缩放交给后端：GDI+ 的高质量插值在图标这种小图上比脚本里手算像素更好。
   virtual void drawImage(const Image& image, const Rect& area) = 0;
 
+  // ── 带角度、可选采样方式的位图 ──
+  //
+  // 看图类应用（用户拿着照片放大到 200% 凑近看）与图标是两个需求：
+  //
+  //   * **按 90° 旋转**：看图要能把照片转过来。旋转只改变绘制变换、不重采样，
+  //     所以来回转几次不掉画质。
+  //   * **最近邻采样**：放大到 3 倍以上还走双三次，看到的是被抹平的色块；
+  //     用户想看到的是「一个源像素 = 一方块屏幕像素」。
+  //
+  // 两者都只在这一层有意义（后端知道 GDI+ 怎么设置插值模式），所以给
+  // `Canvas` 加一个独立入口，而不是把 `drawImage` 改成带一堆默认参数。
+  //
+  // `quarterTurns` 是顺时针 90° 的圈数，取值 0..3。绕 `center` 旋转：
+  // 图片与旋转都要对齐到同一个视口中心，绕 (0,0) 转会把图甩到屏幕外。
+  virtual void drawImageRotated(const Image& image, const Rect& area,
+                                int quarterTurns, bool nearest) = 0;
+
+  // ── 看图要的那一种：任意角度 + 源子矩形 + 透明度 ──
+  //
+  // 上面那条只够「整张图转 90° 的整数倍」。看图控件要的是三件它表达不了的
+  // 事，而三件都只能在**后端**做（都在 GDI+ 的绘制状态里）：
+  //
+  //   * **任意角度**：旋转动画中途角度不是 90 的倍数。若只画整档，用户看到的
+  //     是「转一下就到了」，而原版是连续转过去的。坐标变换必须由后端做，
+  //     在画布上自己算意味着每个像素都要重新采样。
+  //   * **源子矩形**：两万像素见方的图整张画一遍是几百万像素的重采样。放大
+  //     到 1000% 时屏幕只覆盖几十个源像素，把那几十个挑出来画，代价才与
+  //     屏幕大小成正比而不是与图片大小成正比。同理，>2 亿像素的 dst 矩形
+  //     会让 GDI+ 直接什么都不画（旋转动画时画面空白就是这么来的）。
+  //   * **alpha**：平滑 → 最近邻的交叉淡化要同一张图画两遍、各带一个权重，
+  //     否则跨过阈值那一帧锐度会跳一下。
+  //
+  // `source` 是**原图像素的整数矩形**（右下开区间），`destination` 是它该
+  // 落在的视图矩形（相对当前变换原点）。`degrees` 绕 `destination` 中心
+  // 顺时针。`alpha` 为 0..1。
+  virtual void drawImageRegion(const Image& image, const Rect& source,
+                               const Rect& destination, float degrees,
+                               bool nearest, float alpha) = 0;
+
+  // 棋盘格：半透明图片的衬底。
+  //
+  // 为什么是画布的一条原语而不是循环 `fillRect`：一屏 1600×1000 在 12px
+  // 格子下是 11000 多次填充调用，每帧一次。后端一次 `FillRectangle` 就能
+  // 铺完一条纹理（GDI+ 里是 `TextureBrush`），而这个图案没有任何控件
+  // 以外的含义——它就是「这里没有像素」的通用记号。
+  //
+  // `phaseX` / `phaseY` 是纹理偏移：格子锚在视图坐标系（拖图时格子不动），
+  // 而 `area` 只有图片占的那一块，两者对齐靠它。
+  virtual void fillCheckerboard(const Rect& area, Color light, Color dark,
+                                int cell, int phaseX, int phaseY) = 0;
+
   // ── 系统图标字形 ──
   //
   // 最小化 / 最大化 / 关闭这些符号，Windows 自己画在标题栏上。它们的**唯一
@@ -592,9 +643,21 @@ class View : public std::enable_shared_from_this<View> {
   virtual Size measure(const Size& available);
   virtual void layout(const Rect& rect);
   void draw(Canvas& canvas);
-  // 「我需要重画」。不做脏区，见 view.cpp 顶部。
+  // 「我需要重画」。**只重画自己这一块**，不是整窗。
+  //
+  // ── 为什么现在做脏区 ──
+  // 见 `view.cpp` 顶部那段注释：早先刻意整窗重画，理由是脏区写错的症状
+  // （某个角落停在旧画面）极难复现。那条判断在「每帧画 20ms」面前不再成立
+  // ——看图滚轮每帧都要重画一次，而侧栏九个控件与动画毫无关系。
+  //
+  // 这条脏区是**保守**的：只标一个矩形，绘制时仍走完整棵树（每个视图自己
+  // 用 `canvas.pushClip` 裁），最后只把那一块 Blit 到窗口。所以「画错了」
+  // 与「贴错了」是两件事，前者不受影响；后者只影响「这块之外有没有更新」，
+  // 而那块之外本来就没变。
   void requestLayout();
   void invalidate();
+  // 只标某一块（视图绝对坐标）。矩形为空时退化成整窗。
+  void invalidateRect(const Rect& area);
 
   // ── 主题 ──
   //
@@ -846,6 +909,23 @@ class View : public std::enable_shared_from_this<View> {
   Handler onMouseMove;
   Handler onMouseLeave;
   Handler onKey;
+  // 滚轮：参数是 `[delta, x, y]`（正数向上滚，与 `WM_MOUSEWHEEL` 同号）。
+  //
+  // 为什么在 `View` 上、而不是让每个控件自己解释：滚轮的事件链已经存在
+  // （命中 → 沿父链找消费者），缺的只是「脚本可以接住它」。没有这一条时，
+  // 任何「滚轮改变缩放」的控件都只能写成 C++。
+  //
+  // **坐标是必须的**，不是顺手给的：以指针为锚点缩放要求「滚轮那一刻指针在
+  // 哪个像素上」。只给 delta 时脚本只能绕视图中心缩放——用户把鼠标指向某个
+  // 细节滚滚轮，那个细节会往边上跑，这正是「锚点缩放」要解决的问题。
+  // 坐标与 `on_mouse_down` 同一套（窗口坐标）。
+  Handler onWheel;
+  // 双击：参数是 `[x, y]`，与 `on_mouse_down` 同一套坐标。
+  //
+  // 系统双击由窗口类在 `WM_LBUTTONDBLCLK` 里判（时间 + 距离），这里只是把它
+  // 交出去。早先只有 `dispatchDoubleClick` 这个 C++ 入口、脚本层没有对应
+  // 属性，于是「双击在整图与原大之间切换」只能写成 C++ 控件。
+  Handler onDoubleClick;
   // 自定义绘制：参数是 Painter
   Handler onPaint;
 
@@ -872,6 +952,9 @@ class View : public std::enable_shared_from_this<View> {
  protected:
   // 画自己（局部坐标；底色与边框已由 draw 处理）
   virtual void drawSelf(Canvas& canvas);
+  // 只重画自己这一块（绝对坐标）。子类在「变化只影响自己」时用它替代
+  // `invalidate()`——看图滚轮每帧一次，整窗重画会连侧栏一起重画。
+  void invalidateSelf(const Rect& margin = Rect{});
   // 画完子树之后的浮层（光标等）
   virtual void drawOverlay(Canvas& canvas);
   // 内容期望尺寸，不含 padding
@@ -1063,6 +1146,14 @@ class Icon {
   // `transparent` 为真、尺寸也对，只有颜色错。脚本没有截图能力，所以
   // 「一个指定颜色的像素读回来还是那个颜色」是唯一能钉住它的判据。
   bool pixel(int x, int y, std::uint32_t* color) const;
+  // 读一块矩形里的全部像素，按行优先写进 `out`（ARGB，`width * height` 个）。
+  //
+  // 与 `pixel` 的分工是**代价**：单点是「问一个问题」，一块是「要一整屏」。
+  // 像素网格每帧要为可见的每一格显示 RGB，逐点调用会把帧率打到个位数
+  // （每次都要锁一次位图）。裁剪到图内后按实际尺寸填 `out`——调用方给的框
+  // 常超出边界半格，所以宽高要以 `out->size() / 实际行数` 为准。
+  bool pixels(int x, int y, int width, int height,
+              std::vector<std::uint32_t>* out) const;
   // 脚本侧的来源名："glyph" / "bitmap" / "vector"。
   const char* sourceName() const;
 
@@ -1072,6 +1163,17 @@ class Icon {
   void drawInto(Canvas& canvas, const Rect& area, Color tint) const;
   // 造平台图标句柄（给窗口的任务栏图标）。失败返回 nullptr。
   void* platformHandle() const;
+
+  // 把图标按 `quarterTurns` 旋转后画进 area，`nearest` 关掉插值。
+  //
+  // 看图要「转 90°」与「放大后看像素格」，图标要「等比缩小」。两者都需要
+  // 底层位图与采样方式，但那两件事只有绘制后端知道——于是由 `Icon` 出一
+  // 份实现，自己不认识旋转与插值。
+  //
+  // 只有位图有意义：矢量与字形转 90° 没有价值（图标本来就是正的），最近邻
+  // 也会让细线断成台阶。所以非位图时退化成普通的 `drawInto`。
+  void drawRotated(Canvas& canvas, const Rect& area, int quarterTurns,
+                   bool nearest) const;
 
  private:
   friend class Window;
@@ -1108,6 +1210,15 @@ class Icon {
 std::vector<std::string> iconNames();
 // `Icon::Source` 的脚本可见名字
 const char* iconSourceName(Icon::Source source);
+
+// 解码一段图片字节（PNG / JPEG / BMP / GIF / TIFF / ICO / WEBP）。
+//
+// 为什么是自由函数而不是 `Icon` 的成员：`Icon` 是「一个能画的东西」，而解码
+// 是它**之前**的一步。放在这里只为让脚本层不必为了解一张图去 include 平台
+// 头——`Image` 在 `ui.h` 里是不完整类型。
+//
+// 失败返回空。这条是 `ui.picture(...)` 的唯一入口。
+std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size);
 
 // ── 叶子控件 ──
 
@@ -1364,6 +1475,260 @@ class ImageView : public View {
   int fit = 0;  // 0 contain、1 cover、2 stretch
   // 占位底色（图片加载失败或还没设时露出来的那一块）
   Color placeholder = kNoColor;
+};
+
+// ── PhotoView：可缩放、平移、旋转的看图控件 ──
+//
+// 与 `ImageView` 的分工：`ImageView` 只做「等比塞进目标矩形」的静态展示；
+// 看图要能放大到像素级、拖动看局部、转个方向，那些交互都收在这里。
+//
+// ── 为什么它是 C++ 控件，而不是脚本里的 `on_paint` ──
+//
+// 这是本库「自定义绘制只有 `on_paint` 一条路」的**唯一例外**，理由是可量
+// 测的：脚本版每帧要算几何、再发出成百上千次 `fill_rect` / `draw_image`，
+// 每一次都是一次跨语言调用。逐像素网格那种一屏上万格的场景实测掉到个位数
+// 帧率，而滚轮动画是「每 16ms 一帧」——两边一乘就是肉眼可见的卡顿。
+//
+// 移植过来之后，一帧的全部工作是一次 C++ 遍历：几何、裁剪、网格、浮层都
+// 在同一个栈上算完。脚本只剩「接线」（把工具栏按钮接到 `zoom_by`、
+// 把 `on_change` 接到状态栏）。
+//
+// ── 变换模型：只有一条链 ──
+//
+//   V = 视图中心 + pan + Rot(图像坐标 × zoom − 原图宽高/2)
+//
+// 旋转固定是 90° 的整数倍（`rotation`）；`displayAngle` 是动画中途的连续
+// 角度，落位后钉回整倍数。图像在「旋转前」的空间里永远是原始朝向——这一条
+// 决定了所有裁剪与网格都在原图坐标里算，只有最后一步才套旋转。
+class PhotoView : public View {
+ public:
+  PhotoView();
+  ~PhotoView() override;
+  const char* kind() const override { return "photo"; }
+
+  // ── 加载 ──
+  // 从一段图片字节加载（`fs.open(p, "rb").read()`）。解码失败返回 false 并
+  // 清空当前图。
+  //
+  // 为什么收 bytes 而不是路径：读文件是 `fs` 的事，`ui` 不该也认识路径——
+  // 与 `ui.picture` 是同一条边界。路径版本 `open_path` 由脚本经 `fs` 读好
+  // 再交进来。
+  bool loadBytes(const std::string& bytes);
+  void clearImage();
+
+  bool hasImage() const { return image_ != nullptr; }
+  Size imageSize() const { return sourceSize_; }
+
+  // ── 缩放（1.0 = 一个图像像素对应一个设备像素）──
+  double zoom() const { return zoom_; }
+  void setZoom(double zoom);
+  // 最大放大倍数。上限本来写死 256，改成属性之后调用方可以收紧它——
+  // 一张 200×200 的图标不需要放到 25600%，那时屏幕上一个像素被拉成 256 像素，
+  // 除了看锯齿没有别的用处。默认仍是 256，即「放到最大」。
+  //
+  // 下限不受它影响：下限由「短边至少 30 设备像素」反推，与上限是两件事。
+  void setMaxZoom(double zoom);
+  double maxZoom() const { return maxZoom_; }
+  // 立即落位到某个倍数，**不做动画**。自检与「恢复上次状态」用它：
+  // 那条路要的是终态，中间那 180ms 的插值只会让判据读到中途值。
+  void setZoomNow(double zoom);
+  void setZoomAt(double zoom, int anchorX, int anchorY);
+  // 在当前倍数上乘 factor，围绕锚点
+  void zoomBy(double factor);
+  // 适应窗口：整张图放得下；默认不放大（小图拉伸会糊）
+  void zoomToFit();
+  // 缩放到 100%
+  void zoomToActual();
+  // 是否处于「跟随窗口」：此状态下视图尺寸变化时自动重算倍数，
+  // 用户一旦自己缩放就退出
+  bool fitToWindow() const { return fitToWindow_; }
+  void setFitAllowsUpscale(bool allowed) { fitAllowsUpscale_ = allowed; }
+
+  // ── 旋转：每调用一次转 90°，顺时针为正 ──
+  void rotate(int quarterTurns);
+  int rotation() const { return rotation_; }
+  double displayAngle() const { return displayAngle_; }
+
+  // ── 平移（设备像素；0 = 图像中心对齐视图中心）──
+  int panX() const;
+  int panY() const;
+  void setPan(int x, int y);
+
+  // ── 动画 ──
+  bool isAnimating() const { return animKind_ != AnimKind::kNone; }
+  void setAnimationDuration(int ms) { animMs_ = ms; }
+  int animationDuration() const { return animMs_; }
+
+  // ── 像素读数 ──
+  // 视图中心处的图像像素坐标（状态栏用）
+  void centerPixel(int* x, int* y) const;
+  // 光标处的图像像素坐标；光标不图上返回 false
+  bool mousePixel(int* x, int* y) const;
+  // 视图点底下是否有图像像素（缩放锚点只看图上的点）
+  bool isOnImage(int localX, int localY) const;
+  // 视图点 → 原图像素坐标（已反旋转）。点在图外返回 false。
+  bool sourcePixelAt(int localX, int localY, int* px, int* py) const;
+  // 图像尺寸按当前旋转后的宽高
+  Size rotatedSize() const;
+
+  // ── 像素网格 / 棋盘格 / 浮层 ──
+  bool pixelGridVisible() const;
+  // 网格与采样的淡入程度 0..1（跨阈值时按时间渐变）
+  double pixelGridFade() const;
+  void setPixelGridZoom(double zoom) { gridZoom_ = zoom; }
+  double pixelGridZoom() const { return gridZoom_; }
+  // 图片是否含半透明像素：为真时在图片下铺棋盘格
+  bool imageHasAlpha() const { return hasAlpha_; }
+  void setZoomBadgeVisible(bool visible);
+  bool zoomBadgeVisible() const { return badgeVisible_; }
+
+  // ── 交互开关 ──
+  void setInteractive(bool interactive);
+  bool interactive() const { return interactive_; }
+  void setWheelZoomStep(double step) { wheelStep_ = step > 1.0 ? step : 1.15; }
+  double wheelZoomStep() const { return wheelStep_; }
+
+  // ── 排版 / 绘制 / 事件 ──
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  void layout(const Rect& rect) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
+  bool dispatchWheel(int windowX, int windowY, int delta) override;
+  bool dispatchDoubleClick(int windowX, int windowY) override;
+  void cancelGesture() override;
+  bool takesPress() const override { return interactive_; }
+
+  // 视图状态变化（缩放/平移/旋转）后通知宿主刷新状态栏。
+  Handler onChange;
+
+ private:
+  // 一次只跑一种动画：缩放与旋转互斥，新动画把旧的直接落位。
+  //
+  // 缩放动画不插值 pan：pan 每帧从「锚点下的像素钉住」这条不变式反解，
+  // 这样动画全程光标底下那个像素都不动——缩放与锚定同时成立。
+  enum class AnimKind { kNone, kZoom, kRotate };
+
+  float zoomAnchorX() const;
+  float zoomAnchorY() const;
+  // 「适应窗口」在当前尺寸下的倍数（不放大）
+  double fitZoomFor(int rotation) const;
+  // 倍数钳制：上限固定，下限由「图像短边至少 30 设备像素」决定
+  double clampZoom(double zoom) const;
+  double minZoom() const;
+  void clampPan();
+  void applyFitNow();
+  void applyZoomAt(double zoom, double anchorX, double anchorY);
+  void dropPixelCache();
+  void notifyChanged();
+
+  void beginZoomTo(double zoom, double anchorX, double anchorY, int durationMs,
+                   bool refit, bool follow);
+  void beginRotate(int turns);
+  void beginAnimation(AnimKind kind, int durationMs, double fromZoom,
+                      double toZoom, double fromAngle, double toAngle,
+                      double fromPanX, double fromPanY, double toPanX,
+                      double toPanY, bool refit, bool follow);
+  void tickAnimation();
+  void tickFollow();
+  void finishAnimation();
+  void scheduleFrame();
+
+  // 视图矩形覆盖到的原图像素范围（放大时只画这一块）
+  Rect visibleSourceRectAt(const Rect& view, double angleDeg) const;
+  // 旋转后坐标 → 原图坐标 / 原图坐标 → 旋转后坐标
+  int64_t nowMs() const;
+
+  void updateGridFade();
+  bool tickGridFade();
+  void updateBadgeFade();
+  bool tickBadgeFade();
+  double gridFade() const;
+  double badgeFade() const;
+  bool nearest() const;
+
+  void paintPixelGrid(Canvas& canvas, const Rect& view, double alpha);
+  void paintCellValues(Canvas& canvas, const Rect& view, double alpha);
+  void paintAlphaBackdrop(Canvas& canvas, const Rect& view);
+  void paintZoomBadge(Canvas& canvas, const Rect& view);
+
+  // ── 图像 ──
+  std::shared_ptr<Image> image_;
+  Size sourceSize_;
+  bool hasAlpha_ = false;
+
+  double zoom_ = 1.0;
+  // 处于「适应窗口」：视图尺寸变化时重算 zoom_
+  bool fitToWindow_ = false;
+  bool fitAllowsUpscale_ = false;
+  // 90° 的整数倍，0..3
+  int rotation_ = 0;
+  // 绘制用的连续角度（旋转动画中途不等于 rotation_*90）
+  double displayAngle_ = 0.0;
+  // 平移量。浮点：动画逐帧反解出来的是小数，取整会让整幅图逐帧抖 ±1 像素
+  double panX_ = 0.0;
+  double panY_ = 0.0;
+
+  bool dragging_ = false;
+  double dragOriginX_ = 0.0;
+  double dragOriginY_ = 0.0;
+  double dragStartPanX_ = 0.0;
+  double dragStartPanY_ = 0.0;
+
+  // 上一次鼠标位置（局部坐标），滚轮与工具栏缩放都以它为锚
+  double lastMouseX_ = 0.0;
+  double lastMouseY_ = 0.0;
+  bool hasLastMouse_ = false;
+
+  // ── 动画状态（拆成字段而不是一个结构体：脚本侧要读其中几个）──
+  AnimKind animKind_ = AnimKind::kNone;
+  int64_t animStartMs_ = 0;
+  int animDurationMs_ = 0;
+  double animFromZoom_ = 1.0;
+  double animToZoom_ = 1.0;
+  double animFromAngle_ = 0.0;
+  double animToAngle_ = 0.0;
+  double animFromPanX_ = 0.0;
+  double animFromPanY_ = 0.0;
+  double animToPanX_ = 0.0;
+  double animToPanY_ = 0.0;
+  double animAnchorX_ = 0.0;
+  double animAnchorY_ = 0.0;
+  double animDeltaX_ = 0.0;
+  double animDeltaY_ = 0.0;
+  bool animRefit_ = false;
+  bool animFollow_ = false;
+  int64_t animLastTickMs_ = 0;
+  int animMs_ = 180;
+  bool framePending_ = false;
+
+  // ── 像素缓存：网格只取可见那一块，一帧一次锁位图 ──
+  std::vector<std::uint32_t> pixelCache_;
+  int pixelCacheW_ = 0;
+  int pixelCacheH_ = 0;
+  Rect pixelCacheRect_;
+
+  double gridZoom_ = 10.0;
+  // 最大放大倍数。默认 256 就是原版的上限（见 photoview.cpp 的 kMaxZoom），
+  // 调用方可以收紧它。
+  double maxZoom_ = 256.0;
+  double gridAlphaFrom_ = 0.0;
+  double gridAlphaTo_ = 0.0;
+  int64_t gridFadeStartMs_ = 0;
+  bool gridFading_ = false;
+
+  bool badgeVisible_ = true;
+  double badgeAlphaFrom_ = 0.0;
+  double badgeAlphaTo_ = 0.0;
+  int64_t badgeFadeStartMs_ = 0;
+  bool badgeFading_ = false;
+
+  bool interactive_ = true;
+  double wheelStep_ = 1.15;
 };
 
 // 选择卡：大图标 + 标题 + 说明的整块可选项。安装器的「修复 / 卸载」那种。
@@ -2621,6 +2986,18 @@ class Window : public std::enable_shared_from_this<Window> {
   View* overlay() const { return overlay_; }
 
   void invalidate();
+  // 只标某一块（客户区坐标）。矩形为空时退化成整窗。
+  //
+  // ── 为什么现在做脏区 ──
+  // `view.cpp` 顶部那段写着「刻意没有脏区」，理由是写错的症状极难复现。
+  // 那条判断在「每帧画 20ms」面前不再成立：看图滚轮每帧都要重画一次，
+  // 而侧栏九个控件与动画毫无关系。这里的实现是**保守**的——绘制时整棵树
+  // 仍然走一遍（每个视图自己 `pushClip`），只是外面多裁一刀、最后只贴
+  // 那一块。所以「画错了」不受影响，只有「贴哪一块」变了。
+  void invalidateRect(const Rect& area);
+  // 这一帧是否被裁在某个矩形里（见 `invalidateRect`）。`paintInto` 期间为真。
+  bool hasClippedDraw() const;
+  Rect clipDrawArea() const;
   void requestLayout();
 
   // 消化一轮排队中的窗口消息并画一帧，不阻塞。
@@ -2716,6 +3093,10 @@ class Window : public std::enable_shared_from_this<Window> {
   bool hasFrameTimer() const;
   // 排布（若需要）并画进 canvas
   void paintInto(Canvas& canvas);
+  // 这一帧要贴回窗口的那一块。空矩形 ⇒ 整窗。见 `Impl::dirtyArea`。
+  Rect dirtyAreaForPresent() const;
+  // 贴完之后清掉脏区（平台层调）。
+  void clearDirtyArea();
   // 窗口创建后把积压的定时器挂上（`after` 可能在 create 之前调）
   void flushTimers();
 

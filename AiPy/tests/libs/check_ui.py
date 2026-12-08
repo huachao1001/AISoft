@@ -1937,6 +1937,74 @@ if len(seen_scale) > 0:
 print("paint_scale:" + str(scale_ok))
 '''
 
+# ── 用例 4b：自绘视图的输入原语 ──
+#
+# 三条一起验，因为它们是同一件事的三面：一个自绘控件要能「知道指针在哪、
+# 知道被双击、能读出要画的像素」。缺任何一条，看图/取色这类视图就只能写成
+# C++ 控件。
+#
+# 字节是一张 2×2 的 PNG：左上红、右上绿、左下蓝、右下白。用真实 PNG 而不是
+# 手搓位图，是因为这条同时守「`ui.picture` 能解码脚本给的 bytes」。
+INPUT_PRIM_TEST = '''import ui
+
+PIXELS = (b"\\x89PNG\\r\\n\\x1a\\n\\x00\\x00\\x00\\x0dIHDR\\x00\\x00\\x00\\x02\\x00\\x00"
+          b"\\x00\\x02\\x08\\x06\\x00\\x00\\x00r\\xb6\\x0d$\\x00\\x00\\x00\\x12IDATx\\x9cc"
+          b"\\xf8\\xcf\\xc0\\xf0\\x1f\\x0c\\x814\\x18\\x00\\x00I\\xc8\\x09\\xf7\\xf9\\xab"
+          b"\\xb6\\x0d\\x00\\x00\\x00\\x00IEND\\xaeB`\\x82")
+
+win = ui.window("input")
+win.width = 400
+win.height = 300
+
+root = ui.view()
+box = ui.view()
+box.width = "match"
+box.height = "match"
+root.add(box)
+win.set_content(root)
+win.layout()
+
+wheel_log = []
+double_log = []
+
+
+def on_wheel(ev):
+    wheel_log.append(str(ev[0]) + "@" + str(ev[1]) + "," + str(ev[2]))
+
+
+def on_double(ev):
+    double_log.append(str(ev[0]) + "," + str(ev[1]))
+
+
+box.on_wheel = on_wheel
+box.on_double_click = on_double
+
+bb = box.bounds
+win.wheel(bb[0] + 40, bb[1] + 50, 120)
+print("wheel_args:" + (wheel_log[0] if len(wheel_log) > 0 else "none"))
+
+# 双击走的是 `dispatchDoubleClick` 那条链，绑了回调就不该再被当成单击。
+win.double_click(bb[0] + 30, bb[1] + 30)
+print("double_args:" + (double_log[0] if len(double_log) > 0 else "none"))
+
+pic = ui.picture(PIXELS)
+print("picture:" + str(pic is not None))
+if pic is not None:
+    # 单点与整块必须给出同一个颜色：两处各走一次解码/锁位图，通道顺序或
+    # 行对齐错任何一个，这一条就红。
+    one = pic.pixel(0, 0)
+    print("pixel_red:" + str(((one >> 16) & 0xFF) == 255 and
+                             ((one >> 8) & 0xFF) == 0 and
+                             (one & 0xFF) == 0))
+    block = pic.pixels(0, 0, 2, 2)
+    print("block_len:" + str(len(block)))
+    print("block_first_rgba:" + str(block[1]) + "," + str(block[2]) + "," +
+          str(block[3]) + "," + str(block[0]))
+    # 越界请求必须裁到图内，而不是读越界
+    clipped = pic.pixels(1, 1, 10, 10)
+    print("clip_len:" + str(len(clipped)))
+'''
+
 # ── 用例 5：属性错误路径 ──
 #
 # 四条失败说四种话。这条不是「顺手测一下」：脚本拼错属性名时的现象是「设了
@@ -3125,6 +3193,25 @@ def main(argv):
             # on_paint 里的坐标与字号是设计值：painter 报的缩放必须等于窗口
             # 的 DPI。早先它们被直接当物理像素，150% 屏上文字小一圈。
             'paint_scale:True\n',
+            build_dir, lib_dir)
+
+        print()
+        print('── 自绘视图的输入原语 ──')
+        libtest.check_case(
+            pcc, scratch, '滚轮带坐标 / 双击 / 读一块像素', 'inputprim',
+            INPUT_PRIM_TEST,
+            # 滚轮给的是 [delta, x, y]：只给 delta 时锚点缩放退化成绕中心。
+            'wheel_args:120@40,50\n'
+            # 双击必须走 on_double_click，不能被降级成「再点一次」。
+            'double_args:30,30\n'
+            'picture:True\n'
+            # 单点与整块必须同色：通道顺序错一个，这条就红。
+            'pixel_red:True\n'
+            # 2×2 的图，整块读出来 16 字节（4 字节/像素）。
+            'block_len:16\n'
+            'block_first_rgba:255,0,0,255\n'
+            # 从 (1,1) 请求 10×10：只剩 1×1，必须裁到图内。
+            'clip_len:4\n',
             build_dir, lib_dir)
 
         print()

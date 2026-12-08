@@ -429,6 +429,50 @@ struct Image {
 
 namespace native {
 
+// ── 棋盘格纹理：跨帧缓存 ──
+//
+// `Canvas` 是每次呈现时栈上新建的，所以缓存不能挂在它身上。格宽与两种配色
+// 在一段缩放动画里一个字都不变，而每帧重建要 `new Bitmap` 再起一个
+// `Graphics` 往里填两次——那是纯重复。
+//
+// 不加锁：所有绘制都在窗口线程，`Canvas` 从来不被跨线程使用。
+namespace {
+
+struct CheckerTile {
+  Gdiplus::Bitmap* bitmap = nullptr;
+  int cell = 0;
+  Color light = 0;
+  Color dark = 0;
+};
+
+CheckerTile g_checkerTile;
+
+Gdiplus::Bitmap* checkerTileFor(int cell, Color light, Color dark) {
+  if (g_checkerTile.bitmap != nullptr && g_checkerTile.cell == cell &&
+      g_checkerTile.light == light && g_checkerTile.dark == dark) {
+    return g_checkerTile.bitmap;
+  }
+  delete g_checkerTile.bitmap;
+  const int tile = cell * 2;
+  Gdiplus::Bitmap* bitmap = new Gdiplus::Bitmap(tile, tile, PixelFormat32bppARGB);
+  {
+    Gdiplus::Graphics g(bitmap);
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+    Gdiplus::SolidBrush transparent(Gdiplus::Color(0, 0, 0, 0));
+    g.FillRectangle(&transparent, 0, 0, tile, tile);
+    Gdiplus::SolidBrush ink(toGdi(dark));
+    g.FillRectangle(&ink, 0, 0, cell, cell);
+    g.FillRectangle(&ink, cell, cell, cell, cell);
+  }
+  g_checkerTile.bitmap = bitmap;
+  g_checkerTile.cell = cell;
+  g_checkerTile.light = light;
+  g_checkerTile.dark = dark;
+  return bitmap;
+}
+
+}  // namespace
+
 // ── 画布的 GDI+ 实现 ──
 
 class GdiplusCanvas : public Canvas {
@@ -619,6 +663,182 @@ class GdiplusCanvas : public Canvas {
     graphics_->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     graphics_->DrawImage(image.bitmap, area.left, area.top, area.width(),
                          area.height());
+  }
+
+  // 带角度与采样方式的位图。两件事互不相干，只是都只在这一层能表达：
+  //
+  //   * `nearest` 关掉插值：看图放大到 3 倍以上时，用户要看的是像素格，
+  //     而不是被双三次抹开的糊块。
+  //   * `quarterTurns` 绕 area 中心旋转。**必须先转再画**，并且把绘制原点
+  //     平移到中心——`RotateTransform` 绕的是坐标系原点 (0,0)，直接转会把
+  //     图甩到窗口左上角外面去。
+  void drawImageRotated(const Image& image, const Rect& area, int quarterTurns,
+                        bool nearest) override {
+    if (area.isEmpty() || image.bitmap == nullptr) return;
+
+    const int turns = ((quarterTurns % 4) + 4) % 4;
+
+    // 插值模式按开关二选一。`NearestNeighbor` 与 `HighQualityBicubic` 是
+    // 两个极端：前者原样取最近的源像素，后者做完整重采样。中间几档在这里
+    // 没有意义——看图要的是「像素格」或「平滑」二选一。
+    if (nearest) {
+      graphics_->SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+      // 最近邻必须关掉像素对齐：默认的 `PixelOffsetModeDefault` 会把坐标当
+      // 像素左上角，放大后每个源像素的边界落在屏幕像素中间，边缘于是出现
+      // 半格错位——看着像「像素格大小不一」。`Half` 把坐标当像素中心。
+      graphics_->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    } else {
+      graphics_->SetInterpolationMode(
+          Gdiplus::InterpolationModeHighQualityBicubic);
+    }
+
+    if (turns == 0) {
+      graphics_->DrawImage(image.bitmap, area.left, area.top, area.width(),
+                           area.height());
+      return;
+    }
+
+    // 绕 area 中心转。坐标系在 area 中心平移之后再打旋，那时 area 自己
+    // 应当是「以中心为原点」的矩形——所以先把它挪成 (-w/2, -h/2, w, h)，
+    // 转完再让 DrawImage 把它画回原位。
+    const Gdiplus::GraphicsState state = graphics_->Save();
+    const Gdiplus::REAL cx =
+        static_cast<Gdiplus::REAL>(area.left) +
+        static_cast<Gdiplus::REAL>(area.width()) * 0.5f;
+    const Gdiplus::REAL cy =
+        static_cast<Gdiplus::REAL>(area.top) +
+        static_cast<Gdiplus::REAL>(area.height()) * 0.5f;
+    graphics_->TranslateTransform(cx, cy);
+    graphics_->RotateTransform(static_cast<Gdiplus::REAL>(turns) * 90.0f);
+    // 奇数圈之后宽高互换：绕中心转 90° 的图要按「高 × 宽」摆放才对得上
+    // 原始比例，否则会被拉成新的宽高比。
+    const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(
+        turns % 2 == 0 ? area.width() : area.height());
+    const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(
+        turns % 2 == 0 ? area.height() : area.width());
+    graphics_->DrawImage(image.bitmap, -w * 0.5f, -h * 0.5f, w, h);
+    graphics_->Restore(state);
+  }
+
+  // 任意角度 + 源子矩形 + alpha 的位图绘制。三者的理由见头文件。
+  //
+  // ── 为什么要按 destination 中心转，而不是把变换留在画布上 ──
+  //
+  // 画布上已有的 `translate` 只平移；旋转若也做到画布状态里，那么「图转
+  // 一半、画网格、再画浮层」这几步都要各自把角度抵消掉，任何一处忘了就是
+  // 整层错位。这里把旋转收进这一个调用、画完立刻 Restore，调用方看到的
+  // 画布永远是不带旋针的那一份。
+  void drawImageRegion(const Image& image, const Rect& source,
+                       const Rect& destination, float degrees, bool nearest,
+                       float alpha) override {
+    if (image.bitmap == nullptr || source.isEmpty() || destination.isEmpty()) {
+      return;
+    }
+    if (alpha <= 0.0f) return;
+
+    if (nearest) {
+      graphics_->SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+      // 与 `drawImageRotated` 同一条：最近邻下像素边界必须落在整数上，
+      // 否则放大后每个源像素的格子大小不一。
+      graphics_->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    } else {
+      graphics_->SetInterpolationMode(
+          Gdiplus::InterpolationModeHighQualityBicubic);
+    }
+
+    // 源矩形裁到图内：调用方按可见区域算出来的框常会超出边界半格，
+    // GDI+ 收到超出源尺寸的矩形会静默画错（错位或整块不画）。
+    const Rect clip{0, 0, image.width, image.height};
+    const Rect src = source.intersect(clip);
+    if (src.isEmpty()) return;
+
+    const Gdiplus::REAL dx = static_cast<Gdiplus::REAL>(destination.left);
+    const Gdiplus::REAL dy = static_cast<Gdiplus::REAL>(destination.top);
+    const Gdiplus::REAL dw = static_cast<Gdiplus::REAL>(destination.width());
+    const Gdiplus::REAL dh = static_cast<Gdiplus::REAL>(destination.height());
+
+    // alpha < 1 用 ColorMatrix 调，不走 `ImageAttributes::SetColorKey`：
+    // 后者只能二值剔除，而交叉淡化要的是连续权重。
+    Gdiplus::ImageAttributes attributes;
+    if (alpha < 0.999f) {
+      Gdiplus::ColorMatrix matrix = {};
+      // 单位矩阵 + 第 4 行第 4 列换成 alpha：GDI+ 的 ColorMatrix 是行主序，
+      // [3][3] 是整体的 alpha 比例。
+      matrix.m[0][0] = 1.0f;
+      matrix.m[1][1] = 1.0f;
+      matrix.m[2][2] = 1.0f;
+      matrix.m[3][3] = alpha;
+      attributes.SetColorMatrix(&matrix, Gdiplus::ColorMatrixFlagsDefault,
+                                Gdiplus::ColorAdjustTypeBitmap);
+    }
+
+    const Gdiplus::GraphicsState state = graphics_->Save();
+    const bool rotated = degrees > -0.001f && degrees < 0.001f ? false : true;
+    if (rotated) {
+      // 绕 destination 中心旋转：先把原点挪到那里，再把矩形摆成以中心为
+      // 原点（-w/2, -h/2）。
+      const Gdiplus::REAL cx = dx + dw * 0.5f;
+      const Gdiplus::REAL cy = dy + dh * 0.5f;
+      graphics_->TranslateTransform(cx, cy);
+      graphics_->RotateTransform(degrees);
+      graphics_->DrawImage(
+          image.bitmap,
+          Gdiplus::RectF(-dw * 0.5f, -dh * 0.5f, dw, dh),
+          static_cast<Gdiplus::REAL>(src.left),
+          static_cast<Gdiplus::REAL>(src.top),
+          static_cast<Gdiplus::REAL>(src.width()),
+          static_cast<Gdiplus::REAL>(src.height()), Gdiplus::UnitPixel,
+          alpha < 0.999f ? &attributes : nullptr);
+    } else {
+      graphics_->DrawImage(
+          image.bitmap,
+          Gdiplus::RectF(dx, dy, dw, dh),
+          static_cast<Gdiplus::REAL>(src.left),
+          static_cast<Gdiplus::REAL>(src.top),
+          static_cast<Gdiplus::REAL>(src.width()),
+          static_cast<Gdiplus::REAL>(src.height()), Gdiplus::UnitPixel,
+          alpha < 0.999f ? &attributes : nullptr);
+    }
+    graphics_->Restore(state);
+  }
+
+  // 棋盘格：一次 TextureBrush 铺满，而不是几万次 fillRect。
+  //
+  // 做法与常见实现一致：先铺满浅色，再把「深色那一半」画成一张 2×2 格的
+  // 小位图当纹理。用模式本身当纹理比逐格循环快两个数量级，而且格子相位
+  // 由 Brush 的变换矩阵给（`phaseX/phaseY`）。
+  void fillCheckerboard(const Rect& area, Color light, Color dark, int cell,
+                        int phaseX, int phaseY) override {
+    if (area.isEmpty() || cell <= 0) return;
+    if (alphaOf(light) == 0 && alphaOf(dark) == 0) return;
+
+    if (alphaOf(light) != 0) {
+      Gdiplus::SolidBrush base(toGdi(light));
+      graphics_->FillRectangle(&base, area.left, area.top, area.width(),
+                               area.height());
+    }
+    if (alphaOf(dark) == 0) return;
+
+    // 2×2 格的小图：左上与右下是深色，其余透明。铺成纹理后就是棋盘格。
+    // 位图按（格宽, 配色）跨帧缓存，见 `checkerTileFor`。
+    const int tile = cell * 2;
+    Gdiplus::TextureBrush brush(checkerTileFor(cell, light, dark),
+                                Gdiplus::WrapModeTile);
+    // ── 相位锚在**视图原点**，不是 `area` 左上角 ──
+    //
+    // 早先这里是 `TranslateTransform(area.left - ox, area.top - oy)`，而
+    // `area` 是调用方给的「图片框 ∩ 视图」——它每帧都随缩放和拖动画变。
+    // 于是格子相位跟着图片框一起动：缩放时整片棋盘格看起来在闪。
+    //
+    // 正确的锚点是视图原点（`phaseX/phaseY`，AiPic 传 0,0）：图片在格子
+    // 固定的「纸面」上移动，那才是棋盘格的语义。所以偏移量直接取
+    // `-ox, -oy`，与 `area` 无关。
+    const int ox = phaseX >= 0 ? phaseX % tile : (tile + phaseX % tile) % tile;
+    const int oy = phaseY >= 0 ? phaseY % tile : (tile + phaseY % tile) % tile;
+    brush.TranslateTransform(static_cast<Gdiplus::REAL>(-ox),
+                             static_cast<Gdiplus::REAL>(-oy));
+    graphics_->FillRectangle(&brush, area.left, area.top, area.width(),
+                             area.height());
   }
 
   // ── 系统图标字形：按**墨迹**填满框 ──
@@ -841,6 +1061,14 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
 
   // 双缓冲：先画到内存位图，再一次性 BitBlt。直接画窗口 DC 会在
   // WM_ERASEBKGND 与 WM_PAINT 之间闪一下黑。
+  //
+  // ── 局部重绘 ──
+  // `dirty` 非空时只画那一块、也只贴那一块。内存位图里其余部分是**上一帧
+  // 留下的内容**，而屏幕上那块本来就没变过——两者一致，所以不必重画。
+  //
+  // 为什么整棵树仍然走一遍：每个视图自己 `pushClip`，落在脏区外的图元被
+  // 窗口层那一刀切掉。代价是遍历，收益是「不必逐块拆绘制逻辑」。
+  const Rect dirty = window->dirtyAreaForPresent();
   {
     Gdiplus::Graphics graphics(offscreen->memoryDc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -870,10 +1098,17 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
   HWND handle = static_cast<HWND>(windowHandle);
   HDC windowDc = GetDC(handle);
   if (windowDc != nullptr) {
-    BitBlt(windowDc, 0, 0, offscreen->width, offscreen->height,
-           offscreen->memoryDc, 0, 0, SRCCOPY);
+    const Rect box = dirty.isEmpty()
+                         ? Rect{0, 0, offscreen->width, offscreen->height}
+                         : dirty.intersect(Rect{0, 0, offscreen->width,
+                                                offscreen->height});
+    if (!box.isEmpty()) {
+      BitBlt(windowDc, box.left, box.top, box.width(), box.height(),
+             offscreen->memoryDc, box.left, box.top, SRCCOPY);
+    }
     ReleaseDC(handle, windowDc);
   }
+  window->clearDirtyArea();
 }
 
 // ── 文本度量 ──
@@ -1217,6 +1452,51 @@ bool imagePixel(const Image* image, int x, int y, std::uint32_t* color) {
   const std::uint32_t alpha = row[3];
   image->bitmap->UnlockBits(&data);
   *color = (alpha << 24) | (red << 16) | (green << 8) | blue;
+  return true;
+}
+
+bool imagePixels(const Image* image, int x, int y, int width, int height,
+                 std::vector<std::uint32_t>* out) {
+  if (out == nullptr) return false;
+  out->clear();
+  if (image == nullptr || image->bitmap == nullptr) return false;
+  if (width <= 0 || height <= 0) return false;
+
+  // 调用方给的框可能有一部分在图外（可见区域是浮点反解再取整出来的，边上
+  // 常多出半格）。先裁到图内，再按**裁完的尺寸**填 out——调用方若按原宽高
+  // 建的下标，裁过之后会越界，所以宽高由 out 自己的 size 反推。
+  const int left = (std::max)(0, x);
+  const int top = (std::max)(0, y);
+  const int right = (std::min)(image->width, x + width);
+  const int bottom = (std::min)(image->height, y + height);
+  if (right <= left || bottom <= top) return false;
+
+  const int w = right - left;
+  const int h = bottom - top;
+  Gdiplus::Rect lockRect(left, top, w, h);
+  Gdiplus::BitmapData data{};
+  if (image->bitmap->LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                              PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
+    return false;
+  }
+
+  out->resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+  // 逐行拷而不是整块 memcpy：GDI+ 的 stride 可能带对齐填充，负值还表示
+  // 自下而上（位图原点在左下）。按行用 stride 走，两种方向都对。
+  const auto* base = static_cast<const std::uint8_t*>(data.Scan0);
+  for (int row = 0; row < h; ++row) {
+    const auto* line = base + static_cast<std::ptrdiff_t>(row) * data.Stride;
+    for (int col = 0; col < w; ++col) {
+      const std::uint8_t* px = line + col * 4;
+      const std::uint32_t blue = px[0];
+      const std::uint32_t green = px[1];
+      const std::uint32_t red = px[2];
+      const std::uint32_t alpha = px[3];
+      (*out)[static_cast<std::size_t>(row) * w + col] =
+          (alpha << 24) | (red << 16) | (green << 8) | blue;
+    }
+  }
+  image->bitmap->UnlockBits(&data);
   return true;
 }
 

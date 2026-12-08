@@ -25,6 +25,9 @@
 #include "aipy/host.h"
 
 #include <new>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 namespace aipy {
 namespace ui {
@@ -167,6 +170,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     view->onMouseLeave = handler;
   } else if (name == "on_key") {
     view->onKey = handler;
+  } else if (name == "on_wheel") {
+    // 滚轮：看图类控件靠它做「滚轮缩放」。归一化由脚本决定（不同缩放曲线
+    // 需要不同步进），这里只把原始增量与指针坐标交出去。
+    view->onWheel = handler;
+  } else if (name == "on_double_click") {
+    view->onDoubleClick = handler;
   } else if (name == "on_paint") {
     view->onPaint = handler;
   } else if (name == "on_change") {
@@ -192,6 +201,8 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
       card->onChange = handler;
     } else if (auto* tabs = dynamic_cast<TabView*>(view.get())) {
       tabs->onChange = handler;
+    } else if (auto* photo = dynamic_cast<PhotoView*>(view.get())) {
+      photo->onChange = handler;
     } else {
       return false;
     }
@@ -470,6 +481,48 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("tail_icon_size"),
     AIPY_UI_PROP("tail_icon_gap"),
     AIPY_UI_PROP("password"),
+    // ── 看图控件 ──
+    //
+    // 读写都在 `PhotoView::setProperty/getProperty`：`zoom` / `rotation` /
+    // `fit` 写进去会走与工具栏按钮同一条路径（带动画），读回来是当前值。
+    // 名字存在但语义层不认识时 `setProperty` 返回 false，属性表这一层不
+    // 兜底——漏一条的症状是 AttributeError，而不是静默不生效。
+    AIPY_UI_PROP("zoom"),
+    // 最大放大倍数：默认 256（放到最大），调用方可以收紧。
+    AIPY_UI_PROP("max_zoom"),
+    AIPY_UI_PROP("rotation"),
+    AIPY_UI_PROP("fit"),
+    AIPY_UI_PROP("pan_x"),
+    AIPY_UI_PROP("pan_y"),
+    AIPY_UI_PROP("grid_zoom"),
+    AIPY_UI_PROP("animation_ms"),
+    AIPY_UI_PROP("wheel_step"),
+    AIPY_UI_PROP("zoom_badge"),
+    AIPY_UI_PROP("fit_upscale"),
+    AIPY_UI_PROP("interactive"),
+    // 图片内容走 `image` 属性：一段图片字节（`fs.open(p,"rb").read()`）。
+    // 设 None 等于清空。
+    AIPY_UI_PROP("image"),
+    {"has_image", [](const Value& self) { return readViewProp(self, "has_image"); },
+     nullptr},
+    {"image_width",
+     [](const Value& self) { return readViewProp(self, "image_width"); }, nullptr},
+    {"image_height",
+     [](const Value& self) { return readViewProp(self, "image_height"); }, nullptr},
+    {"rotated_width",
+     [](const Value& self) { return readViewProp(self, "rotated_width"); },
+     nullptr},
+    {"rotated_height",
+     [](const Value& self) { return readViewProp(self, "rotated_height"); },
+     nullptr},
+    {"animating", [](const Value& self) { return readViewProp(self, "animating"); },
+     nullptr},
+    {"grid_visible",
+     [](const Value& self) { return readViewProp(self, "grid_visible"); }, nullptr},
+    {"grid_alpha",
+     [](const Value& self) { return readViewProp(self, "grid_alpha"); }, nullptr},
+    {"image_alpha",
+     [](const Value& self) { return readViewProp(self, "image_alpha"); }, nullptr},
     // 只读：选区与选中文字。为什么单独列出来——这两个名字只在 `Input`
     // 上存在，而属性表是全库共用的；`getProperty` 里没有的命令会让
     // `selected` 抛 AttributeError（属性表决定「这个名字存在吗」，语义在
@@ -620,6 +673,8 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_mouse_move"),
     AIPY_UI_HANDLER_PROP("on_mouse_leave"),
     AIPY_UI_HANDLER_PROP("on_key"),
+    AIPY_UI_HANDLER_PROP("on_wheel"),
+    AIPY_UI_HANDLER_PROP("on_double_click"),
     AIPY_UI_HANDLER_PROP("on_paint"),
     // 值变化 / 选择 / 打开 / 文本编辑。放在同一张表里是因为它们都走
     // `setViewHandler` 的类型分派——控件类型不对就在那里返回 false，
@@ -712,6 +767,56 @@ Value viewChildCount(const Value& self, const Value*, int) {
   return Value(static_cast<long long>(view->children().size()));
 }
 
+// ── 看图控件专属方法 ──
+//
+// 这三个都是「算一个值回来」，不是「发生了一件事」——所以是方法而不是回调。
+// 挂在共用方法表上、按类型分派，与输入框那组（`select_all` 等）同一个做法：
+// 脚本拿到的都是同一个 View 句柄，类型不对时返回空值。
+Value photoMousePixel(const Value& self, const Value*, int) {
+  auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
+  if (photo == nullptr) return Value();
+  int x = 0;
+  int y = 0;
+  if (!photo->mousePixel(&x, &y)) return Value();
+  Value::List out;
+  out.push_back(Value(static_cast<long long>(x)));
+  out.push_back(Value(static_cast<long long>(y)));
+  return Value::list(std::move(out));
+}
+
+Value photoCenterPixel(const Value& self, const Value*, int) {
+  auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
+  if (photo == nullptr) return Value();
+  int x = 0;
+  int y = 0;
+  photo->centerPixel(&x, &y);
+  Value::List out;
+  out.push_back(Value(static_cast<long long>(x)));
+  out.push_back(Value(static_cast<long long>(y)));
+  return Value::list(std::move(out));
+}
+
+Value photoZoomBy(const Value& self, const Value* args, int count) {
+  auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
+  if (photo == nullptr || count < 1) return Value(false);
+  photo->zoomBy(args[0].toFloat());
+  return Value(true);
+}
+
+Value photoZoomNow(const Value& self, const Value* args, int count) {
+  auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
+  if (photo == nullptr || count < 1) return Value(false);
+  photo->setZoomNow(args[0].toFloat());
+  return Value(true);
+}
+
+Value photoRotate(const Value& self, const Value* args, int count) {
+  auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
+  if (photo == nullptr || count < 1) return Value(false);
+  photo->rotate(static_cast<int>(args[0].toInt()));
+  return Value(true);
+}
+
 // ── 列表的适配器接口 ──
 //
 // `notify` 是 Android 的 `notifyDataSetChanged()`：脚本改了适配器背后的数据
@@ -799,6 +904,15 @@ const MethodEntry kViewMethods[] = {
     {"copy", &inputCopy},
     {"cut", &inputCut},
     {"paste", &inputPaste},
+    // 看图控件专属：像素读数与两个动作。`zoom` / `rotation` / `fit` 走属性表
+    // （它们有「值」的语义，脚本会读回来判断状态），这三个是纯动作/查询。
+    {"mouse_pixel", &photoMousePixel},
+    {"center_pixel", &photoCenterPixel},
+    {"zoom_by", &photoZoomBy},
+    // 立即落位（不动画）。自检与「恢复上次状态」要的是终态，中间那 180ms
+    // 的插值只会让判据读到中途值。
+    {"zoom_now", &photoZoomNow},
+    {"rotate", &photoRotate},
     {nullptr, nullptr},
 };
 
@@ -1394,6 +1508,29 @@ Value painterPopClip(const Value& self, const Value*, int) {
   return Value();
 }
 
+// `p.draw_image(icon, x, y, w, h, turns, nearest)` —— 把一张位图画进给定矩形，
+// 可旋转 90° 的整数倍、可关掉插值。
+//
+// ── 为什么参数是 Icon 而不是字节或路径 ──
+//
+// 脚本拿到的「一张图」就是 `ui.picture(...)` / `ui.icon(...)` 的返回值，它们
+// 是同一类值。让这个方法再认路径，等于把「解码」与「绘制」两件事粘在一起：
+// 解码只在换图时发生一次，绘制每帧一次，粘起来就是每帧解码一遍。
+//
+// 后三个参数可选：不写 `turns` 就是不转，不写 `nearest` 就是平滑采样。
+Value painterDrawImage(const Value& self, const Value* args, int count) {
+  Painter* painter = painterOf(self);
+  Canvas* canvas = canvasOf(self);
+  if (canvas == nullptr || painter == nullptr || count < 6) return Value();
+  const IconPtr icon = unwrapIcon(args[0]);
+  if (!icon) return Value();
+  const Rect box = rectOf(args, 1, painter);
+  const int turns = count >= 7 ? static_cast<int>(args[6].toInt()) : 0;
+  const bool nearest = count >= 8 ? args[7].toBool() : false;
+  icon->drawRotated(*canvas, box, turns, nearest);
+  return Value();
+}
+
 const MethodEntry kPainterMethods[] = {
     {"fill_rect", &painterFillRect},
     {"fill_round_rect", &painterFillRoundRect},
@@ -1403,6 +1540,7 @@ const MethodEntry kPainterMethods[] = {
     {"text", &painterText},
     {"push_clip", &painterPushClip},
     {"pop_clip", &painterPopClip},
+    {"draw_image", &painterDrawImage},
     {nullptr, nullptr},
 };
 
@@ -1468,7 +1606,45 @@ Value iconPixel(const Value& self, const Value* args, int count) {
   return Value(static_cast<long long>(color));
 }
 
-const MethodEntry kIconMethods[] = {    {"pixel", &iconPixel},
+// `pic.pixels(x, y, w, h)` —— 一次读一块像素，返回 bytes（每像素 4 字节，
+// 行优先，顺序是 ARGB）。
+//
+// ── 为什么返回 bytes 而不是列表 ──
+// 一屏可能是 200×200 个像素。列表要造 4 万个 Value（每个 16 字节，还要装箱
+// 每个整数），而字节串是一次 `std::string` 分配。调用方按 `i * 4` 取四个
+// 通道，比 `pixels[i]` 再拆位还直接。
+//
+// ── 为什么宽高由返回值决定，不由参数决定 ──
+// 传进来的框常超出图片边界半格（可见区域是浮点反解再取整）。库会裁到图内，
+// 所以实际读到的块可能比请求的小——`len(data) // 4 // height` 才是真正的宽。
+// 调用方按「请求的宽」当下标会越界，这正是要避免的那类静默错误。
+Value iconPixels(const Value& self, const Value* args, int count) {
+  IconBox* box = boxOf<IconBox>(self);
+  if (box == nullptr || !box->icon || count < 4) return Value();
+  const int x = static_cast<int>(args[0].toInt());
+  const int y = static_cast<int>(args[1].toInt());
+  const int w = static_cast<int>(args[2].toInt());
+  const int h = static_cast<int>(args[3].toInt());
+  std::vector<std::uint32_t> pixels;
+  if (!box->icon->pixels(x, y, w, h, &pixels)) return Value();
+
+  // 按小端写成 BGRA 之外的 ARGB：脚本侧按 `data[i*4]` 取到的是 A，与
+  // `pixel()` 返回的整数 `0xAARRGGBB` 同序。用固定字节序而不是 memcpy，
+  // 是因为整数本身是主机序，直接拷会让「第 0 个字节是哪个通道」取决于 CPU。
+  std::string raw;
+  raw.resize(pixels.size() * 4);
+  for (std::size_t i = 0; i < pixels.size(); ++i) {
+    raw[i * 4 + 0] = static_cast<char>((pixels[i] >> 24) & 0xFF);
+    raw[i * 4 + 1] = static_cast<char>((pixels[i] >> 16) & 0xFF);
+    raw[i * 4 + 2] = static_cast<char>((pixels[i] >> 8) & 0xFF);
+    raw[i * 4 + 3] = static_cast<char>(pixels[i] & 0xFF);
+  }
+  return Value::bytes(std::move(raw));
+}
+
+const MethodEntry kIconMethods[] = {
+    {"pixel", &iconPixel},
+    {"pixels", &iconPixels},
     {nullptr, nullptr},
 };
 
@@ -1721,6 +1897,7 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "tag") return std::make_shared<Tag>();
   if (kind == "divider") return std::make_shared<Divider>();
   if (kind == "image") return std::make_shared<ImageView>();
+  if (kind == "photo" || kind == "photoview") return std::make_shared<PhotoView>();
   if (kind == "choice") return std::make_shared<ChoiceCard>();
   if (kind == "breadcrumb") return std::make_shared<Breadcrumb>();
   if (kind == "list") return std::make_shared<ListView>();

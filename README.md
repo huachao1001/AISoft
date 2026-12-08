@@ -7,7 +7,10 @@
 ```
 AiUI/        自绘 UI 库，独立工程（Windows 后端 + 跨平台抽象）
 AiZip/       压缩 / 解压工具，通过 add_subdirectory 引入同级 AiUI
-AiPic/       看图工具，同样只依赖 AiUI
+AiPic/       看图工具（纯 Python，AiPy 版），依赖 AiPy
+AiPic_bak/   看图工具的 C++ 版（AiUI），保留作对照
+AiPy/        Python 语义的 C++ 运行时 + pcc 打包器 + 系统库
+AiInstaller/ 安装包制作
 ```
 
 各应用工程可以分别构建，`AiUI` 不反向依赖任何一个。
@@ -23,8 +26,9 @@ cmake --build AiUI\build --parallel
 cmake -S AiZip -B AiZip\build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build AiZip\build --parallel
 
-cmake -S AiPic -B AiPic\build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build AiPic\build --parallel
+:: C++ 版看图工具（旧工程，保留对照）
+cmake -S AiPic_bak -B AiPic_bak\build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build AiPic_bak\build --parallel
 ```
 
 需要 VS2022（MSVC 14.4x）+ CMake 3.20+ + Ninja。
@@ -47,16 +51,26 @@ cmake --build AiPic\build --parallel
 
 ## AiPic
 
-看图工具。同样全自绘，第一版只做浏览：缩放（滚轮 / 双击 / 工具栏）、
-拖拽平移、90° 旋转、同目录左右键翻页、另存为 PNG / JPEG / BMP。
+看图工具，**纯 Python**（AiPy）。界面用 AiPy 的 `ui` 库，图片解码/编码用
+`image` 库。第一版做浏览：缩放、拖拽平移、90° 旋转、同目录左右键翻页。
 
-- 放大到 3 倍以上自动改最近邻采样，凑近看到的是像素格而不是插值糊块
-- 旋转只做绘制变换、不重采样；另存时按当前角度重排像素，来回转不掉画质
-- 打开时保留一份内存像素用于导出，绘制用另一份位图，互不影响
-- `PhotoView` 是 `AiUI` 的通用控件，AiPic 只负责接线
+- 滚轮按 1.25 倍步进、以鼠标位置为不动点；放大到 3 倍以上自动改最近邻采样，
+  凑近看到的是像素格而不是插值糊块
+- 旋转只做绘制变换、不重采样；`image.rotate` 提供按角度重排像素的入口
+- 空状态页、浮动工具条、状态栏由 `assets/layouts/main.xml` 描述
+- `Photo` 是纯计算的看图状态（`src/ui/photo.py`），不依赖窗口，可单独自检
+
+应用侧全部是 `.py`：`pcc --exe aipic.py AiPic.exe` 一个产物，
+目标机不需要 Python。
+
+## AiPic_bak
+
+看图工具的 C++ 版（`AiUI`）。与上面的 `AiPic` 功能对齐、实现路线不同，
+保留作对照：`PhotoView` 的缩放/平移/旋转、平台层像素读写都在这里。
 
 ## 文档
 
 - [AiUI/README.md](AiUI/README.md) —— UI 库架构、绘制分层、布局与 XML 生成
 - [AiZip/README.md](AiZip/README.md) —— 应用功能、目录结构与构建细节
-- [AiPic/README.md](AiPic/README.md) —— 看图功能、像素读写位置与构建细节
+- [AiPic/README.md](AiPic/README.md) —— 纯 Python 版看图的实现与验证
+- [AiPic_bak/README.md](AiPic_bak/README.md) —— C++ 版看图、像素读写位置

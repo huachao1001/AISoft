@@ -286,7 +286,8 @@ pcc --linked-info app.exe
 ### 内置的系统库
 
 `src/libs/` 下每个目录是一个独立能力，模块名与 CPython 标准库同名。
-九个能力模块打包成一个 `lib/system.pylib`：
+十四个能力模块打包成一个 `lib/system.pylib`（另有 `threading`、`image`、
+`archive7z` 各自单独打包）：
 
 | 库 | 对标 | 函数 |
 |---|---|---|
@@ -299,10 +300,16 @@ pcc --linked-info app.exe
 | `sys` | `sys` | `argv` `executable` |
 | `os.tray` | —（AiPy 扩展） | 托盘图标、右键菜单、左键回调 |
 | `os.fileassoc` | —（AiPy 扩展） | 扩展名关联、图标 |
+| `ui` | —（AiPy 扩展） | 属性驱动的自绘界面（View 树 + 原生窗口） |
+| `image` | —（AiPy 扩展） | 图片的像素与编码：`info` / `rotate` / `save` |
 
-`threading` 单独打包（`lib/threading.pylib`），其余八个合在 `system.pylib`
-里。合库不改变任何产物大小：按需链接的粒度是 `.obj`，与一个归档装几个模块
-无关（实测 ±0）。
+`threading` 与 `image` 各自单独打包（`lib/threading.pylib` /
+`lib/image.pylib`），其余合在 `system.pylib` 里。合库不改变任何产物大小：
+按需链接的粒度是 `.obj`，与一个归档装几个模块无关（实测 ±0）。
+
+**`image` 为什么不并进 `system.pylib`**：它链 WIC，并进去之后任何用 `ui`
+的程序都会被拖上整个解码器。它也不 include 任何 `ui/*` 头——两边靠 `bytes`
+对接，`image` 出字节、`ui` 把字节画成屏幕。
 
 模块属性（函数清单、裸名、子系统）记在 manifest 的 `modules` 表里、按模块
 分开：`os.tray` 要 `gui` 子系统，其余要控制台；裸名只有 `fs` 有。合成一个包

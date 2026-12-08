@@ -42,6 +42,7 @@ $products = @(
     )
   }
   @{
+    # C++ 版看图工具（AiPic_bak 工程），保留作对照
     Host = "AiPic.exe"
     Artifacts = @(
       @{ Source = "AiPic.exe"; Name = "AiPic.exe" }

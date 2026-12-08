@@ -152,6 +152,27 @@ void appendDelete(Path* path) {
   path->lineTo(16.5f, 8.0f);
 }
 
+// ── 看图工具栏那组 ──
+//
+// 几何在文件后半段（`appendMagnifier` / `appendRotate` / …），直接从 AiUI 的
+// `vector_icons.cpp` 搬来。这里不再保留「简化版兜底」——那套形状与原版对不上，
+// 而图标字体缺失时它们会被真的画出来，等于把错误形状变成了可见产物。
+void appendImage(Path* path) {
+  // 相片：方框 + 里面一座山 + 一个小太阳
+  path->moveTo(3.5f, 5.0f);
+  path->lineTo(20.5f, 5.0f);
+  path->lineTo(20.5f, 19.0f);
+  path->lineTo(3.5f, 19.0f);
+  path->close();
+  path->moveTo(3.5f, 15.5f);
+  path->lineTo(8.5f, 11.0f);
+  path->lineTo(13.0f, 15.5f);
+  path->lineTo(15.5f, 13.0f);
+  path->lineTo(20.5f, 17.5f);
+  path->moveTo(13.5f, 8.5f);
+  path->lineTo(16.0f, 8.5f);
+}
+
 void appendMore(Path* path) {
   // 三个点：三个极短线段，描边时是一颗圆点
   for (int i = 0; i < 3; ++i) {
@@ -291,6 +312,195 @@ void appendRefresh(Path* path) {
   (void)kPi;
 }
 
+// ── 看图工具栏的 9 个图标：几何从 AiUI 的 `vector_icons.cpp` 原样搬来 ──
+//
+// ── 为什么不是系统字形 ──
+// 这些图标在 AiPy 里原本走 Segoe MDL2 的码点，而原版 AiUi 画的是手绘矢量。
+// 两者完全不同：放大镜的圆要撑满网格、旋转是「画框 + 左上角一段弧」、
+// 适应窗口是四个朝外的 L 形角标。系统字形里没有这几个形状，拿相近的码点
+// 顶替就是「看着差不多、细看都不一样」——那正是用户报的「图标不对」。
+//
+// 所以这 9 个名字**跳过字形**（codepoint 写 0），只画这里的几何。
+// 网格 24 单位、线宽 1.5，与 AiUI 一致；缩放由 `Icon::drawVector` 按目标
+// 矩形做，线宽不跟着缩——见 `drawVector` 里 `strokeWidth` 的来源。
+//
+// 圆弧用 `arcTo`（三次贝塞尔拟合），与 AiUI 的 24 段折线等价到看不出差别。
+void appendStrokeArc(Path* path, float cu, float cv, float r, float a0,
+                     float a1, int steps) {
+  arcTo(path, cu, cv, r, a0, a1 - a0, steps);
+}
+
+// 放大镜：圆 + 手柄；plus 决定镜内是加号还是减号。
+void appendMagnifier(Path* path, bool plus) {
+  const float kPi = 3.14159265f;
+  // 圆与手柄一起撑满网格：画小了整排看过去会一块一块地瘪下去
+  const float cu = 9.9f, cv = 9.9f, r = 8.3f;
+  appendStrokeArc(path, cu, cv, r, 0.0f, 2.0f * kPi, 24);
+  // 手柄从圆周右下切点向外
+  const float k = r * 0.7071f;
+  path->moveTo(cu + k, cv + k);
+  path->lineTo(22.2f, 22.2f);
+  path->moveTo(cu - 4.4f, cv);
+  path->lineTo(cu + 4.4f, cv);
+  if (plus) {
+    path->moveTo(cu, cv - 4.4f);
+    path->lineTo(cu, cv + 4.4f);
+  }
+}
+
+void appendZoomInIcon(Path* path) { appendMagnifier(path, true); }
+void appendZoomOutIcon(Path* path) { appendMagnifier(path, false); }
+
+
+// 旋转：圆角画框 + 左上角一小段带弧度的箭头。
+//
+// 弧不绕整圈：绕圈会把画框整个罩住，两者抢同一块地方，缩到 19px 就糊成
+// 一团。只在框的左上角留一小段弧和箭头，指向转向即可。
+// 左旋是同一份几何的镜像（由调用方翻转 x）。
+void appendRotate(Path* path) {
+  const float kPi = 3.14159265f;
+  // 画框偏右下：左上那块要让给弧
+  const float l = 5.8f, t = 7.8f, rt = 22.0f, b = 22.2f, r = 3.0f;
+  // 圆角矩形整圈：四段 90° 弧接起来
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
+  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
+  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+
+  // 弧：圆心在框的左上角内侧，半径比框的半宽还大，整段绕在框外
+  const float cu = 7.0f, cv = 7.7f, ar = 5.4f;
+  const float aStart = kPi * 0.92f;
+  const float aEnd = kPi * 1.70f;
+  arcTo(path, cu, cv, ar, aStart, aEnd - aStart, 8);
+
+  // 箭头落在弧终点，两翼沿切线张开，指右下方（顺时针＝右旋）
+  const float tangent = aEnd + kPi * 0.5f;
+  const float tu = cu + std::cos(aEnd) * ar;
+  const float tv = cv + std::sin(aEnd) * ar;
+  const float kBarb = 3.8f;
+  const float kSpread = 0.68f;
+  const float b1u = tu - std::cos(tangent - kSpread) * kBarb;
+  const float b1v = tv - std::sin(tangent - kSpread) * kBarb;
+  const float b2u = tu - std::cos(tangent + kSpread) * kBarb;
+  const float b2v = tv - std::sin(tangent + kSpread) * kBarb;
+  path->moveTo(b1u, b1v);
+  path->lineTo(tu, tv);
+  path->lineTo(b2u, b2v);
+}
+
+// 适应窗口：四角各一个朝外的 L 形箭头 + 一段斜杆
+void appendFitWindow(Path* path) {
+
+  const float kArm = 4.6f;    // 两翼长度
+  const float kShaft = 6.2f;  // 斜杆末端
+  const float cu[4] = {3.0f, 21.0f, 3.0f, 21.0f};
+  const float cv[4] = {3.0f, 3.0f, 21.0f, 21.0f};
+  const float dx[4] = {1.0f, -1.0f, 1.0f, -1.0f};
+  const float dy[4] = {1.0f, 1.0f, -1.0f, -1.0f};
+  for (int i = 0; i < 4; ++i) {
+    const float x = cu[i], y = cv[i], sx = dx[i], sy = dy[i];
+    // L 形翅膀贴着角的两条边
+    path->moveTo(x, y);
+    path->lineTo(x + sx * kArm, y);
+    path->moveTo(x, y);
+    path->lineTo(x, y + sy * kArm);
+    // 斜杆从角内侧指向外
+    path->moveTo(x + sx * 1.1f, y + sy * 1.1f);
+    path->lineTo(x + sx * kShaft, y + sy * kShaft);
+  }
+}
+
+// 实际大小：方框 + 两条竖线夹着比例点，读作 1:1
+void appendZoomActual(Path* path) {
+  const float kPi = 3.14159265f;
+  const float l = 1.4f, t = 1.4f, rt = 22.6f, b = 22.6f, r = 4.2f;
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
+  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
+  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  // 两条竖线按框宽的 28% 与 72% 处
+  path->moveTo(7.3f, 7.1f);
+  path->lineTo(7.3f, 16.0f);
+  path->moveTo(16.7f, 7.1f);
+  path->lineTo(16.7f, 16.0f);
+  // 比例点：小圆用两段半弧
+  arcTo(path, 12.0f, 9.2f, 1.05f, 0.0f, kPi * 2.0f, 8);
+  arcTo(path, 12.0f, 13.9f, 1.05f, 0.0f, kPi * 2.0f, 8);
+}
+
+// 演示：屏幕 + 播放三角 + 支脚
+void appendPresent(Path* path) {
+  const float kPi = 3.14159265f;
+  const float l = 2.0f, t = 2.8f, rt = 22.0f, b = 18.2f, r = 2.8f;
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  arcTo(path, rt - r, t + r, r, kPi * 1.5f, kPi * 0.5f, 4);
+  arcTo(path, rt - r, b - r, r, 0.0f, kPi * 0.5f, 4);
+  arcTo(path, l + r, b - r, r, kPi * 0.5f, kPi * 0.5f, 4);
+  arcTo(path, l + r, t + r, r, kPi, kPi * 0.5f, 4);
+  // 播放三角也用描边：整排都是细线，一块实心会很扎眼
+  path->moveTo(9.6f, 6.6f);
+  path->lineTo(15.6f, 10.5f);
+  path->lineTo(9.6f, 14.4f);
+  path->lineTo(9.6f, 6.6f);
+  // 支脚
+  path->moveTo(8.6f, 18.2f);
+  path->lineTo(6.8f, 22.4f);
+  path->moveTo(15.4f, 18.2f);
+  path->lineTo(17.2f, 22.4f);
+}
+
+// 另存为：软盘轮廓。右上角切一刀是软盘的辨识特征
+void appendSaveAsDisk(Path* path) {
+  path->moveTo(2.6f, 21.4f);
+  path->lineTo(2.6f, 2.6f);
+  path->lineTo(3.4f, 1.8f);
+  path->lineTo(18.6f, 1.8f);
+  path->lineTo(22.2f, 4.2f);
+  path->lineTo(22.2f, 21.4f);
+  path->lineTo(2.6f, 21.4f);
+  // 上部滑盖
+  path->moveTo(7.6f, 1.8f);
+  path->lineTo(7.6f, 7.6f);
+  path->lineTo(16.6f, 7.6f);
+  path->lineTo(16.6f, 1.8f);
+  // 下部标签
+  path->moveTo(6.2f, 12.4f);
+  path->lineTo(6.2f, 21.4f);
+  path->lineTo(18.6f, 21.4f);
+  path->lineTo(18.6f, 12.4f);
+}
+
+// 编辑：铅笔。斜置 45°，笔杆与笔尖共线，笔头留一道斜切口区分「削尖」
+void appendPencil(Path* path) {
+  const float kTipU = 3.4f, kTipV = 20.6f;
+  const float kEndU = 20.6f, kEndV = 3.4f;
+  const float kW = 2.6f;
+  const float kNeck = 0.34f;
+
+  const float nu = -(kEndV - kTipV);
+  const float nv = (kEndU - kTipU);
+  const float len = std::sqrt(nu * nu + nv * nv);
+  const float ux = nu / len * kW, uy = nv / len * kW;
+
+  const float bodyU = kTipU + (kEndU - kTipU) * kNeck;
+  const float bodyV = kTipV + (kEndV - kTipV) * kNeck;
+
+  // 笔身：两条平行边 + 顶部斜切
+  path->moveTo(bodyU + ux, bodyV + uy);
+  path->lineTo(kEndU + ux, kEndV + uy);
+  path->lineTo(kEndU - ux, kEndV - uy);
+  path->lineTo(bodyU - ux, bodyV - uy);
+  // 笔尖：从收窄点到尖端
+  path->moveTo(bodyU + ux, bodyV + uy);
+  path->lineTo(kTipU, kTipV);
+  path->lineTo(bodyU - ux, bodyV - uy);
+  // 笔尖与笔身的分界线
+  path->moveTo(bodyU + ux, bodyV + uy);
+  path->lineTo(bodyU - ux, bodyV - uy);
+}
+
 void appendGear(Path* path) {
   // 八齿齿轮：外轮廓走「内半径-外半径-内半径」，中心孔用同向子路径
   // （后端按奇偶规则挖空，所以孔必须与外壳同向）。
@@ -336,6 +546,8 @@ const Symbol kSymbols[] = {
     {"close", 0xE8BB, &appendClose, false},
     {"chevron-down", 0xE70D, &appendChevronDown, false},
     {"chevron-right", 0xE76C, &appendChevronRight, false},
+    // 左向箭头：侧栏展开态。MDL2 的 ChevronLeft 是右向的镜像。
+    {"chevron-left", 0xE76B, &appendChevronRight, false},
     // 「上一级」：**码点写 0，走内置几何**。
     //
     // ── 为什么不借系统字形 ──
@@ -367,6 +579,21 @@ const Symbol kSymbols[] = {
     {"folder-outline", 0xE8B7, &appendFolder, false},
     {"document", 0xE8A5, &appendDocument, false},
     {"save", 0xE74E, &appendSave, false},
+    // ── 看图工具栏的 9 个：只走内置几何，不问系统字形 ──
+    //
+    // 码点写 0 是刻意的。原版（AiUI）画的是手绘矢量，而这些形状在 Segoe
+    // MDL2 里没有对应码点——拿相近的顶替就是「看着差不多、细看都不一样」，
+    // 那正是「图标不对」的来源。几何见上面 append* 那一组，与
+    // `AiUI/src/vector_icons.cpp` 逐行一致。
+    {"save-as", 0, &appendSaveAsDisk, false},
+    {"zoom-in", 0, &appendZoomInIcon, false},
+    {"zoom-out", 0, &appendZoomOutIcon, false},
+    {"zoom-actual", 0, &appendZoomActual, false},
+    {"fit-window", 0, &appendFitWindow, false},
+    {"rotate-right", 0, &appendRotate, false},
+    {"fullscreen", 0, &appendPresent, false},
+    {"image", 0xEB9F, &appendImage, false},
+    {"edit", 0, &appendPencil, false},
     // 「提取」与「全部解压」的码点**必须与原版 `AiUI::IconId` 一致**，
     // 否则同一套按钮在两边长得不一样，而按钮文字是对的、只有图形不同
     // ——那种差异最难被描述成一句话。
@@ -459,6 +686,14 @@ bool Icon::pixel(int x, int y, std::uint32_t* color) const {
   if (color == nullptr) return false;
   if (source_ != Source::kBitmap || !image_) return false;
   return native::imagePixel(image_.get(), x, y, color);
+}
+
+bool Icon::pixels(int x, int y, int width, int height,
+                  std::vector<std::uint32_t>* out) const {
+  if (out == nullptr) return false;
+  out->clear();
+  if (source_ != Source::kBitmap || !image_) return false;
+  return native::imagePixels(image_.get(), x, y, width, height, out);
 }
 
 // ── 造型 ──
@@ -631,6 +866,24 @@ IconPtr Icon::fromImage(std::shared_ptr<Image> image) {  if (!image) return Icon
   icon->intrinsic_ = native::imageSize(image.get());
   icon->image_ = std::move(image);
   return icon;
+}
+
+void Icon::drawRotated(Canvas& canvas, const Rect& area, int quarterTurns,
+                       bool nearest) const {
+  if (area.isEmpty()) return;
+  // 只有位图谈得上「看像素格」与「把照片转过来」。矢量与字形本来就是正的，
+  // 转 90° 只会在屏幕上竖着写字。
+  if (source_ != Source::kBitmap || !image_) {
+    drawInto(canvas, area, 0xFF000000);
+    return;
+  }
+  canvas.drawImageRotated(*image_, area, quarterTurns, nearest);
+}
+
+// 解码一段图片字节。`native::loadImage` 只有平台层能调（`Image` 是不完整
+// 类型），这里转一手是为了让 `ui.picture` 与上层脚本不必碰平台头。
+std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size) {
+  return native::loadImage(bytes, size);
 }
 
 void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {

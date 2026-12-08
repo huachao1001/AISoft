@@ -193,6 +193,16 @@ void View::invalidate() {
   if (window_ != nullptr) window_->invalidate();
 }
 
+void View::invalidateSelf(const Rect& margin) {
+  if (window_ == nullptr) return;
+  Rect area = absoluteBounds();
+  if (!margin.isEmpty()) {
+    area = Rect{area.left + margin.left, area.top + margin.top,
+                area.right + margin.right, area.bottom + margin.bottom};
+  }
+  window_->invalidateRect(area);
+}
+
 // ── 主题 ──
 
 void View::setTheme(const Theme* theme) {
@@ -306,6 +316,21 @@ void View::draw(Canvas& canvas) {
   if (!visible) return;
   const Rect all = localRect();
   if (all.isEmpty()) return;
+
+  // ── 脏区外整棵子树跳过 ──
+  //
+  // 窗口层已经把绘制裁在脏区里（`Window::paintInto` 的 pushClip），但那是
+  // 后端层面的事：每一个视图仍然会被遍历、仍然会 `pushClip`/`fillRect`，
+  // 只是画出来的东西被裁掉。看图滚轮每帧只动图片那一块，而侧栏十几个控件
+  // 每次都走一遍完整路径——实测一帧 18ms，其中一多半在这里。
+  //
+  // 为什么在这里判而不是在 Window 里：只有 View 知道自己的绝对矩形，也只有
+  // View 知道「这一层要不要画」。判定放在这里，整棵子树连遍历都省掉。
+  if (window_ != nullptr && window_->hasClippedDraw()) {
+    if (absoluteBounds().intersect(window_->clipDrawArea()).isEmpty()) {
+      return;
+    }
+  }
 
   // 画之前先把「跟窗口状态绑定的外观」同步一次。
   //
@@ -572,6 +597,20 @@ bool View::dispatchDoubleClick(int windowX, int windowY) {
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
     if ((*it)->dispatchDoubleClick(windowX, windowY)) return true;
   }
+  // ── 绑了 on_double_click：交出去，不当成「再点一次」──
+  //
+  // 顺序必须在 `takesPress()` 那条通用路径之前：绑了双击回调的视图对「双击」
+  // 有自己的语义（看图是「适应窗口 ↔ 1:1」），把它降级成单击会让缩放先跳一格
+  // 再切，看起来像连续两次误触。
+  //
+  // 仍然先给 `pressed` 再交出去：回调里可能想立刻进入拖动态，而拖动的前提是
+  // 按下已经在场。随后由 `dispatchMouseUp` 收掉，与一次正常点击同形。
+  if (onDoubleClick) {
+    pressed = true;
+    onDoubleClick(pointEvent(windowX, windowY));
+    pressed = false;
+    return true;
+  }
   // ── 没有覆写的控件：双击按「再点一次」处理 ──
   //
   // 窗口类注册了 `CS_DBLCLKS`（双击标题栏最大化要用），于是系统把**第二次
@@ -673,6 +712,19 @@ bool View::dispatchWheel(int windowX, int windowY, int delta) {
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
     if ((*it)->dispatchWheel(windowX, windowY, delta)) return true;
   }
+  // 子视图都不吃时才轮到自己。绑了回调就吃掉这次滚轮——不吃的话窗口会把
+  // 它交给 `DefWindowProc`，而那条路是「滚整个窗口」，与我们的缩放叠在一起
+  // 会更难解释。
+  if (onWheel) {
+    if (delta == 0) return true;
+    Value::List arg;
+    arg.push_back(Value(static_cast<long long>(delta)));
+    // 坐标一并给出：锚点缩放要的是「指针下那个像素」，缺了它脚本只能绕中心缩放
+    arg.push_back(Value(static_cast<long long>(windowX)));
+    arg.push_back(Value(static_cast<long long>(windowY)));
+    onWheel(Value::list(std::move(arg)));
+    return true;
+  }
   return false;
 }
 
@@ -772,7 +824,16 @@ int iconPlacementValue(const Value& value) {
 
 bool View::setProperty(const std::string& name, const Value& value) {
   if (name == "text") {
-    text = value.toString();
+    // 文字没变就什么都不做。
+    //
+    // ── 为什么必须早退 ──
+    // 下面统一走 `requestLayout()`，它挂在 `invalidate()` 上（整窗重画）。
+    // 于是「每帧把同一个字符串写回 Label」会退化成每帧重画整个窗口——
+    // 动画期间状态栏恰好就是这么写的（值真的在变，但侧栏、工具栏没变）。
+    // 早退之后 `text` 相同的赋值不产生任何重绘。
+    const std::string next = value.toString();
+    if (next == text) return true;
+    text = next;
   } else if (name == "id") {
     id = value.toString();
   } else if (name == "width") {

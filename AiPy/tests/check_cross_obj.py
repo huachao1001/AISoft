@@ -186,6 +186,9 @@ LOCAL_OK = {
     'src/libs/ui/src/platform/native_win32.cpp::runLoop': '每次 show() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::closeWindow': '每次 close() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::setTitle': '标题属性变化时一次',
+    'src/libs/ui/src/platform/native_win32.cpp::monotonicMillis':
+        '每帧几次（动画、网格淡入、浮层淡入），但每次都只是一次 '
+        'QueryPerformanceCounter，跨 obj 的调用开销与它同量级',
     'src/libs/ui/src/platform/native_win32.cpp::setEnabled': '启用/禁用窗口时一次（不随控件数变化）',
     'src/libs/ui/src/platform/native_win32.cpp::setTimer': '每次 after() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::killTimer': '每个定时器到点/取消一次',
@@ -205,7 +208,7 @@ LOCAL_OK = {
     'src/libs/ui/src/platform/native_gdiplus.cpp::resizeOffscreen':
         '每次 WM_SIZE 一次（不是逐个控件）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::presentOffscreen':
-        '每次重画一次（整帧，不分脏区）',
+        '每次重画一次（只画脏区那一块，见 Window::invalidateRect）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::measureText':
         '每个文本控件量一次（布局阶段）',
     'src/libs/ui/src/platform/native_gdiplus.cpp::lineHeight':
@@ -234,6 +237,11 @@ LOCAL_OK = {
         'ui.icon 调一次（`icon.cpp` 的两条造图标路径共用）',
     'src/libs/ui/src/icons/icon_resource.cpp::parseSvgIcon':
         '每个 SVG 图标解析一次（结果缓存在 Icon 里）',
+    'src/libs/ui/src/icons/icon.cpp::decodeImage':
+        'ui.picture 调一次（把一段字节解成位图，之后由 Icon 持有）',
+    # image：旋转只服务另存，编码与解码各被两个入口共用。
+    'src/libs/image/src/transform.cpp::rotate':
+        'image.rotate 调一次（另存时才重排像素，绘制层不走这里）',
     # 主题：两套调色板只在启动时各造一份，之后的读取都走引用。
     'src/libs/ui/src/core/theme.cpp::defaultTheme':
         'View::theme 兜底时一次（返回静态实例的引用，不是每次造一份）',

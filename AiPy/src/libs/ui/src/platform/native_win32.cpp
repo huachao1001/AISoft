@@ -183,6 +183,8 @@ struct WindowState {
   // 无条件 `PostQuitMessage`，于是关掉一个对话框会把主窗口一起带走——用户点
   // 对话框的「取消」，整个程序就退出了。
   bool loopAnchor = false;
+  // 连续几拍没有待触发的帧。见 `kFrameTickMessage` 里「不能立刻停时钟」。
+  int idleFrameTicks = 0;
   // 最大化按钮的按下状态。WM_NCLBUTTONDOWN 记下、WM_NCLBUTTONUP 消费，中间
   // 不交给 DefWindowProc——它会把按钮画成一个系统按下态（看起来像多出一个丑
   // 按钮），而且不会真的最大化。
@@ -312,8 +314,12 @@ DWORD WINAPI frameClockThread(LPVOID param) {
     if (period <= 0) break;
     LARGE_INTEGER due;
     due.QuadPart = -static_cast<LONGLONG>(period) * 10000LL;  // 100ns 单位
-    if (SetWaitableTimer(timer, &due, static_cast<LONG>(period), nullptr,
-                         nullptr, FALSE) == FALSE) {
+    // 重复周期必须给 0（一次性），不能也给 `period`。
+    //
+    // 给了重复周期之后，定时器每 `period` 自己触发一次，而这里每次循环又
+    // 重新 `SetWaitableTimer` 重置相位——两次计时叠在一起，实测 16ms 的
+    // 请求量出来是 28ms（帧率掉到 36fps，滚轮跟随明显一顿一顿）。
+    if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) == FALSE) {
       break;
     }
     const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
@@ -817,6 +823,10 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
         state->height = height;
         resizeOffscreen(state->offscreen, handle, width, height);
         window->dispatchResize(width, height);
+        // 尺寸变了：上一帧的脏区毫无意义（客户区坐标已经变了），必须整窗重画。
+        // 不清的话这一帧会只贴旧尺寸下的一小块，其余区域停在空白——症状是
+        // 「拉大窗口之后工具栏、状态栏不见了」。
+        window->clearDirtyArea();
         repaint(handle, state);
       }
       return 0;
@@ -1055,7 +1065,15 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       ScreenToClient(handle, &point);
       const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
       if (window->wheel(point.x, point.y, delta)) {
-        repaint(handle, state);
+        // **不在这里同步 repaint**。
+        //
+        // 连续滚动时系统会连发多条 `WM_MOUSEWHEEL`，每条都同步画一帧意味着
+        // 「滚 6 格 = 6 次 21ms 的同步绘制」。手一快，消息队列就积压，
+        // 后面几格的响应被拖到 100ms 以上——那正是「不够灵敏」的来源。
+        //
+        // 滚轮该做的只是**改状态并标脏**（`dispatchWheel` 里已经做了）。
+        // 绘制交给帧循环统一调度：动画本来每 16ms 就有一帧，滚轮推进的目标
+        // 会在下一帧被画出来。合并之后，滚 6 格只画 1 帧，而不是 6 帧。
         return 0;
       }
       break;
@@ -1228,15 +1246,35 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
     // 那里才知道哪个定时器是最早的。
     case kFrameTickMessage:
       if (state != nullptr) {
-        // 没有待触发的帧就停掉时钟并直接返回：排帧线程启动后不会自己停，
-        // 而这里每收到一条消息就整窗重绘一次——脚本的进度轮询用 `after(60)`
-        // 走的就是这条路，装完之后什么都不动，CPU 却一直占满一个核。
+        // 没有待触发的帧就停掉时钟 —— 但**不能立刻停**。
+        //
+        // `frameTick` 是「先摘定时器、再调回调」，而回调里才会排下一帧。
+        // 如果这一拍恰好在 `framePending_` 为真的窗口里（同一帧里已经有
+        // 别人排过了），表就会短暂为空。立刻停时钟意味着下一帧要重建线程、
+        // 重置高精度定时器的相位——实测帧间隔从 16ms 变成 28ms，正好是
+        // 「每两拍才真正画一次」的观感。
+        //
+        // 所以攒够 3 次连续空拍才停：动画里最多多跑 48ms 的空消息（不重绘），
+        // 而脚本的 `after(60)` 进度轮询仍然会停下来。
         if (!window->hasFrameTimer()) {
-          stopFrameClock(state);
+          if (++state->idleFrameTicks >= 3) {
+            state->idleFrameTicks = 0;
+            stopFrameClock(state);
+          }
           return 0;
         }
+        state->idleFrameTicks = 0;
         window->frameTick();
-        repaint(handle, state);
+        // 只让 `frameTick` 改状态并标脏区，绘制交给 `WM_PAINT`。
+        //
+        // ── 为什么不能在这里直接画 ──
+        // 内存位图只在 `WM_SIZE` 时重建（那一刻全黑）。如果这一拍在
+        // `WM_SIZE` 之后、首次整窗重画之前拿到一个局部脏区，`repaint` 就只
+        // 贴那一块——工具栏与状态栏于是停在黑色上。实测症状是「滚一下就
+        // 只剩下侧栏和图片」。
+        //
+        // `WM_PAINT` 由系统合并，连续滚动时同一帧内的多次脏区会合成一次，
+        // 而 `repaint` 末尾的 `ValidateRect` 保证一帧只画一次。
       }
       return 0;
 
@@ -1386,6 +1424,10 @@ void markReady(void* handle) {
   // `ShowWindow` 本身会让系统挂一个 WM_PAINT；紧跟这里的 `repaint` 把它
   // 画完并销掉脏区，所以不会出现「显示出来还是空白」的中间态。
   ShowWindow(static_cast<HWND>(handle), SW_SHOW);
+  // 首帧必须整窗画：在此之前任何一次 `invalidateSelf`（例如看图区的布局）
+  // 都留下过一个局部脏区，而这块内存位图还是全黑的。只贴那一块的话，
+  // 工具栏、状态栏会一直是黑的——症状是「窗口里只有侧栏和图片」。
+  state->window->clearDirtyArea();
   repaint(static_cast<HWND>(handle), state);
 }
 
@@ -1740,6 +1782,24 @@ void setImeCaret(void* handle, int x, int y, int height) {
   applyImeCaret(hwnd, stateOf(hwnd), caret);
 }
 
+// ── 单调时钟 ──
+//
+// `QueryPerformanceCounter` 的频率是开机时定下来的，除法只在第一次做。
+// 不用 `GetTickCount64`：它的精度是 15.6ms（系统时钟中断周期），而动画帧
+// 间隔是 16ms——量出来的 dt 会在 0 与 31 之间跳，滚轮跟随的指数衰减会因此
+// 忽快忽慢。用户看到的就是「滚一下快、滚一下慢」。
+int64_t monotonicMillis() {
+  static const double kTicksPerMs = [] {
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    if (frequency.QuadPart <= 0) return 1.0;
+    return static_cast<double>(frequency.QuadPart) / 1000.0;
+  }();
+  LARGE_INTEGER counter{};
+  QueryPerformanceCounter(&counter);
+  return static_cast<int64_t>(static_cast<double>(counter.QuadPart) / kTicksPerMs);
+}
+
 // ── 剪贴板 ──
 //
 // 两条都返回 bool 而不是 void：`OpenClipboard` 会因为「别的进程正拿着」而
@@ -1890,6 +1950,7 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
 // 非 Windows：没有窗口实现。所有入口返回失败，调用方报「不支持这个平台」。
 #include <cstdlib>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 namespace aipy {
