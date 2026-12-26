@@ -187,7 +187,29 @@ Size View::contentSize(const Size& available) const {
               std::max(0, available.height - vertical)};
 }
 
-void View::requestLayout() { invalidate(); }
+void View::requestLayout() {
+  // ── 必须让窗口**真的重排**，不能只 invalidate ──
+  //
+  // `invalidate()` 只挂一个待重画区；真正的排版发生在 `Window::layoutIfNeeded`
+  // 里，而它看的是 `impl_->dirty`。这个标记只有 `Window::requestLayout()` 会
+  // 置上。所以这里单调 `invalidate()` 的结果是「重画了一遍，但树还是旧几何」
+  // ——新加进来的子视图带着默认的 (0,0) 被画出来，看起来就是「加进来的东西
+  // 不见了」。
+  //
+  // 实测症状：点侧栏另一张缩略图 → `refresh_thumbs` 先 remove 全部再重建 →
+  // 卡片停在旧位置、侧栏那片成了空白；滚动一下侧栏才恢复，因为
+  // `ScrollView::onScrollChanged` 走的是 `Window::requestLayout`（那条路把
+  // dirty 置了）。
+  //
+  // 代价：每次 `requestLayout` 会让下一帧重排整棵树。这条路径只在「结构变了」
+  // （增删子视图、改尺寸/内边距）时走，不是每帧——动画每帧走的是
+  // `invalidateSelf`。
+  if (window_ != nullptr) {
+    window_->requestLayout();
+    return;
+  }
+  invalidate();
+}
 
 void View::invalidate() {
   if (window_ != nullptr) window_->invalidate();
@@ -836,6 +858,10 @@ bool View::setProperty(const std::string& name, const Value& value) {
     text = next;
   } else if (name == "id") {
     id = value.toString();
+  } else if (name == "value") {
+    // 视图自己携带的标记：库不解释它，只负责存取。
+    tagValue = value.toInt();
+    return true;
   } else if (name == "width") {
     width = sizeValue(value);
   } else if (name == "height") {
@@ -1001,6 +1027,7 @@ bool View::setProperty(const std::string& name, const Value& value) {
 Value View::getProperty(const std::string& name) const {
   if (name == "text") return Value(text);
   if (name == "id") return Value(id);
+  if (name == "value") return Value(tagValue);
   if (name == "width") return Value(static_cast<long long>(width));
   if (name == "height") return Value(static_cast<long long>(height));
   if (name == "x") return Value(static_cast<long long>(x));

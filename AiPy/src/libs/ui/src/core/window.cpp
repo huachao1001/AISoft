@@ -106,7 +106,16 @@ void Window::invalidateRect(const Rect& area) {
     impl_->hasDirtyArea = true;
   }
 
-  if (handle_ != nullptr) native::invalidate(handle_);
+  if (handle_ != nullptr) {
+    // 只把并集那块挂成待重画，而不是整窗。
+    //
+    // 整窗标记会让「贴了脏区、认掉那一块」的局部重绘当场失效：剩下的部分
+    // 立刻又成了待重画区，下一轮 `WM_PAINT` 把整窗重画一遍（实测每帧两遍，
+    // cpu/frame 直接翻倍）。
+    native::invalidateArea(handle_, impl_->dirtyArea.left,
+                           impl_->dirtyArea.top, impl_->dirtyArea.right,
+                           impl_->dirtyArea.bottom);
+  }
 }
 
 void Window::processMessages() {

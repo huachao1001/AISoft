@@ -61,6 +61,7 @@ def main():
 
     command = [pcc, '--exe', entry, os.path.join(dist, 'AiPic.exe'),
                '--build-dir', lib_dir, '--lib-dir', lib_dir,
+               '--icon', os.path.join(ROOT, 'assets', 'aipic.ico'),
                '--version', '1.0.0.0',
                '--description', 'AiPic（AiPy 版看图工具）']
     result = subprocess.run(command, capture_output=True, text=True,

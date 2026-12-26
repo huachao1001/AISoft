@@ -14,6 +14,17 @@ namespace ui {
 ImageView::ImageView() { minWidth = 0; }
 
 Size ImageView::measureSelf(const Size& available) {
+  // ── 显式宽高优先 ──
+  //
+  // 早先这里无条件返回图片原始尺寸，脚本设的 `width` / `height` 被完全
+  // 忽略：一张 400×300 的缩略图会按原样量成 400×300，把卡片撑开、内容
+  // 溢出到相邻卡片上。而 `fit="contain"` 的语义正是「装进我给的那个框」，
+  // 框由脚本给，不该反过来由图片决定。
+  //
+  // 只在**没设**的时候才回退到原始尺寸（`kWrapSize`）。
+  if (width > 0 || height > 0) {
+    return View::measureSelf(available);
+  }
   if (icon != nullptr) {
     const Size intrinsic = icon->intrinsicSize();
     if (intrinsic.width > 0 && intrinsic.height > 0) {

@@ -294,6 +294,10 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
 const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("text"),
     AIPY_UI_PROP("id"),
+    // 视图自己携带的整数标记。列表由脚本拼（一行一个视图），「这是第几项」
+    // 只有脚本知道；`on_click` 又不给「点了哪个视图」。有了它，循环里写
+    // `card.value = i`、回调里读 `ev.target` 之前先问一句就够。
+    AIPY_UI_PROP("value"),
     AIPY_UI_PROP("width"),
     AIPY_UI_PROP("height"),
     AIPY_UI_PROP("x"),
@@ -782,6 +786,26 @@ Value viewChildCount(const Value& self, const Value*, int) {
   return Value(static_cast<long long>(view->children().size()));
 }
 
+// `view.view_at(x, y)`：窗口坐标 → 那个位置最深的视图（没有则 None）。
+//
+// 命中链最底层的叶子才有意义：压在卡片上的图片、文字各自绑了同一个回调，
+// 而脚本要的是「整张卡片代表第几项」——所以返回的若是叶子，脚本再顺着
+// `value` 读它（卡片上设过的那一份）。叶子上通常没设 `value`，所以这里
+// 从叶子往上找到**第一个设过 value 的**，把它带回去更实用。
+Value viewAt(const Value& self, const Value* args, int count) {
+  if (count < 2) return Value();
+  ViewPtr view = viewOf(self);
+  if (!view) return Value();
+  ViewPtr hit = view->hitTest(static_cast<int>(args[0].toInt()),
+                              static_cast<int>(args[1].toInt()));
+  // 往上找第一个带 value 的祖先（卡片自己设了，图片与文字没设）。
+  // 用 -1 当「没设过」：0 是合法的项号（第一项）。
+  for (View* probe = hit.get(); probe != nullptr; probe = probe->parent()) {
+    if (probe->tagValue >= 0) return Value(static_cast<long long>(probe->tagValue));
+  }
+  return Value();
+}
+
 // ── 看图控件专属方法 ──
 //
 // 这三个都是「算一个值回来」，不是「发生了一件事」——所以是方法而不是回调。
@@ -904,6 +928,17 @@ const MethodEntry kViewMethods[] = {
     {"remove", &viewRemove},
     {"clear", &viewClear},
     {"find", &viewFind},
+    // 命中测试：窗口坐标 → 那个位置最深的视图。
+    //
+    // ── 为什么需要它 ──
+    // `on_click` 只给坐标、不给「点了哪个视图」，因为回调绑在**被点中的
+    // 那个视图**上。但脚本拼出来的列表需要知道「这是第几项」——那只有脚本
+    // 知道（写在 `view.value` 里）。
+    //
+    // 早先的替代方案是按 y 反算下标，而 `view.bounds` 是**父容器局部**坐标、
+    // 事件是**窗口**坐标，两者相减永远落在第一项。症状是「点哪张缩略图都
+    // 只回到第一张」，而第一张通常就是当前图 → 看起来像没反应。
+    {"view_at", &viewAt},
     {"on", &viewOn},
     {"invalidate", &viewInvalidate},
     {"child_count", &viewChildCount},

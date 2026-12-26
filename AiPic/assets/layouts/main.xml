@@ -17,6 +17,49 @@
 -->
 <LinearLayout orientation="vertical" background="#F3F4F6">
 
+  <!--
+    自绘标题栏。
+
+    ── 为什么要自己画 ──
+    原版是自绘的：左边应用图标 + 文件名，右边一个蓝色「编辑」按钮和三个
+    系统按钮。系统标题栏画不出那个「编辑」按钮，配色也与 `themes.xml` 无关。
+    所以窗口声明 `system_frame = False`（把系统标题栏那一条还给客户区），
+    这一条由我们拼——边框、投影、贴边吸附、八向缩放仍由系统提供。
+
+    ── 高度 ──
+    40 设计值（150% 屏上是 60 物理像素）。原版那条只有 29，但这里的图标
+    （18）与「编辑」按钮（26）放进 29 里上下只剩 1~2px，视觉上像被挤住。
+    40 给它们留出呼吸，也让文件名那一行有明确的居中基准。
+
+    `resize="top"` + `resizePaddingTop="8"`：贴顶 8px 归缩放，下面整条仍
+    可拖动。不写也能缩（窗口层有同样 8px 的兜底），写出来是为了让「这一点
+    归谁」在布局里可见。
+  -->
+  <LinearLayout id="titleBar" dragable="true" orientation="horizontal"
+                width="match" height="40" align="center"
+                paddingLeft="12" paddingRight="0" background="#F7F8FA"
+                resize="top" resizePaddingTop="8">
+
+    <!-- 应用标识：直接用原版那张 `assets/logo.png`。
+         不自己画——原版标题栏的图标来自进程 exe 里的 `aipic.ico`，而这里的
+         位图与它是同一份素材（蓝底圆角 + 图片符号），自己叠一个蓝块再描一遍
+         只会多出两处对不上的边缘。 -->
+    <ImageView id="titleIcon" icon="logo.png" width="20" height="20"
+               fit="contain"/>
+    <TextView id="titleText" text="爱图" weight="1" height="match"
+              marginLeft="10" textColor="#202020" fontSize="14" bold="true"/>
+
+    <!-- 编辑入口：把当前图带到编辑器去。与缩放/旋转不是一类动作，
+         所以放标题栏右侧，紧邻系统按钮。 -->
+    <Button id="btnEdit" text="编辑" icon="edit" style="primary"
+            icon_placement="left" icon_gap="5" icon_size="14"
+            width="86" height="28" marginRight="10"/>
+
+    <Button id="btnMin" role="minimize" width="46" height="match"/>
+    <Button id="btnMax" role="maximize" width="46" height="match"/>
+    <Button id="btnClose" role="close" width="46" height="match"/>
+  </LinearLayout>
+
   <!-- 主区：横向两块，填满除状态栏之外的全部高度 -->
   <LinearLayout id="mainRow" orientation="horizontal" weight="1"
                 width="match" height="match">
@@ -25,7 +68,8 @@
       侧栏：展开宽度 208（原版的值）。`SidePanel` 收起时宽度归零。
       里面是缩略图列——它只是导航，宽度跟着侧栏走。
     -->
-    <SidePanel id="sidePanel" expanded_width="208" width="208" height="match">
+    <SidePanel id="sidePanel" expanded_width="208" width="208" height="match"
+               background="#F7F8FA">
 
       <ScrollView id="thumbs" width="match" height="match">
 

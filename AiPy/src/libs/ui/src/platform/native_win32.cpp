@@ -458,8 +458,24 @@ void repaint(HWND handle, WindowState* state) {
     ValidateRect(handle, nullptr);
     return;
   }
+  // ── 只认掉「真的画过」的那一块 ──
+  //
+  // `presentOffscreen` 在局部重绘时只画并只贴 `dirty` 那一块，内存位图其余
+  // 部分沿用上一帧。于是这里**不能** `ValidateRect(nullptr)`：那等于向系统
+  // 宣称「整窗都是新的」，而系统自己挂的脏区（窗口被遮挡后复原、拖动、DPI
+  // 变化）可能落在图片区之外——它们会被无声吞掉，症状是「缩放时左侧的图片
+  // 列表消失了」：那块停在内存位图里的旧内容，屏幕上却是系统刚擦过的。
+  //
+  // 整窗绘制时 `dirty` 为空，认掉全部；局部重绘时只认那一块，其余仍挂着，
+  // 下一轮 `WM_PAINT` 会拿到完整脏区再画一遍。
+  const Rect dirty = state->window->dirtyAreaForPresent();
   presentOffscreen(state->offscreen, handle, state->window);
-  ValidateRect(handle, nullptr);
+  if (dirty.isEmpty()) {
+    ValidateRect(handle, nullptr);
+    return;
+  }
+  RECT box{dirty.left, dirty.top, dirty.right, dirty.bottom};
+  ValidateRect(handle, &box);
 }
 
 // ── 窗口样式 ──
@@ -1674,6 +1690,15 @@ void invalidate(void* handle) {
   InvalidateRect(static_cast<HWND>(handle), nullptr, FALSE);
 }
 
+void invalidateArea(void* handle, int left, int top, int right, int bottom) {
+  if (right <= left || bottom <= top) {
+    invalidate(handle);
+    return;
+  }
+  RECT box{left, top, right, bottom};
+  InvalidateRect(static_cast<HWND>(handle), &box, FALSE);
+}
+
 void processMessages(void* handle) {
   if (handle == nullptr) return;
   HWND window = static_cast<HWND>(handle);
@@ -1980,6 +2005,7 @@ void clientSize(void*, int* width, int* height, int* dpi) {
 }
 void setTitle(void*, const std::string&) {}
 void invalidate(void*) {}
+void invalidateArea(void*, int, int, int, int) {}
 void processMessages(void*) {}
 void toggleMaximize(void*) {}
 void minimize(void*) {}

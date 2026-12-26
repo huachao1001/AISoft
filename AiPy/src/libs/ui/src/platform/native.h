@@ -83,6 +83,16 @@ bool isWindowVisible(void* handle);
 void centerOnScreen(void* handle);
 void setTitle(void* handle, const std::string& utf8Title);
 void invalidate(void* handle);
+// 只把一块区域挂成待重画。矩形为空 ⇒ 整窗（与 `invalidate` 相同）。
+//
+// ── 为什么需要分块 ──
+// 局部重绘时 `repaint` 只贴脏区、也只认掉那一块；如果 `invalidate` 仍然
+// 每次都把整窗标脏，剩下的部分立刻又挂上一个待重画区，下一轮 `WM_PAINT`
+// 会把整窗重画一遍——脏区优化当场失效（实测每帧两遍）。
+//
+// 名字带 `Area` 而不是 `invalidateRect`：`Window` 已经有同名成员函数，
+// 同名会让人以为是同一件事（一个是「记下脏区」，一个是「告诉系统」）。
+void invalidateArea(void* handle, int left, int top, int right, int bottom);
 
 // 处理当前排队的窗口消息，不阻塞。
 //

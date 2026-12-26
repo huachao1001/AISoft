@@ -1,4 +1,4 @@
-# AiPic
+﻿# AiPic
 
 看图工具应用。界面用 `AiUI` 自绘，第一版只做「看」——预览、缩放、平移、
 旋转、另存为，不做像素级编辑。
@@ -70,12 +70,12 @@ tools/make_icon.py    生成 aipic.ico 与 logo.png
 
 ```bat
 call "D:\vs2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-cmake -S AiPic -B AiPic\build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build AiPic\build --parallel
+cmake -S AiPic_bak -B AiPic_bak\build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build AiPic_bak\build --parallel
 ```
 
-产物是单个 `AiPic\build\AiPic.exe`，CRT 已静态链接，目标机无需装 VC++ 运行库。
-链接后会自动同步到本工程的 `AiPic\dist\`。
+产物是单个 `AiPic_bak\build\AiPic.exe`，CRT 已静态链接，目标机无需装 VC++ 运行库。
+链接后会自动同步到本工程的 `AiPic_bak\dist\`。
 
 `AiPic` 通过 `add_subdirectory` 引入同级 `AiUI`，`AiUI` 不反向依赖本工程。
 

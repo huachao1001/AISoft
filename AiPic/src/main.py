@@ -40,8 +40,13 @@ class AiPicApp:
         self.win.min_width = MIN_WIDTH
         self.win.min_height = MIN_HEIGHT
         self.win.center_on_screen = True
+        # 标题栏自己画：原版就是自绘的（左侧图标 + 文件名，右侧「编辑」按钮
+        # 与三个系统按钮）。系统标题栏画不出那个按钮，配色也不跟 themes.xml。
+        # 这条只让出标题栏那一条，边框、投影、贴边吸附、八向缩放都还在。
+        self.win.system_frame = False
 
-        app_icon = ui.icon("image")
+        # 任务栏 / Alt+Tab 的图标用原版那份 `logo.png`。
+        app_icon = ui.icon("logo.png")
         if app_icon is not None:
             self.win.icon = app_icon
 
@@ -63,6 +68,10 @@ class AiPicApp:
         self.btn_rotate = self.root.find("btnRotate")
         self.btn_present = self.root.find("btnPresent")
         self.btn_save_as = self.root.find("btnSaveAs")
+
+        # ── 标题栏 ──
+        self.title_text = self.root.find("titleText")
+        self.btn_edit = self.root.find("btnEdit")
 
         # 看图区。布局里那个占位 `View` 换成原生看图控件：它自带滚轮缩放、
         # 拖动、双击、像素网格与旋转动画。
@@ -115,6 +124,8 @@ class AiPicApp:
         self.btn_actual.on_click = self.on_actual
         self.btn_rotate.on_click = self.on_rotate
         self.btn_present.on_click = self.on_present
+        if self.btn_edit is not None:
+            self.btn_edit.on_click = self.on_edit
         # 另存为还没实现：按钮置灰（refresh_toolbar 会按有没有图控制）
         self.panel_toggle.on_click = self.on_toggle_panel
 
@@ -235,10 +246,14 @@ class AiPicApp:
 
     def refresh_title(self):
         # 原版标题只放文件名（分辨率、序号都在状态栏），无图时是应用名。
-        if not self.has_image():
-            self.win.title = "爱图"
-        else:
-            self.win.title = _base_name(self.current_path)
+        name = "爱图"
+        if self.has_image():
+            name = _base_name(self.current_path)
+        # 两处都要写：`win.title` 是任务栏与 Alt+Tab 显示的那个，
+        # 自绘标题栏里的 `titleText` 是窗口里看得见的那个。
+        self.win.title = name
+        if self.title_text is not None:
+            self.title_text.text = name
 
     def refresh_thumbs(self):
         """重建缩略图列表。
@@ -262,15 +277,24 @@ class AiPicApp:
         if count == 0:
             return
 
-        # 与 ThumbnailStyle 的默认值同源（96 DPI 设计值）
+        # 与 AiUI `ThumbnailStyle` 的默认值同源（96 DPI 设计值）。
+        #
+        # `item_gap` 是 16 而不是 8：原版那个默认值注释里写明了理由——
+        # 「必须大于阴影两侧扩散之和，否则相邻卡片的阴影会连成一片」。
+        # 阴影扩散 4、上下各 4，两张卡片的阴影刚好相接；挤到 8 就会叠成一团。
         side_margin = 10
-        item_gap = 8
+        item_gap = 16
         card_pad = 8
         thumb_h = 92
         label_h = 18
         label_gap = 6
+        # 滚动条浮层压住卡片右下角会很难看，所以卡片的右边界要让出它。
+        # 原版 `itemRect` 里是 `right - scrollBarReserve()`，那条滚动条
+        # 13 设计值宽；AiPy 的 `ScrollView` 滚动条也是浮层（不占布局），
+        # 所以这一让必须由这里补——否则卡片会顶到滚动条底下。
+        scroll_bar = 13
 
-        card_w = self.panel_width - side_margin * 2
+        card_w = self.panel_width - side_margin * 2 - scroll_bar
         if card_w < 60:
             card_w = 60
         img_w = card_w - card_pad * 2
@@ -290,19 +314,37 @@ class AiPicApp:
             card.orientation = "vertical"
             card.width = card_w
             card.height = card_h
-            card.background = "#DCE7F7" if selected else "#FFFFFF"
+            # 这张卡片代表第几项：点击回调靠它反查（见 on_thumb_click）。
+            card.value = i
+            # 回调绑在**卡片**上，而不只是里面的图片与文字。
+            #
+            # 卡片有 `card_pad` 的内边距，那圈空白不属于图片也不属于文字；
+            # 只绑子视图时点在空隙上没有视图接住，症状是「点卡片边缘没反应」。
+            # 绑在卡片上就覆盖整块矩形——`view_at` 也是按整块算的。
+            card.on_click = self.on_thumb_click
+            # ── 选中不染整张卡片 ──
+            #
+            # 原版 `ThumbnailStrip::onPaint` 里写明了理由：「卡片始终是白的，
+            # 只靠描边和名称颜色区分，否则缩略图会被蓝底透过来的色带干扰」。
+            # 早先这里是整张卡片染成 #DCE7F7，浅色内容的图会透出蓝调。
+            card.background = "#FFFFFF"
             card.border_radius = 8
+            if selected:
+                card.border_color = "#2563EB"
+                card.border_width = 2
             card.padding = card_pad
             card.gap = label_gap
 
+            # 图区衬底：图片按 contain 装进去，留白处不该是纯白——
+            # 白底图上会看不出边界。原版用的是 blend(pane, ink, 0.09)，
+            # 浅色主题下就是 #EDEDED。
             thumb = ui.image()
             thumb.width = img_w
             thumb.height = thumb_h
             thumb.fit = "contain"
             thumb.icon = pic
-            # 点击翻到这张：`ui` 的 on_click 只给坐标、不给「点了哪个视图」，
-            # 而 View 上没有可存任意值的属性。所以按 y 反算下标（见
-            # on_thumb_click）——卡片等高，`y // 行距` 就是第几张。
+            thumb.background = "#EDEDED"
+            thumb.border_radius = 4
             thumb.on_click = self.on_thumb_click
             card.add(thumb)
 
@@ -310,7 +352,8 @@ class AiPicApp:
             name.width = img_w
             name.height = label_h
             name.font_size = 12
-            name.foreground = "#1F2937" if selected else "#5A6270"
+            # 选中时名称用正文色，未选中用弱一档的灰（原版 t.text / t.textMuted）
+            name.foreground = "#202020" if selected else "#666666"
             name.text_align = "center"
             name.ellipsis = True
             name.on_click = self.on_thumb_click
@@ -319,30 +362,78 @@ class AiPicApp:
             self.thumbs_host.add(card)
             self.thumb_views.append(card)
 
-    def on_thumb_click(self, ev):
-        """点缩略图 = 翻到那一张。
+        # ── 卡片阴影 ──
+        #
+        # 原版 `ThumbnailStrip::paintShadow` 用 6 层叠画：越外层扩得越多、
+        # 浓度越低（alpha 按 (1-t)² 衰减，浓度集中在贴近卡片的一小圈）。
+        # 一次一刀切的阴影会在边缘留下硬边，看着像描了一圈灰。
+        #
+        # 画在 `thumbsHost` 的 `on_paint` 里：它在子视图之前执行，所以阴影
+        # 压在卡片底下。坐标是 host 局部坐标，滚动时随之平移，不必另算。
+        self.thumb_shadow_card = (card_w, card_h)
+        self.thumbs_host.on_paint = self.paint_thumb_shadows
 
-        `ev` 是窗口坐标。卡片在侧栏里等高竖排，所以「第几个」由 y 反算：
-        `ui` 的 `on_click` 不给「点了哪个视图」，而 View 上没有可存任意值的
-        属性。
+    def paint_thumb_shadows(self, painter):
+        """在缩略图卡片底下画一层柔和阴影。
+
+        逐项照抄原版 `ThumbnailStrip::paintShadow`：6 层、扩边递增、浓度按
+        `(1-t)²` 衰减。层数固定是有理由的——按扩散像素决定层数会让 1px 屏
+        把全部浓度压在一条线上，反而发黑。
+
+        ── 全部用设计值 ──
+        `painter.fill_round_rect` 的参数是设计值（96 DPI），后端会自己按
+        DPI 换算。这里再乘一次 `painter.scale / 96` 就是换算两遍，150% 屏上
+        阴影会跑到卡片外面一大截。
         """
         if len(self.thumb_views) == 0:
             return
-        box = self.thumb_views[0].bounds
-        row_h = box[3] - box[1]
-        if row_h <= 0:
+        spread = 4
+        offset_y = 1
+        radius = 8
+        pad = 10
+        gap = 16
+        cw = self.thumb_shadow_card[0]
+        ch = self.thumb_shadow_card[1]
+
+        layers = 6
+        view_h = painter.height
+        for i in range(len(self.thumb_views)):
+            top = pad + i * (ch + gap)
+            if top > view_h + spread * 4:
+                break
+            if top + ch < -spread * 4:
+                continue
+            for layer in range(1, layers + 1):
+                grow = int((spread * layer + layers - 1) / layers)
+                t = float(layer) / float(layers)
+                alpha = int(11.0 * (1.0 - t) * (1.0 - t) + 0.5)
+                if alpha <= 0:
+                    continue
+                # `#AARRGGBB`：`parseColor` 认 8 位，alpha 在前。
+                painter.fill_round_rect(
+                    pad - grow, top - grow + offset_y,
+                    cw + grow * 2, ch + grow * 2,
+                    radius + grow,
+                    "#" + _hex2(alpha) + "1A2230")
+
+    def on_thumb_click(self, ev):
+        """点缩略图 = 翻到那一张。
+
+        ── 为什么不用坐标反算下标 ──
+        `ev` 是**窗口坐标**，而 `view.bounds` 是**父容器局部坐标**。早先这里
+        用 `ev[1] - bounds[1]` 算相对位置，缺了父容器在窗口里的原点，结果
+        永远落在第一张卡片上；而第一张通常就是当前图 → 「点哪张都没反应」。
+
+        现在问控件「这个坐标命中了谁」（`view_at`），卡片自己带着项号
+        （`card.value = i`），图片与文字都挂在卡片下，往上找就能拿到。
+        """
+        host = self.thumbs_host
+        if host is None:
             return
-        # 卡片间距也要算进去，否则每跳过一张就累计偏一次。
-        gap_phys = 0
-        if len(self.thumb_views) > 1:
-            second = self.thumb_views[1].bounds
-            gap_phys = second[1] - box[3]
-        pitch = row_h + gap_phys
-        rel = ev[1] - box[1]
-        if pitch <= 0:
+        index = host.view_at(ev[0], ev[1])
+        if index is None:
             return
-        index = rel // pitch
-        if index < 0 or index >= len(self.thumb_views):
+        if index < 0 or index >= len(self.nav_paths):
             return
         if index == self.nav_index:
             return
@@ -462,6 +553,30 @@ class AiPicApp:
     def on_rotate(self, ev):
         if self.has_image():
             self.photo_view.rotation = self._next_rotation()
+
+    def on_edit(self, ev):
+        """用编辑器打开当前图。
+
+        编辑器是**同目录下的另一个 exe**：把文件名换掉即可，不猜安装位置。
+        参数要加引号——路径里带空格时不然会被拆成两段。
+        """
+        if not self.has_image():
+            return
+        import os
+        import os.path
+        self_exe = self._executable_path()
+        if self_exe == "":
+            return
+        folder = os.path.dirname(self_exe)
+        editor = os.path.join(folder, "AiPicEditor.exe")
+        if not os.path.exists(editor):
+            return
+        os.launch(editor, "\"" + self.current_path + "\"", folder)
+
+    def _executable_path(self):
+        """当前 exe 的路径。`sys.executable()` 在 AiPy 里是宿主进程的映像。"""
+        import sys
+        return sys.executable()
 
     def _next_rotation(self):
         """下一次「右转」该落到哪个绝对角度（0/90/180/270）。
@@ -590,6 +705,13 @@ class AiPicApp:
         print("status:" + self.status_bar.left)
         print("status_badges:" + "|".join(self.status_bar.badges))
         print("status_right:" + self.status_bar.right)
+        # 缩略图：条数 + 第一条的框。点击翻页靠 `view_at` 反查，坏了在
+        # 这里能看见（`check_aipic.py` 断言这两行）。
+        if len(self.thumb_views) > 0:
+            box = self.thumb_views[0].bounds
+            print("thumb_box:" + str(box[0]) + "," + str(box[1]) + ","
+                  + str(box[2]) + "," + str(box[3]))
+            print("thumb_count:" + str(len(self.thumb_views)))
 
 
 def _read_bytes(path):
@@ -681,6 +803,17 @@ def _one_decimal(value):
     """一位小数，四舍五入。写成两个整数是为了不引入浮点格式化。"""
     scaled = int(value * 10.0 + 0.5)
     return str(scaled // 10) + "." + str(scaled % 10)
+
+
+def _hex2(value):
+    """0..255 → 两位大写十六进制。AiPy 没有 `%02X`，手写查表最省。"""
+    digits = "0123456789ABCDEF"
+    v = value
+    if v < 0:
+        v = 0
+    if v > 255:
+        v = 255
+    return digits[v // 16] + digits[v % 16]
 
 
 def ui_dialog_open():

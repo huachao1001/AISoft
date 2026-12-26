@@ -790,6 +790,23 @@ class View : public std::enable_shared_from_this<View> {
   // ── 字段（属性表直接读写，所以是 public）──
   std::string id;
   std::string text;
+  // 视图自己携带的整数标记（脚本可读写，库不解释它）。
+  //
+  // ── 为什么需要 ──
+  // `on_click` 只给坐标、不给「点了哪个视图」，因为回调是绑在**被点中的
+  // 那个视图**上的——但脚本要的是「这是列表里的第几项」。列表是脚本拼的
+  // （一行一个视图），项号只有脚本知道。
+  //
+  // 有了它，循环里写 `card.value = i`、回调里就答得出「点的是第几项」。
+  // 早先的替代方案是按 y 反算下标，而 `bounds` 是父容器局部坐标、事件是
+  // 窗口坐标，两者相减永远算出第一项——症状是「点哪张都是第一张」。
+  //
+  // 默认 -1 表示「没有标记」：0 是合法的项号（第一项），不能当哨兵。
+  //
+  // 成员名带 `Tag` 而非直接叫 `value`：所有控件的 `setProperty(name, value)`
+  // 第二个参数都叫 `value`，同名会让编译器在 8 个控件里各报一条 C4458。
+  long long tagValue = -1;
+
   // 设计值（96 DPI）；kWrapSize = 按内容、kMatchSize = 撑满父容器
   int width = kWrapSize;
   int height = kWrapSize;

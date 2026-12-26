@@ -1,7 +1,7 @@
-cmake_minimum_required(VERSION 3.20)
+﻿cmake_minimum_required(VERSION 3.20)
 project(AiPic CXX C)
 
-# AiPic：看图应用，可独立构建（cmake -S AiPic -B AiPic/build）。
+# AiPic：看图应用，可独立构建（cmake -S AiPic_bak -B AiPic_bak/build）。
 # 依赖同级的 AiUI 库，用相对路径引入；AiUI 本身不反向依赖本工程。
 
 set(CMAKE_CXX_STANDARD 17)
