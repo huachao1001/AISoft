@@ -120,6 +120,19 @@ code:7
 missing:-1
 '''
 
+GETENV = '''import os
+
+name = "SystemRoot" if os.getenv("SystemRoot", "") != "" else "PATH"
+print("present:" + str(os.getenv(name, "") != ""))
+print("fallback:" + str(os.getenv("AIPY_NO_SUCH_ENV_XYZ", "fallback")))
+print("empty:" + str(os.getenv("AIPY_NO_SUCH_ENV_XYZ", "") == ""))
+'''
+
+GETENV_EXPECTED = '''present:True
+fallback:fallback
+empty:True
+'''
+
 EXIT = '''import os
 
 print("before")
@@ -205,6 +218,9 @@ def main(argv):
                            RMDIR_EXPECTED, build_dir, lib_dir, cwd=work)
         libtest.check_case(pcc, scratch, 'run 的退出码与失败码', 'run', RUN,
                            RUN_EXPECTED, build_dir, lib_dir, cwd=work)
+        libtest.check_case(pcc, scratch, 'getenv 读取与回退', 'getenv',
+                           GETENV, GETENV_EXPECTED, build_dir, lib_dir,
+                           cwd=work)
         libtest.check_case(pcc, scratch, 'remove_force 的返回值三元组',
                            'remove_force', REMOVE_FORCE,
                            REMOVE_FORCE_EXPECTED, build_dir, lib_dir, cwd=work)
@@ -236,6 +252,7 @@ def main(argv):
             ('rmdir', 'import os\nprint(os.rmdir("probe_dir"))\n'),
             ('run', 'import os\nprint(os.run("cmd.exe", "/c exit 0", "."))\n'),
             ('launch', 'import os\nprint(os.launch("cmd.exe", "/c exit 0", "."))\n'),
+            ('getenv', 'import os\nprint(os.getenv("PATH", ""))\n'),
             ('remove_force', 'import os\n'
                              'print(len(os.remove_force("nope.txt", False)))\n'),
             ('move_on_reboot', 'import os\n'

@@ -53,6 +53,7 @@ bool Button::setProperty(const std::string& name, const Value& value) {
   }
   if (name == "icon_placement") placementSet_ = true;
   if (name == "hover_foreground") hoverForegroundSet_ = true;
+  if (name == "hover_background") hoverBackgroundSet_ = true;
   // `style` / `href` 只在按钮上有意义，基类的 switch 不认这两个名字——所以
   // 必须在这里就 return true。漏掉这一步时基类返回 false，绑定层会打一条
   // 「button 没有属性 'style'」，而值其实已经写进去了：症状是**能用但每次
@@ -372,6 +373,17 @@ void Button::drawSelf(Canvas& canvas) {
     fill = kNoColor;
   } else {
     resolvePalette(&fill, &edge, &ink);
+  }
+
+  // 显式悬停底色压过主题 / role 的推导。按下时再压深一档，保留点击反馈；
+  // `transparent` 则连悬停底色也不画——这是用户明确要求的「别铺底」。
+  if (hoverBackgroundSet_ && enabled && (hovered || pressed)) {
+    if (hoverBackground == kNoColor) {
+      fill = kNoColor;
+    } else {
+      fill = pressed ? blendColor(hoverBackground, 0xFF000000, 0.10f)
+                     : hoverBackground;
+    }
   }
 
   if (fill != kNoColor) {

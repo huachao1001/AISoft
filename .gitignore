@@ -26,3 +26,8 @@ desktop.ini
 # Python 字节码
 *.pyc
 __pycache__/
+
+# 临时测试输出、截图与调试脚本（不提交）
+.tmp/
+.tmp_*/
+.tmp_*

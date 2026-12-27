@@ -550,6 +550,14 @@ win.edgeless = True        # 真无边框：WS_POPUP，边框样式位全删
 更"彻底"的那个，而那是错的。顶部那 8 像素缩放带因此要自补
 （`topResizeWidth`）——标题栏让出去之后系统不再给那一带。
 
+**`win.transparent = True` 只是「内容透明」，不改窗口样式。** 它不碰任何样式位
+与非客户区，`system_frame` / `edgeless` 的边框、投影、缩放逻辑照旧；客户区用
+逐像素 alpha 绘制，未绘制区域由 DWM Acrylic（`SetWindowCompositionAttribute`，
+AccentState 4）呈现模糊背景。此时 `background` 是亚克力着色色，**透明度由它的
+alpha 控制**，前提是 `AccentFlags = 0`：Windows 11 上 `flags = 2` 会忽略
+`gradientColor` 的 alpha，把着色压成接近不透明的浅灰（深色背景实测 187），
+表现为「改了 `background` 的 alpha 却看不出变化」。
+
 **`win.frame_insets()` 才是「边框还在」的可验证形式**，不是 `hit_test`。
 `hit_test` 只遍历 View 树，看不见原生边框——`system_frame = False` 之后边缘
 坐标照样返回 `client`。`frame_insets()` 返回系统真的扣了多少（左/上/右/下）：
@@ -986,6 +994,20 @@ AiUI 的做法是 `icon_windows.cpp` 里的 `measureInk` + `drawIconGlyph`：用
 `hovered` / `pressed` / `focused` 是**只读**属性（setter 为 `nullptr`）。
 暴露它们的唯一理由是可断言：脚本层点不动真实鼠标（也没有截图能力），
 `win.mouse_move(x, y)` 之后「这个控件算不算悬停」是唯一能验的东西。
+
+**跨客户区 / 非客户区时，离开消息不能无条件清 hover。** 从最小化/关闭
+（客户区）划到最大化（`HTMAXBUTTON`，非客户区）会补 `WM_MOUSELEAVE`，
+反过来会补 `WM_NCMOUSELEAVE`；如果此时指针仍在窗口上，直接 `mouseLeave()`
+会把刚设上的 hover 抹掉，症状是「按钮 A 直接划到按钮 B，B 不变色，要再
+动一下鼠标才亮」。现在两条离开消息先用 `WindowFromPoint` 确认指针是否仍在
+本窗口，在就按当前坐标重发 `mouseMove`，不在才清空。
+
+透明标题栏上的系统按钮若觉得默认浅灰悬停底发白，可以给按钮指定
+`hover_background`：它压过主题 / role 的悬停底色，支持 `#AARRGGBB` 半透明
+色以便按窗体着色合成。用半透明中性灰（如 `#B3A6A6A6`，约 70% 灰）比固定
+浅灰或纯黑叠层更稳：白底与黑底下都会呈现可见的灰色悬停块，又不会在深色
+背景上发白或显得过黑。按下时自动再深一档；显式写 `transparent` 表示连
+悬停底色也不铺。
 
 ### 标题栏：用户在 XML 里拼，库里没有这个控件
 

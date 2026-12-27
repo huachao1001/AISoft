@@ -532,21 +532,40 @@ Hit View::resolveHit(int windowX, int windowY) const {
   return Hit::kClient;
 }
 
-bool View::wantsPointer(int windowX, int windowY) {
-  // 只看「这一点上有没有要交互的视图」。路径上任何一层要就算——否则它会被
-  // 祖先的 dragable 变成「拖窗口」，永远点不到。
+// 同一层里（某个最上层子视图的整棵子树）有没有要交互的视图。只看子树，
+// 不跨到下层兄弟——下层全窗口点击层不能否决上层 dragable 区域。
+bool View::wantsPointerInLayer(int windowX, int windowY) {
   if (!visible) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;
-
-  for (const ViewPtr& child : children_) {
-    if (child->wantsPointer(windowX, windowY)) return true;
-  }
   if (enabled && (onClick || onMouseDown || onMouseUp || takesFocus() ||
                   takesPress())) {
     return true;
   }
   // close / minimize 需要客户区点击才能被执行（maximize 交给系统，因为只有
   // 那样才有贴靠浮层）。
+  if (enabled && (role == "close" || role == "minimize")) return true;
+  for (const ViewPtr& child : children_) {
+    if (child->wantsPointerInLayer(windowX, windowY)) return true;
+  }
+  return false;
+}
+
+bool View::wantsPointer(int windowX, int windowY) {
+  // 只看「这一点上有没有要交互的视图」。最上层覆盖这个点的子视图及其子树
+  // 说了算；下层兄弟（通常是整窗自绘表面）即使有 on_click，也不能把压在上面
+  // 的标题栏/侧栏 dragable 区域变成 HTCLIENT。
+  if (!visible) return false;
+  if (!absoluteBounds().contains(windowX, windowY)) return false;
+  for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    const ViewPtr& child = *it;
+    if (!child->visible) continue;
+    if (!child->absoluteBounds().contains(windowX, windowY)) continue;
+    return child->wantsPointerInLayer(windowX, windowY);
+  }
+  if (enabled && (onClick || onMouseDown || onMouseUp || takesFocus() ||
+                  takesPress())) {
+    return true;
+  }
   if (enabled && (role == "close" || role == "minimize")) return true;
   return false;
 }
@@ -917,6 +936,8 @@ bool View::setProperty(const std::string& name, const Value& value) {
     textRole = nullptr;
   } else if (name == "hover_foreground") {
     hoverForeground = colorFromValue(value);
+  } else if (name == "hover_background") {
+    hoverBackground = colorFromValue(value);
   } else if (name == "border_color") {
     borderColor = colorFromValue(value);
     borderRole = nullptr;
@@ -1059,6 +1080,7 @@ Value View::getProperty(const std::string& name) const {
   if (name == "background") return Value(formatColor(background));
   if (name == "foreground") return Value(formatColor(foreground));
   if (name == "hover_foreground") return Value(formatColor(hoverForeground));
+  if (name == "hover_background") return Value(formatColor(hoverBackground));
   // 这一帧真正用来画文字/图标的颜色（悬停时会换）。只读——它是算出来的
   // 结果，不是可设的输入。
   if (name == "ink") return Value(formatColor(effectiveForeground()));

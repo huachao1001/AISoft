@@ -414,6 +414,22 @@ class Canvas {
                          int originX, const Rect& box, Color color, int fontSize,
                          bool bold) = 0;
 
+  // ── 等宽字体的同源入口 ──
+  //
+  // 代码编辑器必须等宽，否则行号、选区、Tab 与插入点会互相错位。这里保留
+  // 独立的入口而不是改 drawRun / drawRunAt 的签名：旧调用方（Input）与任何
+  // 外部 Canvas 实现都不必跟着改；后端没实现时默认退回比例字体。
+  virtual void drawRunMono(const std::string& utf8, const Rect& box, Color color,
+                           int fontSize, bool bold) {
+    drawRun(utf8, box, color, fontSize, bold);
+  }
+  virtual void drawRunAtMono(const std::string& utf8,
+                             const std::vector<int>& offsets, int originX,
+                             const Rect& box, Color color, int fontSize,
+                             bool bold) {
+    drawRunAt(utf8, offsets, originX, box, color, fontSize, bold);
+  }
+
   // ── 任意路径 ──
   //
   // 图标需要它：一个「叉」「齿轮」都是若干折线与曲线。为什么不在 Canvas 上
@@ -886,6 +902,9 @@ class View : public std::enable_shared_from_this<View> {
   // 与 `background` 的悬停色都走「用户没设过才补」这条规矩，所以
   // `<Button role="close" hover_foreground="#000000"/>` 仍然说了算。
   Color hoverForeground = kNoColor;
+  // 悬停时的底色（transparent = 沿用主题 / role 推导）。支持 ARGB alpha：
+  // 透明标题栏上的系统按钮可用半透明色，避免在深色背景上显成纯白块。
+  Color hoverBackground = kNoColor;
   // 键盘焦点（只有 takesFocus() 为真的视图会拿到）
   bool focused = false;
 
@@ -1047,6 +1066,7 @@ class View : public std::enable_shared_from_this<View> {
   void attachTree(Window* window);
   void detachTree();
   void drawChildren(Canvas& canvas);
+  bool wantsPointerInLayer(int windowX, int windowY);
 
   Rect bounds_{};
   View* parent_ = nullptr;
@@ -1128,8 +1148,10 @@ class Icon {
   static IconPtr create(const std::string& name, std::string* error);
   // 从几何直接造（SVG 解析、测试、以及将来从代码生成图标）。
   // `gridWidth`/`gridHeight` 是这些路径坐标所在的网格，绘制时按它等比缩放。
+  // `stroke` 为真时描边，`fill` 为真时填充；两者都为真表示先填充再用
+  // 同一前景色描边，选中态能保留与未选中态相同的轮廓粗细。
   static IconPtr fromVector(std::vector<Path> paths, float gridWidth,
-                            float gridHeight, bool stroke);
+                            float gridHeight, bool stroke, bool fill = false);
   // 从解码好的位图造。`image` 由平台层给（`native::loadImage`），
   // 内在尺寸从它那里问。
   static IconPtr fromImage(std::shared_ptr<Image> image);
@@ -1151,6 +1173,8 @@ class Icon {
   // 填充」只有它能断言。`fill="none"` 写在根元素上被漏掉时，画面上是一个
   // 实心黑块——文件本身完全正确，看不出是解析的问题。
   bool stroke() const { return source_ == Source::kVector && stroke_; }
+  // 矢量是否填充（纯填充或填充+描边）。非矢量恒为 `false`。
+  bool filled() const { return source_ == Source::kVector && fill_; }
   // 系统字形码点（非字形恒为 0）。
   //
   // 为什么暴露它：图标写对了名字、尺寸也对，码点却可能指到另一个图形上
@@ -1205,7 +1229,8 @@ class Icon {
   friend class Window;
 
   void drawVector(Canvas& canvas, const Rect& area, Color tint,
-                  const std::vector<Path>& paths, bool stroke) const;
+                  const std::vector<Path>& paths, bool stroke,
+                  bool fill) const;
   // 目标矩形里按内在比例居中后的正方形区域。
   Rect squareIn(const Rect& area) const;
 
@@ -1221,8 +1246,10 @@ class Icon {
   int codepoint_ = 0;
   // kVector：设计网格里的路径（尚未缩放）
   std::vector<Path> paths_;
-  // kVector 的描边还是填充。系统符号都是细线（描边），内置图形用填充。
+  // kVector 的描边 / 填充开关。系统符号都是细线（描边），内置图形用填充；
+  // 两者同时为真时画「填充 + 同色描边」，例如侧栏选中态图标。
   bool stroke_ = true;
+  bool fill_ = false;
   // kBitmap：后端的不透明位图
   std::shared_ptr<Image> image_;
   // 字形画不出来时的兜底几何（同一码点对应的手搓矢量）。
@@ -2742,6 +2769,9 @@ class Button : public View {
   // 用户是否显式设过 `hover_foreground`。`role="close"` 会补白色前景，
   // 但用户自己指定的颜色必须赢。
   bool hoverForegroundSet_ = false;
+  // 用户是否显式设过 `hover_background`；显式 `transparent` 也要压过
+  // role 默认的悬停灰底，否则「不要悬停底色」会失效。
+  bool hoverBackgroundSet_ = false;
   // 悬停底色是否由系统按钮的规矩给（close 红、其余灰），而不是从当前
   // background 的明暗推。`role` 补出透明底时它才为真——用户自己设了
   // 底色的按钮，悬停仍按那个底色的明暗走。
@@ -2909,6 +2939,88 @@ class Input : public View {
   bool imeReported_ = false;
 };
 
+// ── CodeEditor：多语言语法高亮代码编辑器 ──
+//
+// 与 Input 的分工：Input 是单行输入框；CodeEditor 是只读或可编辑的多行
+// 代码/富文本展示控件，带行号、语法高亮、横向/纵向滚动、拖选/双击选词与
+// Ctrl+C 复制。高亮规则是数据：内置多种语言方案，脚本可用 `set_highlight`
+// 覆盖关键字/注释/字符串等规则，或用 `highlight_colors` 覆盖全局配色。
+class CodeEditor : public View {
+ public:
+  struct Impl;
+  CodeEditor();
+  ~CodeEditor() override;
+  const char* kind() const override { return "code_editor"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchKey(const std::string& key) override;
+  bool dispatchText(const std::string& utf8) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  bool dispatchDoubleClick(int windowX, int windowY) override;
+  bool dispatchWheel(int windowX, int windowY, int delta) override;
+  void cancelGesture() override;
+  void toggleCaretBlink() override;
+  bool blinksCaret() const override { return focused && visible; }
+  void clearFocus() override;
+  // 窗口层的 focusAt 只有横坐标；真正的二维落点在 dispatchMouseDown /
+  // dispatchDoubleClick 里按完整坐标计算，所以这里不做事。
+  void focusAt(int localX) override { (void)localX; }
+
+  // ── 选区与剪贴板（脚本也可通过同名方法调用）──
+  void selectAll();
+  // 选中 [begin, end) 的 UTF-8 字节区间；越界自动夹住。
+  void selectRange(std::size_t begin, std::size_t end);
+  std::string selectedText() const;
+  Value selectionIndices() const;
+  bool copySelection();
+  bool cutSelection();
+  bool pasteClipboard();
+
+  // ── 滚动 ──
+  void scrollTo(int offset);
+  void scrollToX(int offset);
+  int scrollY() const;
+  int scrollX() const;
+  int lineCount() const;
+  int maxScroll() const;
+  int maxScrollX() const;
+
+  // ── 高亮方案 ──
+  // 方案是字典：keywords / types / builtins / constants / operators /
+  // line_comment / block_comment / strings / colors / case_insensitive /
+  // base。未给出的字段沿用该语言的内置规则；未知语言从 base 或通用词法器
+  // 起步。返回 false 表示传入的不是字典。
+  bool setHighlight(const std::string& lang, const Value& rules);
+  Value getHighlight(const std::string& lang) const;
+  bool resetHighlight(const std::string& lang);
+  // 诊断用：当前高亮片段列表，每项 [start, end, kind]（原文 UTF-8 字节下标）。
+  Value highlightSpans() const;
+  // 内置与自定义语言名列表。
+  Value languageNames() const;
+
+  // 编辑内容变化时回调（参数是新文本）。只读模式不会触发。
+  Handler onChange;
+
+  // 属性对应的公开字段（与 Input 的 cue/password 同一种风格）。
+  std::string language = "plaintext";
+  bool readOnly = false;
+  bool showLineNumbers = true;
+  bool highlight = true;
+  // 0 表示按字体自然行高自动计算（行与行贴合、无额外间隙）。
+  int lineHeight = 0;
+  int tabSize = 4;
+  int padX = 12;
+  Value highlightColors;
+
+ private:
+  std::unique_ptr<Impl> impl_;
+};
+
 // ── Window ──
 //
 // 一个窗口 = 一个原生 HWND + 一棵 View 树。消息循环在 `show()` 里跑（阻塞），
@@ -2955,6 +3067,10 @@ class Window : public std::enable_shared_from_this<Window> {
   // 缩放只能靠 dragable / resize 属性——那时用户不知道边界在哪，所以这是
   // 需要显式声明的少数场景。
   bool edgeless = false;
+  // 内容透明：只让客户区绘制带逐像素 alpha 并与 DWM Acrylic 合成，
+  // `background` 作为亚克力着色色。窗口样式、标题栏、系统边框与四边缩放
+  // 完全不变——需要去掉系统标题栏时仍用 `system_frame = false`。
+  bool transparent = false;
   bool resizable = true;
   bool minimizable = true;
   bool maximizable = true;

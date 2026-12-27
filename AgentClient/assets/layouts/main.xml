@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  微信风格主窗口：一层全尺寸自绘表面 + ListView 会话列表 + 真实输入框。
+  控件尺寸保持 1 倍设计值；默认窗口只放大宽高（1080x760）。
+
+  - surface 负责列表底板、聊天气泡/文件卡片、输入区和全部文字。
+  - ListView 负责会话行回收、点击、选中与搜索过滤后的重绑。
+  - 所有功能图标使用 SVG 矢量图或 AiPy 系统图标；右上角最小化/最大化/关闭
+    使用 Button role，由系统提供图标与窗口动作。
+  - 顶部标题栏、左侧栏以及右/下 4px 边缘不铺底色，由 DWM Acrylic 透出背景。
+-->
+<FrameLayout width="match" height="match" background="transparent">
+  <View id="surface" width="match" height="match" background="transparent"/>
+
+  <!-- 会话列表：透明底，由 surface 绘制列表底板；行背景由绑定回调更新。 -->
+  <ListView id="chatList" x="60" y="80" width="256" height="match"
+            min_height="0" background="transparent" border_width="0"
+            row_height="56" pad_x="0"/>
+
+  <!-- 文件目录：AiPy 原生 TreeView，缩进/折叠/选中由库负责；行高收紧，左右各留 8px 内边距。 -->
+  <TreeView id="fileTree" x="60" y="80" width="256" height="match"
+            min_height="0" background="transparent" border_width="0"
+            row_height="20" pad_x="8" indent="6" font_size="12"
+            visible="false"/>
+
+  <!-- 文件模式顶部项目切换：点击后切换到下一个项目根目录。 -->
+  <Button id="projectSwitch" x="68" y="40" width="240" height="32"
+          min_width="0" style="flat" text="项目：文件传输助手"
+          icon="chevron-down" icon_placement="right" icon_size="10"
+          icon_gap="6" font_size="12"
+          foreground="#34363A" hover_foreground="#19191A"
+          background="#D8D9DE" hover_background="#C9CBD2"
+          border_width="0" border_radius="6"
+          padding_left="10" padding_right="10" padding_top="0" padding_bottom="0"
+          visible="false"/>
+
+  <!-- 搜索框：外框由 surface 自绘，提示文字由原生 cue 提供。 -->
+  <Input id="searchInput" x="100" y="43" width="162" height="26"
+         background="transparent" border_width="0" min_height="0"
+         pad_x="0" font_size="12" cue="搜索"/>
+
+  <!-- 输入面板内的编辑区；有字后发送按钮变蓝，回车或点击发送都会提交。 -->
+  <Input id="composerInput" x="337" y="401" width="424" height="34"
+         background="transparent" border_width="0" min_height="0"
+         pad_x="1" font_size="14" cue=""/>
+
+  <!-- 隐藏的剪贴板中转：聊天区自绘选区经它调用 AiPy 原生剪贴板接口。 -->
+  <Input id="clipboardInput" x="0" y="0" width="1" height="1"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="12"/>
+
+  <!-- 模型配置编辑表单：仅在模型页打开编辑弹层时显示。 -->
+  <Input id="modelNameInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelBaseInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelKeyInput" x="0" y="0" width="10" height="10"
+         visible="false" password="true" background="transparent"
+         border_width="0" min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelModelIdInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelModelNameInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+
+  <!-- 左侧栏：整条可拖动；保留会话与文件矢量图标，水平居中。 -->
+  <View id="sidebarDrag" x="0" y="32" width="60" height="match" dragable="true"/>
+  <!-- 选中态图标使用主题蓝填充并保留同色描边；未选中图标与底部设置图标保持单一中性灰。 -->
+  <Button id="navFile" x="3" y="94" width="54" height="36"
+          min_width="0" style="ghost" icon="images/icon_folder.svg" icon_size="30"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
+          background="transparent" border_width="0"
+          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
+          border_radius="0"/>
+  <Button id="navChat" x="3" y="142" width="54" height="36"
+          min_width="0" style="ghost" icon="images/nav_chat_fill.svg" icon_size="30"
+          icon_placement="none" foreground="#2E7CF6" hover_foreground="#4A8DF8"
+          background="transparent" border_width="0"
+          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
+          border_radius="0"/>
+  <Button id="navModel" x="3" y="190" width="54" height="36"
+          min_width="0" style="ghost" icon="images/nav_model.svg" icon_size="30"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
+          background="transparent" border_width="0"
+          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
+          border_radius="0"/>
+  <Button id="navSettings" x="8" y="514" width="44" height="32"
+          min_width="0" style="ghost" icon="settings" icon_size="20"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
+          background="transparent" border_width="0"
+          padding_left="12" padding_right="12" padding_top="6" padding_bottom="6"
+          border_radius="0"/>
+
+  <!-- 矢量功能图标：无交互回调，点击、拖动和滚轮都穿透到下层。 -->
+  <ImageView id="iconSearch" x="82" y="47" width="18" height="18"
+             icon="images/icon_search.svg" fit="contain" foreground="#9F9FA6"/>
+  <ImageView id="iconPlus" x="280" y="46" width="22" height="22"
+             icon="images/icon_plus.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
+             icon="images/icon_chat_menu.svg" fit="contain" foreground="#565658"/>
+
+  <ImageView id="toolSmile" x="336" y="716" width="20" height="20"
+             icon="images/icon_smile.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="toolCube" x="373" y="716" width="20" height="20"
+             icon="images/nav_cube.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="toolFolder" x="408" y="716" width="20" height="20"
+             icon="images/icon_folder.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="toolScissors" x="451" y="716" width="20" height="20"
+             icon="images/icon_scissors.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="toolMic" x="495" y="716" width="16" height="20"
+             icon="images/icon_mic.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="toolVoice" x="974" y="716" width="20" height="20"
+             icon="images/icon_voice.svg" fit="contain" foreground="#565658"/>
+
+  <!-- 文件预览正文：AiPy 原生 CodeEditor，自带行号、语法高亮与滚动。 -->
+  <CodeEditor id="codeEditor" x="317" y="80" width="759" height="676"
+              visible="false" background="transparent" border_width="0"
+              font_size="14" line_height="0" pad_x="12"/>
+
+  <!-- 标题栏：整条可拖动窗口；窗口缩放完全由系统边框负责。 -->
+  <View id="titleBar" x="0" y="0" width="match" height="32"
+        dragable="true">
+    <Button id="titleMin" role="minimize" x="946" y="0" width="44" height="32"
+            hover_background="#B3A6A6A6"/>
+    <Button id="titleMax" role="maximize" x="990" y="0" width="44" height="32"
+            hover_background="#B3A6A6A6"/>
+    <Button id="titleClose" role="close" x="1034" y="0" width="46" height="32"
+            hover_background="#CCC42B1C"/>
+  </View>
+</FrameLayout>

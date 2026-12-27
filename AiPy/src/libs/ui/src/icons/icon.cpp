@@ -734,6 +734,7 @@ IconPtr Icon::builtin(const std::string& name) {
     icon->source_ = Source::kVector;
     icon->paths_ = std::move(icon->fallback_);
     icon->stroke_ = icon->fallbackStroke_;
+    icon->fill_ = !icon->fallbackStroke_;
     icon->fallback_.clear();
     icon->gridWidth_ = 24.0f;
     icon->gridHeight_ = 24.0f;
@@ -819,7 +820,8 @@ Rect Icon::squareIn(const Rect& area) const {
 }
 
 void Icon::drawVector(Canvas& canvas, const Rect& area, Color tint,
-                      const std::vector<Path>& paths, bool stroke) const {
+                      const std::vector<Path>& paths, bool stroke,
+                      bool fill) const {
   const Rect square = squareIn(area);
   if (square.isEmpty()) return;
   const int side = square.width();
@@ -848,22 +850,20 @@ void Icon::drawVector(Canvas& canvas, const Rect& area, Color tint,
 
   for (const Path& path : paths) {
     const Path scaled = path.scaled(factor, offsetX, offsetY);
-    if (stroke) {
-      canvas.strokePathF(scaled, strokeWidth, tint);
-    } else {
-      canvas.fillPath(scaled, tint);
-    }
+    if (fill) canvas.fillPath(scaled, tint);
+    if (stroke) canvas.strokePathF(scaled, strokeWidth, tint);
   }
 }
 
 // 从几何直接造。SVG 解析与测试走这里。
 IconPtr Icon::fromVector(std::vector<Path> paths, float gridWidth,
-                         float gridHeight, bool stroke) {
+                         float gridHeight, bool stroke, bool fill) {
   if (paths.empty()) return IconPtr();
   std::shared_ptr<Icon> icon(new Icon());
   icon->source_ = Source::kVector;
   icon->paths_ = std::move(paths);
   icon->stroke_ = stroke;
+  icon->fill_ = fill || !stroke;
   icon->gridWidth_ = gridWidth > 0.0f ? gridWidth : 24.0f;
   icon->gridHeight_ = gridHeight > 0.0f ? gridHeight : 24.0f;
   icon->intrinsic_ = Size{static_cast<int>(icon->gridWidth_ + 0.999f),
@@ -926,7 +926,7 @@ void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {
     }
 
     case Source::kVector:
-      drawVector(canvas, area, tint, paths_, stroke_);
+      drawVector(canvas, area, tint, paths_, stroke_, fill_);
       return;
 
     case Source::kGlyph: {
@@ -941,7 +941,8 @@ void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {
       if (canvas.drawGlyph(codepoint_, area, tint)) return;
       // 系统缺图标字体：退回手搓矢量。没有兜底就什么都不画（而不是画方框）。
       if (!fallback_.empty()) {
-        drawVector(canvas, area, tint, fallback_, fallbackStroke_);
+        drawVector(canvas, area, tint, fallback_, fallbackStroke_,
+                   !fallbackStroke_);
       }
       return;
     }

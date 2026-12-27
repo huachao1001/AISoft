@@ -336,7 +336,11 @@ void Window::paintInto(Canvas& canvas) {
     canvas.pushClip(impl_->dirtyArea);
   }
   // 先铺窗口底色：视图树可能不全覆盖客户区（透明背景透出来的就是这一层）。
-  canvas.fillRect(Rect{0, 0, impl_->width, impl_->height}, background);
+  // 内容透明窗口不铺底色：未绘制区域保持透明，由 DWM Acrylic 呈现模糊
+  // 背景；`background` 这时只作为亚克力的着色色。
+  if (!transparent) {
+    canvas.fillRect(Rect{0, 0, impl_->width, impl_->height}, background);
+  }
   if (content_) content_->draw(canvas);
   // 浮层最后画、用窗口坐标：它在整棵树之上（见 setOverlay 的注释）。
   if (overlay_ != nullptr) overlay_->drawOverlayAbsolute(canvas);
@@ -686,6 +690,7 @@ bool Window::setProperty(const std::string& name, const Value& value) {
     if (handle_ != nullptr) native::setTitle(handle_, title);
   } else if (name == "background") {
     background = colorFromValue(value);
+    if (transparent && handle_ != nullptr) native::applyFrame(handle_, this);
     invalidate();
   } else if (name == "system_frame") {
     // 改的是「要不要系统标题栏」，**不是**边框。窗口已建好时重算样式并让
@@ -698,6 +703,12 @@ bool Window::setProperty(const std::string& name, const Value& value) {
     }
   } else if (name == "edgeless") {
     edgeless = value.toBool();
+    if (handle_ != nullptr) {
+      native::applyFrame(handle_, this);
+      requestLayout();
+    }
+  } else if (name == "transparent") {
+    transparent = value.toBool();
     if (handle_ != nullptr) {
       native::applyFrame(handle_, this);
       requestLayout();
@@ -777,6 +788,7 @@ Value Window::getProperty(const std::string& name) const {
   if (name == "background") return Value(formatColor(background));
   if (name == "system_frame") return Value(systemFrame);
   if (name == "edgeless") return Value(edgeless);
+  if (name == "transparent") return Value(transparent);
   if (name == "icon") {
     if (!icon) return Value();
     return wrapIcon(icon);

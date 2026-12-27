@@ -39,6 +39,10 @@ void* openExclusive(const std::string& path, bool plus);
 // 再写入系统错误码，供调用方换算成异常类型（`FileNotFoundError` 等）。
 bool readAll(const std::string& path, std::string* content, std::string* error,
              bool text = true, int* errorCode = nullptr);
+// 从 offset 开始读最多 length 字节，不做换行归一。length < 0 表示读到 EOF。
+// 给大文件预览与 Codex JSONL 尾部读取用：只需要一小段时不必把整份文件读进内存。
+bool readRange(const std::string& path, long long offset, long long length,
+               std::string* content, std::string* error);
 // 写全部内容（覆盖或追加）。text 为真时把 `\n` 换成本平台换行。
 bool writeAll(const std::string& path, const std::string& content, bool append,
               std::string* error, bool text = true, int* errorCode = nullptr);

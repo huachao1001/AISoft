@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 会话列表行：第一行标题，第二行最近用户消息；不显示头像与时间。 -->
+<FrameLayout width="match" height="match" background="transparent">
+  <TextView id="rowTitle" x="14" y="7" width="228" height="22" textSize="14"
+            foreground="#19191A" ellipsis="true"/>
+  <TextView id="rowPreview" x="14" y="29" width="228" height="18" textSize="11"
+            foreground="#9F9FA6" ellipsis="true"/>
+</FrameLayout>

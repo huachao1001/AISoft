@@ -203,6 +203,8 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
       tabs->onChange = handler;
     } else if (auto* photo = dynamic_cast<PhotoView*>(view.get())) {
       photo->onChange = handler;
+    } else if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+      editor->onChange = handler;
     } else {
       return false;
     }
@@ -322,6 +324,8 @@ const PropertyEntry kViewProperties[] = {
     // 悬停时换的前景色。底色一变前景就可能看不清（红底 + 深色叉），
     // 而这种搭配算不出来，只能显式声明。
     AIPY_UI_PROP("hover_foreground"),
+    // 悬停时的底色。透明标题栏上的系统按钮可借此压深灰底，避免显白。
+    AIPY_UI_PROP("hover_background"),
     // 这一帧真正用来画文字/图标的颜色（悬停时会换）。只读：它是算出来的
     // 结果。为什么暴露它——悬停变色这种事脚本层没法验像素（没有截图能力），
     // 能断言的只有「算出来的颜色对不对」，而 drawSelf 画的就是这一个值。
@@ -570,6 +574,44 @@ const PropertyEntry kViewProperties[] = {
     // 脚本层完全不可见——探针挪完光标再读 `selection` 永远拿到 None，看起来
     // 像按键没生效。而它是排查「光标压着字」这类问题唯一的读数。
     AIPY_UI_PROP("caret"),
+    // ── 代码编辑器（CodeEditor）──
+    // 语言、只读、行号与高亮规则都可从脚本配置；颜色字典走全局覆盖，
+    // 每个语言方案也可用 set_highlight 单独覆盖并继承 base。
+    AIPY_UI_PROP("language"),
+    AIPY_UI_PROP("read_only"),
+    AIPY_UI_PROP("readonly"),
+    AIPY_UI_PROP("line_numbers"),
+    AIPY_UI_PROP("show_line_numbers"),
+    AIPY_UI_PROP("highlight"),
+    AIPY_UI_PROP("highlight_colors"),
+    AIPY_UI_PROP("line_height"),
+    AIPY_UI_PROP("tab_size"),
+    {"line_count",
+     [](const Value& self) { return readViewProp(self, "line_count"); },
+     nullptr},
+    {"cached_lines",
+     [](const Value& self) { return readViewProp(self, "cached_lines"); },
+     nullptr},
+    {"recycled_lines",
+     [](const Value& self) { return readViewProp(self, "recycled_lines"); },
+     nullptr},
+    {"rendered_first",
+     [](const Value& self) { return readViewProp(self, "rendered_first"); },
+     nullptr},
+    {"rendered_last",
+     [](const Value& self) { return readViewProp(self, "rendered_last"); },
+     nullptr},
+    {"max_scroll",
+     [](const Value& self) { return readViewProp(self, "max_scroll"); },
+     nullptr},
+    {"max_scroll_x",
+     [](const Value& self) { return readViewProp(self, "max_scroll_x"); },
+     nullptr},
+    {"languages",
+     [](const Value& self) { return readViewProp(self, "languages"); }, nullptr},
+    {"highlight_spans",
+     [](const Value& self) { return readViewProp(self, "highlight_spans"); },
+     nullptr},
     AIPY_UI_PROP("node_pad_x"),
     AIPY_UI_PROP("node_pad_y"),
     AIPY_UI_PROP("node_gap"),
@@ -899,28 +941,91 @@ Value treeItemOfRow(const Value& self, const Value* args, int count) {
 // 这三条不只服务快捷键：脚本做右键菜单（复制 / 剪切 / 粘贴 / 全选）时需要的
 // 正是它们，而快捷键那侧走的是同一条实现。
 Value inputSelectAll(const Value& self, const Value*, int) {
-  auto* field = dynamic_cast<Input*>(viewOf(self).get());
-  if (field == nullptr) return Value(false);
-  field->selectAll();
-  return Value(true);
+  ViewPtr view = viewOf(self);
+  if (auto* field = dynamic_cast<Input*>(view.get())) {
+    field->selectAll();
+    return Value(true);
+  }
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    editor->selectAll();
+    return Value(true);
+  }
+  return Value(false);
 }
 
 Value inputCopy(const Value& self, const Value*, int) {
-  auto* field = dynamic_cast<Input*>(viewOf(self).get());
-  if (field == nullptr) return Value(false);
-  return Value(field->copySelection());
+  ViewPtr view = viewOf(self);
+  if (auto* field = dynamic_cast<Input*>(view.get())) {
+    return Value(field->copySelection());
+  }
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->copySelection());
+  }
+  return Value(false);
 }
 
 Value inputCut(const Value& self, const Value*, int) {
-  auto* field = dynamic_cast<Input*>(viewOf(self).get());
-  if (field == nullptr) return Value(false);
-  return Value(field->cutSelection());
+  ViewPtr view = viewOf(self);
+  if (auto* field = dynamic_cast<Input*>(view.get())) {
+    return Value(field->cutSelection());
+  }
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->cutSelection());
+  }
+  return Value(false);
 }
 
 Value inputPaste(const Value& self, const Value*, int) {
-  auto* field = dynamic_cast<Input*>(viewOf(self).get());
-  if (field == nullptr) return Value(false);
-  return Value(field->pasteClipboard());
+  ViewPtr view = viewOf(self);
+  if (auto* field = dynamic_cast<Input*>(view.get())) {
+    return Value(field->pasteClipboard());
+  }
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->pasteClipboard());
+  }
+  return Value(false);
+}
+
+Value editorSelectRange(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 2) return Value(false);
+  const long long begin = args[0].toInt();
+  const long long end = args[1].toInt();
+  editor->selectRange(begin < 0 ? 0 : static_cast<std::size_t>(begin),
+                      end < 0 ? 0 : static_cast<std::size_t>(end));
+  return Value(true);
+}
+
+Value editorScrollTo(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 1) return Value(false);
+  editor->scrollTo(static_cast<int>(args[0].toInt()));
+  return Value(true);
+}
+
+Value editorScrollXTo(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 1) return Value(false);
+  editor->scrollToX(static_cast<int>(args[0].toInt()));
+  return Value(true);
+}
+
+Value editorSetHighlight(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 2) return Value(false);
+  return Value(editor->setHighlight(args[0].toString(), args[1]));
+}
+
+Value editorGetHighlight(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 1) return Value();
+  return editor->getHighlight(args[0].toString());
+}
+
+Value editorResetHighlight(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 1) return Value(false);
+  return Value(editor->resetHighlight(args[0].toString()));
 }
 
 const MethodEntry kViewMethods[] = {
@@ -954,6 +1059,13 @@ const MethodEntry kViewMethods[] = {
     {"copy", &inputCopy},
     {"cut", &inputCut},
     {"paste", &inputPaste},
+    // 代码编辑器专属：选区、滚动与自定义高亮方案。
+    {"select_range", &editorSelectRange},
+    {"scroll_to", &editorScrollTo},
+    {"scroll_x_to", &editorScrollXTo},
+    {"set_highlight", &editorSetHighlight},
+    {"get_highlight", &editorGetHighlight},
+    {"reset_highlight", &editorResetHighlight},
     // 看图控件专属：像素读数与两个动作。`zoom` / `rotation` / `fit` 走属性表
     // （它们有「值」的语义，脚本会读回来判断状态），这三个是纯动作/查询。
     {"mouse_pixel", &photoMousePixel},
@@ -1023,6 +1135,7 @@ const PropertyEntry kWindowProperties[] = {
     AIPY_UI_WINDOW_PROP("background"),
     AIPY_UI_WINDOW_PROP("system_frame"),
     AIPY_UI_WINDOW_PROP("edgeless"),
+    AIPY_UI_WINDOW_PROP("transparent"),
     AIPY_UI_WINDOW_PROP("icon"),
     AIPY_UI_WINDOW_PROP("resizable"),
     AIPY_UI_WINDOW_PROP("minimizable"),
@@ -1742,6 +1855,15 @@ const PropertyEntry kIconProperties[] = {
        return Value(box->icon->stroke());
      },
      nullptr},
+    // 矢量是否填充（纯填充或填充+描边）。与 `stroke` 一起看，可以区分
+    // 「纯描边」「纯填充」「填充+同色描边」三种模式。
+    {"filled",
+     [](const Value& self) {
+       IconBox* box = boxOf<IconBox>(self);
+       if (box == nullptr || !box->icon) return Value(false);
+       return Value(box->icon->filled());
+     },
+     nullptr},
     // 系统字形码点（非字形为 0）。
     //
     // 图标名对了、尺寸也对，码点仍可能指到另一个图形上——`extract` 与
@@ -1938,6 +2060,9 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "label") return std::make_shared<Label>();
   if (kind == "button") return std::make_shared<Button>();
   if (kind == "input") return std::make_shared<Input>();
+  if (kind == "code_editor" || kind == "codeeditor" || kind == "richtext") {
+    return std::make_shared<CodeEditor>();
+  }
   if (kind == "checkbox" || kind == "radio") return std::make_shared<OptionView>();
   if (kind == "radio_group") return std::make_shared<RadioGroup>();
   if (kind == "progress") return std::make_shared<ProgressBar>();

@@ -21,6 +21,8 @@ const Tag kTags[] = {
     {"Text", "label"},           {"Button", "button"},
     {"InputBox", "input"},       {"EditText", "input"},
     {"Input", "input"},
+    {"CodeEditor", "code_editor"}, {"CodeEditorView", "code_editor"},
+    {"RichText", "code_editor"},
     // ── 表单控件（AiUI 的名字）──
     {"CheckBox", "checkbox"},    {"Checkbox", "checkbox"},
     {"RadioButton", "radio"},    {"Radio", "radio"},
@@ -101,6 +103,9 @@ const Attribute kAttributes[] = {
     {"textColor", "foreground", ValueType::kString},
     {"hoverForeground", "hover_foreground", ValueType::kString},
     {"hover_foreground", "hover_foreground", ValueType::kString},
+    // 悬停底色，支持半透明 ARGB；透明标题栏上的系统按钮可避免发白。
+    {"hoverBackground", "hover_background", ValueType::kString},
+    {"hover_background", "hover_background", ValueType::kString},
     {"borderColor", "border_color", ValueType::kString},
     {"border_color", "border_color", ValueType::kString},
     {"theme", "theme", ValueType::kString},
@@ -160,6 +165,12 @@ const Attribute kAttributes[] = {
     {"fontSize", "font_size", ValueType::kInt},
     {"font_size", "font_size", ValueType::kInt},
     {"textSize", "font_size", ValueType::kInt},
+    // ── 代码编辑器 ──
+    {"language", "language", ValueType::kString},
+    {"lineHeight", "line_height", ValueType::kInt},
+    {"line_height", "line_height", ValueType::kInt},
+    {"tabSize", "tab_size", ValueType::kInt},
+    {"tab_size", "tab_size", ValueType::kInt},
     {"borderWidth", "border_width", ValueType::kInt},
     {"border_width", "border_width", ValueType::kInt},
     {"borderRadius", "border_radius", ValueType::kInt},
@@ -286,6 +297,14 @@ const Attribute kAttributes[] = {
     // 这一列就是早先运行期那张硬编码清单。区别是现在它是**唯一的**真相，
     // 而且类型跟着值一起进产物，运行期没有第二处要维护。
     {"bold", "bold", ValueType::kBool},
+    {"readOnly", "read_only", ValueType::kBool},
+    {"read_only", "read_only", ValueType::kBool},
+    {"readonly", "read_only", ValueType::kBool},
+    {"lineNumbers", "line_numbers", ValueType::kBool},
+    {"line_numbers", "line_numbers", ValueType::kBool},
+    {"showLineNumbers", "line_numbers", ValueType::kBool},
+    {"show_line_numbers", "line_numbers", ValueType::kBool},
+    {"highlight", "highlight", ValueType::kBool},
     {"visible", "visible", ValueType::kBool},
     {"enabled", "enabled", ValueType::kBool},
     {"dragable", "dragable", ValueType::kBool},

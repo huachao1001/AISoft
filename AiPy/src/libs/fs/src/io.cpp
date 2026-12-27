@@ -159,6 +159,65 @@ bool readAll(const std::string& path, std::string* content, std::string* error,
   return true;
 }
 
+bool readRange(const std::string& path, long long offset, long long length,
+               std::string* content, std::string* error) {
+  if (content == nullptr) return false;
+  content->clear();
+  if (offset < 0) offset = 0;
+  if (length == 0) return true;
+  if (length < 0) length = 64LL * 1024LL * 1024LL;
+  if (length > 64LL * 1024LL * 1024LL) length = 64LL * 1024LL * 1024LL;
+
+  bool isDirectory = false;
+  if (aipy::fsutil::pathExists(path, &isDirectory) && isDirectory) {
+    if (error != nullptr) *error = aipy::fsutil::describeError(path, "那是一个目录");
+    return false;
+  }
+
+  errno = 0;
+  void* handle = openForRead(path);
+  if (handle == nullptr) {
+    if (error != nullptr) {
+      const int code = errno == 0 ? EIO : errno;
+      *error = aipy::fsutil::describeError(path, aipy::fsutil::reasonOf(code));
+    }
+    return false;
+  }
+
+  std::FILE* file = static_cast<std::FILE*>(handle);
+#if defined(_WIN32)
+  const bool sought = _fseeki64(file, offset, SEEK_SET) == 0;
+#else
+  const bool sought = fseeko(file, static_cast<off_t>(offset), SEEK_SET) == 0;
+#endif
+  if (!sought) {
+    std::fclose(file);
+    if (error != nullptr) *error = aipy::fsutil::describeError(path, "定位失败");
+    return false;
+  }
+
+  std::string data;
+  data.reserve(static_cast<std::size_t>(length < 65536 ? length : 65536));
+  char chunk[16 * 1024];
+  long long remaining = length;
+  while (remaining > 0) {
+    const std::size_t want = static_cast<std::size_t>(
+        remaining < static_cast<long long>(sizeof(chunk)) ? remaining : sizeof(chunk));
+    const std::size_t got = std::fread(chunk, 1, want, file);
+    if (got == 0) break;
+    data.append(chunk, got);
+    remaining -= static_cast<long long>(got);
+  }
+  const bool failed = std::ferror(file) != 0;
+  std::fclose(file);
+  if (failed) {
+    if (error != nullptr) *error = aipy::fsutil::describeError(path, "读取中断");
+    return false;
+  }
+  content->swap(data);
+  return true;
+}
+
 bool writeAll(const std::string& path, const std::string& content, bool append,
               std::string* error, bool text, int* errorCode) {
   if (errorCode != nullptr) *errorCode = 0;

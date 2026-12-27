@@ -135,6 +135,29 @@ const wchar_t* pickFamily() {
   return chosen;
 }
 
+// 等宽字体族：代码编辑器用。对齐 VS Code 在 Windows 上的默认字体栈
+// （Consolas, 'Courier New', monospace）；未装 Consolas 时依次尝试常见的
+// 第三方编程字体与 Cascadia，最后兜底界面字体，保证不会画不出字。
+const wchar_t* pickMonoFamily() {
+  static const wchar_t* kCandidates[] = {
+      L"Consolas",      L"Cascadia Mono", L"Cascadia Code",
+      L"JetBrains Mono", L"Fira Code",    L"Source Code Pro",
+      L"Courier New"};
+  static const wchar_t* chosen = nullptr;
+  static bool probed = false;
+  if (probed) return chosen;
+  probed = true;
+  for (const wchar_t* candidate : kCandidates) {
+    Gdiplus::FontFamily family(candidate);
+    if (family.IsAvailable()) {
+      chosen = candidate;
+      return chosen;
+    }
+  }
+  chosen = pickFamily();
+  return chosen;
+}
+
 // 图标字体：Win10 的 "Segoe MDL2 Assets"、Win11 的 "Segoe Fluent Icons"。
 //
 // 为什么不只试一个：Win11 装了 Fluent 也留着 MDL2，而精简版 Win10 可能只有
@@ -294,10 +317,11 @@ Gdiplus::Graphics* measureGraphics() {
 // 每次新建——那时只是慢一点，不会错。
 constexpr std::size_t kFontCacheLimit = 16;
 
-Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
+Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false) {
   struct Entry {
     int pixelSize = 0;
     bool bold = false;
+    bool mono = false;
     Gdiplus::Font* font = nullptr;
   };
   static Entry entries[kFontCacheLimit];
@@ -305,13 +329,14 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
   static std::size_t nextVictim = 0;
 
   for (std::size_t i = 0; i < count; ++i) {
-    if (entries[i].pixelSize == pixelSize && entries[i].bold == bold) {
+    if (entries[i].pixelSize == pixelSize && entries[i].bold == bold &&
+        entries[i].mono == mono) {
       return entries[i].font;
     }
   }
 
   auto* font = new Gdiplus::Font(
-      pickFamily(), static_cast<Gdiplus::REAL>(pixelSize),
+      mono ? pickMonoFamily() : pickFamily(), static_cast<Gdiplus::REAL>(pixelSize),
       bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
       Gdiplus::UnitPixel);
   if (font == nullptr) return nullptr;
@@ -323,6 +348,7 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
   if (count < kFontCacheLimit) {
     entries[count].pixelSize = pixelSize;
     entries[count].bold = bold;
+    entries[count].mono = mono;
     entries[count].font = font;
     ++count;
   } else {
@@ -330,6 +356,7 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold) {
     delete entries[nextVictim].font;
     entries[nextVictim].pixelSize = pixelSize;
     entries[nextVictim].bold = bold;
+    entries[nextVictim].mono = mono;
     entries[nextVictim].font = font;
     nextVictim = (nextVictim + 1) % kFontCacheLimit;
   }
@@ -569,13 +596,13 @@ class GdiplusCanvas : public Canvas {
 
   // ── 编辑类文本：一次排版，多处共用 ──
   // 格式与 native::advanceText / native::runOffsets 同源，见 applyRunFormat 的注释。
-  void drawRun(const std::string& utf8, const Rect& box, Color color,
-               int fontSize, bool bold) override {
+  void drawRunWith(const std::string& utf8, const Rect& box, Color color,
+                   int fontSize, bool bold, bool mono) {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font* font = cachedFont(fontSize, bold);
+    Gdiplus::Font* font = cachedFont(fontSize, bold, mono);
     if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -591,20 +618,31 @@ class GdiplusCanvas : public Canvas {
                           layout, &format, &brush);
   }
 
+  void drawRun(const std::string& utf8, const Rect& box, Color color,
+               int fontSize, bool bold) override {
+    drawRunWith(utf8, box, color, fontSize, bold, false);
+  }
+
+  void drawRunMono(const std::string& utf8, const Rect& box, Color color,
+                   int fontSize, bool bold) override {
+    drawRunWith(utf8, box, color, fontSize, bold, true);
+  }
+
   // 逐字形绘制。每个码点画在自己的整数原点上，所以串长变化不会让前面的字
   // 重新分摊亚像素推进量（见 Canvas::drawRunAt 的注释）。
   //
   // 为什么每个字形仍用同一份 `StringFormat`：`GenericTypographic` 的排版
   // 原点就是 box.left，与 `runOffsets` 的前缀推进量是同一套度量。换成普通
   // `DrawString` 的话每个字会自带 em/6 留白，插入点立刻错位。
-  void drawRunAt(const std::string& utf8, const std::vector<int>& offsets,
-                 int originX, const Rect& box, Color color, int fontSize,
-                 bool bold) override {
+  void drawRunAtWith(const std::string& utf8,
+                     const std::vector<int>& offsets, int originX,
+                     const Rect& box, Color color, int fontSize, bool bold,
+                     bool mono) {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font* font = cachedFont(fontSize, bold);
+    Gdiplus::Font* font = cachedFont(fontSize, bold, mono);
     if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -631,6 +669,19 @@ class GdiplusCanvas : public Canvas {
       at = next;
       ++index;
     }
+  }
+
+  void drawRunAt(const std::string& utf8, const std::vector<int>& offsets,
+                 int originX, const Rect& box, Color color, int fontSize,
+                 bool bold) override {
+    drawRunAtWith(utf8, offsets, originX, box, color, fontSize, bold, false);
+  }
+
+  void drawRunAtMono(const std::string& utf8,
+                     const std::vector<int>& offsets, int originX,
+                     const Rect& box, Color color, int fontSize,
+                     bool bold) override {
+    drawRunAtWith(utf8, offsets, originX, box, color, fontSize, bold, true);
   }
 
   // 用 GDI+ 的默认填充模式（FillModeAlternate，即奇偶规则）：齿轮的中心孔
@@ -1002,6 +1053,12 @@ struct Offscreen {
   void* bits = nullptr;
   int width = 0;
   int height = 0;
+  // 透明窗口专用：先画到 GDI+ 的预乘 ARGB 位图，再把原始字节拷进 DIB。
+  // 未绘制区域 alpha=0 才能让 DWM Acrylic 透出来；直接往 HDC 画会把
+  // alpha 写成 255，DWM 就把纯黑当成不透明内容。
+  Gdiplus::Bitmap* transparentBitmap = nullptr;
+  int transparentWidth = 0;
+  int transparentHeight = 0;
 };
 
 Offscreen* createOffscreen(void* windowHandle) {
@@ -1016,6 +1073,8 @@ Offscreen* createOffscreen(void* windowHandle) {
 
 void destroyOffscreen(Offscreen* offscreen) {
   if (offscreen == nullptr) return;
+  delete offscreen->transparentBitmap;
+  offscreen->transparentBitmap = nullptr;
   if (offscreen->bitmap != nullptr) {
     if (offscreen->memoryDc != nullptr) SelectObject(offscreen->memoryDc, nullptr);
     DeleteObject(offscreen->bitmap);
@@ -1031,6 +1090,10 @@ void resizeOffscreen(Offscreen* offscreen, void* windowHandle, int width,
       offscreen->bitmap != nullptr) {
     return;
   }
+  delete offscreen->transparentBitmap;
+  offscreen->transparentBitmap = nullptr;
+  offscreen->transparentWidth = 0;
+  offscreen->transparentHeight = 0;
   HWND window = static_cast<HWND>(windowHandle);
   HDC screen = GetDC(window);
   if (offscreen->bitmap != nullptr) {
@@ -1059,6 +1122,33 @@ void resizeOffscreen(Offscreen* offscreen, void* windowHandle, int width,
   offscreen->height = height;
 }
 
+namespace {
+
+Gdiplus::Bitmap* ensureTransparentBitmap(Offscreen* offscreen) {
+  if (offscreen->transparentBitmap != nullptr &&
+      offscreen->transparentWidth == offscreen->width &&
+      offscreen->transparentHeight == offscreen->height) {
+    return offscreen->transparentBitmap;
+  }
+  delete offscreen->transparentBitmap;
+  offscreen->transparentBitmap = nullptr;
+  offscreen->transparentWidth = 0;
+  offscreen->transparentHeight = 0;
+  if (offscreen->width <= 0 || offscreen->height <= 0) return nullptr;
+  auto* bitmap = new Gdiplus::Bitmap(offscreen->width, offscreen->height,
+                                     PixelFormat32bppPARGB);
+  if (bitmap == nullptr || bitmap->GetLastStatus() != Gdiplus::Ok) {
+    delete bitmap;
+    return nullptr;
+  }
+  offscreen->transparentBitmap = bitmap;
+  offscreen->transparentWidth = offscreen->width;
+  offscreen->transparentHeight = offscreen->height;
+  return bitmap;
+}
+
+}  // namespace
+
 void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) {
   if (offscreen == nullptr || window == nullptr) return;
   if (offscreen->memoryDc == nullptr || offscreen->bitmap == nullptr) return;
@@ -1072,8 +1162,62 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
   //
   // 为什么整棵树仍然走一遍：每个视图自己 `pushClip`，落在脏区外的图元被
   // 窗口层那一刀切掉。代价是遍历，收益是「不必逐块拆绘制逻辑」。
+  const Rect bounds{0, 0, offscreen->width, offscreen->height};
   const Rect dirty = window->dirtyAreaForPresent();
-  {
+  const Rect box = dirty.isEmpty() ? bounds : dirty.intersect(bounds);
+  if (box.isEmpty()) {
+    window->clearDirtyArea();
+    return;
+  }
+
+  if (window->transparent) {
+    Gdiplus::Bitmap* alpha = ensureTransparentBitmap(offscreen);
+    if (alpha != nullptr) {
+      {
+        Gdiplus::Graphics graphics(alpha);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        if (dirty.isEmpty()) {
+          graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+        } else {
+          graphics.SetClip(Gdiplus::Rect(box.left, box.top, box.width(),
+                                         box.height()));
+          graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+          Gdiplus::SolidBrush clear(Gdiplus::Color(0, 0, 0, 0));
+          graphics.FillRectangle(&clear, box.left, box.top, box.width(),
+                                 box.height());
+          graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+          graphics.ResetClip();
+        }
+        GdiplusCanvas canvas(&graphics);
+        window->paintInto(canvas);
+      }
+      Gdiplus::BitmapData data{};
+      const Gdiplus::Rect lockRect(box.left, box.top, box.width(),
+                                   box.height());
+      if (alpha->LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                          PixelFormat32bppPARGB,
+                          &data) == Gdiplus::Ok) {
+        const auto* source = static_cast<const std::uint8_t*>(data.Scan0);
+        auto* destination = static_cast<std::uint8_t*>(offscreen->bits);
+        const std::size_t rowBytes =
+            static_cast<std::size_t>(box.width()) * 4u;
+        for (int row = 0; row < box.height(); ++row) {
+          const auto* sourceRow =
+              source + static_cast<std::ptrdiff_t>(row) * data.Stride;
+          auto* destinationRow =
+              destination +
+              (static_cast<std::size_t>(box.top + row) *
+                   static_cast<std::size_t>(offscreen->width) +
+               static_cast<std::size_t>(box.left)) *
+                  4u;
+          std::memcpy(destinationRow, sourceRow, rowBytes);
+        }
+        alpha->UnlockBits(&data);
+      }
+    }
+  } else {
     Gdiplus::Graphics graphics(offscreen->memoryDc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     // ── 像素偏移必须设成 Half，否则 1px 线一律糊成两行 ──
@@ -1102,14 +1246,8 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
   HWND handle = static_cast<HWND>(windowHandle);
   HDC windowDc = GetDC(handle);
   if (windowDc != nullptr) {
-    const Rect box = dirty.isEmpty()
-                         ? Rect{0, 0, offscreen->width, offscreen->height}
-                         : dirty.intersect(Rect{0, 0, offscreen->width,
-                                                offscreen->height});
-    if (!box.isEmpty()) {
-      BitBlt(windowDc, box.left, box.top, box.width(), box.height(),
-             offscreen->memoryDc, box.left, box.top, SRCCOPY);
-    }
+    BitBlt(windowDc, box.left, box.top, box.width(), box.height(),
+           offscreen->memoryDc, box.left, box.top, SRCCOPY);
     ReleaseDC(handle, windowDc);
   }
   window->clearDirtyArea();
@@ -1156,14 +1294,14 @@ int lineHeight(int pixelSize, bool bold) {
 // 与 Canvas::drawRun / Canvas::runOffsets 用同一套 StringFormat（见
 // applyRunFormat）。这条同源是「光标落在字与字之间」的唯一保证。
 
-int advanceText(const std::string& utf8, int pixelSize, bool bold) {
+int advanceText(const std::string& utf8, int pixelSize, bool bold, bool mono) {
   if (utf8.empty()) return 0;
   Gdiplus::Graphics* graphics = measureGraphics();
   if (graphics == nullptr) return 0;
   const std::wstring wide = toWide(utf8);
   if (wide.empty()) return 0;
 
-  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  Gdiplus::Font* font = cachedFont(pixelSize, bold, mono);
   if (font == nullptr) return 0;
 
   Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -1203,7 +1341,8 @@ int advanceText(const std::string& utf8, int pixelSize, bool bold) {
 //
 // 代价是每个码点一次 MeasureString（与早先的逐前缀回退路径同代价）。缓存在
 // `Input::caretOffsets()` 里，只在文本/字号变化时重算一次。
-std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold) {
+std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
+                            bool mono) {
   std::vector<int> out;
   if (utf8.empty()) {
     out.push_back(0);
@@ -1214,7 +1353,7 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold) {
   const std::wstring wide = toWide(utf8);
   if (wide.empty()) return out;
 
-  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  Gdiplus::Font* font = cachedFont(pixelSize, bold, mono);
   if (font == nullptr) return out;
 
   Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -1794,8 +1933,8 @@ Size measureText(const std::string&, int pixelSize, bool bold) {
 int lineHeight(int pixelSize, bool) {
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
 }
-int advanceText(const std::string&, int, bool) { return 0; }
-std::vector<int> runOffsets(const std::string&, int, bool) {
+int advanceText(const std::string&, int, bool, bool) { return 0; }
+std::vector<int> runOffsets(const std::string&, int, bool, bool) {
   return std::vector<int>();
 }
 std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }

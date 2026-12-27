@@ -1,0 +1,1858 @@
+"""AgentClient 真实 exe 验收脚本。
+
+默认先打包 dist/AgentClient.exe，再用隔离的 Codex/opencode 夹具启动真实程序，
+覆盖静态资源契约、窗口系统边框/命中、聊天会话、文件树/代码编辑器、模型配置、
+Codex CLI exec/resume/stop 链路与临时目录清理。所有临时文件位于仓库根目录
+``.tmp/agentclient_check_<pid>``，正常结束或失败时都会自动清理。
+"""
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+from PIL import Image
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECT = os.path.dirname(HERE)
+ROOT = os.path.dirname(PROJECT)
+DEFAULT_PCC = os.path.join(ROOT, "AiPy", "build", "pcc.exe")
+DEFAULT_EXE = os.path.join(PROJECT, "dist", "AgentClient.exe")
+ASSETS = os.path.join(PROJECT, "assets")
+WINDOW_W = 1080
+WINDOW_H = 760
+
+EXPECTED_ASSET_FILES = {
+    "images/agentclient.ico",
+    "images/app_icon.png",
+    "images/bg_avatar_file.png",
+    "images/bg_avatar_me.png",
+    "images/icon_chat_menu.svg",
+    "images/icon_file.svg",
+    "images/icon_folder.svg",
+    "images/icon_html.svg",
+    "images/icon_mic.svg",
+    "images/icon_plus.svg",
+    "images/icon_scissors.svg",
+    "images/icon_search.svg",
+    "images/icon_smile.svg",
+    "images/icon_voice.svg",
+    "images/nav_chat.svg",
+    "images/nav_chat_fill.svg",
+    "images/nav_cube.svg",
+    "images/nav_file_fill.svg",
+    "images/nav_model.svg",
+    "images/nav_model_fill.svg",
+    "layouts/chat_row.xml",
+    "layouts/file_tree_row.xml",
+    "layouts/main.xml",
+}
+
+PRIMARY = (46, 124, 246)
+LIST_BG = (230, 230, 232)
+CHAT_BG = (250, 250, 250)
+TEXT_DARK = (25, 25, 26)
+TEXT_MUTED = (159, 159, 166)
+TREE_SELECTED = (219, 234, 254)
+
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_MOUSEWHEEL = 0x020A
+WM_CHAR = 0x0102
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
+WM_CLOSE = 0x0010
+WM_NCHITTEST = 0x0084
+MK_LBUTTON = 0x0001
+GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_EX_LAYERED = 0x00080000
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+HTCLIENT = 1
+HTCAPTION = 2
+HTMAXBUTTON = 9
+HTLEFT = 10
+HTRIGHT = 11
+HTTOP = 12
+HTBOTTOM = 15
+HTBOTTOMLEFT = 16
+HTBOTTOMRIGHT = 17
+VK_CONTROL = 0x11
+VK_A = 0x41
+VK_C = 0x43
+VK_BACK = 0x08
+CF_UNICODETEXT = 13
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class BITMAPINFO(ctypes.Structure):
+    _fields_ = [
+        ("bmiHeader", BITMAPINFOHEADER),
+        ("bmiColors", wintypes.DWORD * 3),
+    ]
+
+
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+kernel32 = ctypes.windll.kernel32
+user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                            ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                wintypes.WPARAM, wintypes.LPARAM]
+user32.SendMessageW.restype = ctypes.c_ssize_t
+user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_uint]
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.PrintWindow.restype = wintypes.BOOL
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.UpdateWindow.argtypes = [wintypes.HWND]
+user32.UpdateWindow.restype = wintypes.BOOL
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.restype = wintypes.UINT
+user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD,
+                               ctypes.c_void_p]
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD,
+                                     wintypes.BOOL]
+user32.AttachThreadInput.restype = wintypes.BOOL
+user32.GetKeyboardState.argtypes = [ctypes.c_char_p]
+user32.GetKeyboardState.restype = wintypes.BOOL
+user32.SetKeyboardState.argtypes = [ctypes.c_char_p]
+user32.SetKeyboardState.restype = wintypes.BOOL
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.OpenClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.argtypes = []
+user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+user32.GetClipboardData.argtypes = [wintypes.UINT]
+user32.GetClipboardData.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+kernel32.GlobalUnlock.restype = wintypes.BOOL
+kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
+kernel32.GetCurrentThreadId.argtypes = []
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int,
+                                         ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT,
+                            wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p,
+                            wintypes.UINT]
+gdi32.GetDIBits.restype = ctypes.c_int
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+
+SCALE = 1.0
+
+
+def s(value):
+    return int(float(value) * SCALE + 0.5)
+
+
+def sp(x, y):
+    return s(x), s(y)
+
+
+def fail(message):
+    print("FAIL: " + message)
+    raise AssertionError(message)
+
+
+def check(condition, message):
+    if not condition:
+        fail(message)
+    print("ok: " + message)
+
+
+def wait_update(seconds=0.32):
+    time.sleep(seconds)
+
+
+def window_rect(hwnd):
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        fail("GetWindowRect 失败")
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def client_geometry(hwnd):
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        fail("GetClientRect 失败")
+    point = wintypes.POINT(0, 0)
+    if not user32.ClientToScreen(hwnd, ctypes.byref(point)):
+        fail("ClientToScreen 失败")
+    width = rect.right - rect.left
+    height = rect.bottom - rect.top
+    return (point.x, point.y, point.x + width, point.y + height), width, height
+
+
+def capture_client(hwnd):
+    """用 PrintWindow 捕获客户区；不依赖桌面合成，也不会写出截图文件。"""
+    wr = window_rect(hwnd)
+    bbox, width, height = client_geometry(hwnd)
+    ww = wr[2] - wr[0]
+    wh = wr[3] - wr[1]
+    if ww <= 0 or wh <= 0:
+        fail("窗口尺寸无效")
+    user32.UpdateWindow(hwnd)
+    time.sleep(0.05)
+    wdc = user32.GetDC(hwnd)
+    mdc = gdi32.CreateCompatibleDC(wdc)
+    bmp = gdi32.CreateCompatibleBitmap(wdc, ww, wh)
+    old = gdi32.SelectObject(mdc, bmp)
+    ok = user32.PrintWindow(hwnd, mdc, 2)
+    bmi = BITMAPINFO()
+    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+    bmi.bmiHeader.biWidth = ww
+    bmi.bmiHeader.biHeight = -wh
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    bmi.bmiHeader.biCompression = 0
+    buf = ctypes.create_string_buffer(ww * wh * 4)
+    lines = gdi32.GetDIBits(mdc, bmp, 0, wh, buf, ctypes.byref(bmi), 0)
+    full = Image.frombuffer("RGBA", (ww, wh), buf.raw, "raw", "BGRA", 0, 1)
+    full = full.convert("RGB")
+    gdi32.SelectObject(mdc, old)
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(mdc)
+    user32.ReleaseDC(hwnd, wdc)
+    if not ok or lines != wh:
+        fail("PrintWindow 捕获失败")
+    dx = bbox[0] - wr[0]
+    dy = bbox[1] - wr[1]
+    return full.crop((dx, dy, dx + width, dy + height)), width, height
+
+
+def find_window(pid, timeout=10.0):
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd, _lparam):
+        proc = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc))
+        if proc.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+            return False
+        return True
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found.clear()
+        user32.EnumWindows(callback, 0)
+        if found:
+            return found[0]
+        time.sleep(0.05)
+    return None
+
+
+def focus_window(hwnd):
+    user32.SetForegroundWindow(hwnd)
+    wait_update(0.15)
+
+
+def post_click(hwnd, x, y):
+    x = int(x)
+    y = int(y)
+    lparam = (y << 16) | (x & 0xFFFF)
+    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+    time.sleep(0.02)
+    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+    time.sleep(0.03)
+    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+    wait_update()
+
+
+def click_design(hwnd, x, y, scale=True):
+    if scale:
+        x, y = sp(x, y)
+    post_click(hwnd, x, y)
+
+
+def type_text(hwnd, text):
+    for ch in text:
+        user32.PostMessageW(hwnd, WM_CHAR, ord(ch), 1)
+        time.sleep(0.015)
+    wait_update(0.22)
+
+
+def key_combo(hwnd, vk_modifier, vk_key):
+    """通过附着目标线程输入队列发送快捷键，适配无前台窗口的自动化环境。"""
+    target_tid = int(user32.GetWindowThreadProcessId(hwnd, None))
+    current_tid = int(kernel32.GetCurrentThreadId())
+    attached = False
+    if target_tid and target_tid != current_tid:
+        attached = bool(
+            user32.AttachThreadInput(current_tid, target_tid, True))
+    state = ctypes.create_string_buffer(256)
+    user32.GetKeyboardState(state)
+    old_modifier = state[vk_modifier]
+    try:
+        state[vk_modifier] = b"\x80"
+        user32.SetKeyboardState(state)
+        user32.SendMessageW(hwnd, WM_KEYDOWN, vk_key, 1)
+        user32.SendMessageW(hwnd, WM_KEYUP, vk_key, 0xC0000001)
+    finally:
+        if attached:
+            state[vk_modifier] = old_modifier
+            user32.SetKeyboardState(state)
+            user32.AttachThreadInput(current_tid, target_tid, False)
+    wait_update(0.25)
+
+
+def press_key(hwnd, vk):
+    user32.SendMessageW(hwnd, WM_KEYDOWN, vk, 1)
+    user32.SendMessageW(hwnd, WM_KEYUP, vk, 0xC0000001)
+    wait_update(0.18)
+
+
+def send_wheel(hwnd, x, y, delta):
+    bx, by = sp(x, y)
+    point = wintypes.POINT(int(bx), int(by))
+    user32.ClientToScreen(hwnd, ctypes.byref(point))
+    lparam = ((point.y & 0xFFFF) << 16) | (point.x & 0xFFFF)
+    wparam = (delta & 0xFFFF) << 16
+    user32.PostMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam)
+    wait_update(0.32)
+
+
+def drag_select(hwnd, x1, y1, x2, y2, steps=8):
+    bx1, by1 = sp(x1, y1)
+    bx2, by2 = sp(x2, y2)
+    lparam = (int(by1) << 16) | (int(bx1) & 0xFFFF)
+    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+    for i in range(1, steps + 1):
+        x = int(bx1 + (bx2 - bx1) * i / steps)
+        y = int(by1 + (by2 - by1) * i / steps)
+        user32.PostMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON,
+                            (y << 16) | (x & 0xFFFF))
+        time.sleep(0.025)
+    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0,
+                        (int(by2) << 16) | (int(bx2) & 0xFFFF))
+    wait_update(0.25)
+
+
+def read_clipboard():
+    opened = False
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.05)
+    if not opened:
+        return None
+    try:
+        if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            return ""
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def send_hit_test_screen(hwnd, x, y):
+    lparam = ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+    return int(user32.SendMessageW(hwnd, WM_NCHITTEST, 0, lparam))
+
+
+def send_hit_test_client(hwnd, x, y):
+    point = wintypes.POINT(int(x), int(y))
+    user32.ClientToScreen(hwnd, ctypes.byref(point))
+    return send_hit_test_screen(hwnd, point.x, point.y)
+
+
+def own_window_at_screen(hwnd, x, y):
+    point = wintypes.POINT(int(x), int(y))
+    return int(user32.WindowFromPoint(point) or 0) == int(hwnd)
+
+
+def color_near(image, xy, expected, tolerance=10):
+    actual = image.getpixel(xy)
+    return (abs(actual[0] - expected[0]) <= tolerance and
+            abs(actual[1] - expected[1]) <= tolerance and
+            abs(actual[2] - expected[2]) <= tolerance)
+
+
+def pixel_diff_count(first, second, box):
+    x0, y0, x1, y1 = box
+    changed = 0
+    for y in range(max(0, y0), min(first.height, y1), 2):
+        for x in range(max(0, x0), min(first.width, x1), 2):
+            a = first.getpixel((x, y))
+            b = second.getpixel((x, y))
+            if abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) > 30:
+                changed += 1
+    return changed
+
+
+def count_color(image, box, expected, tolerance=18):
+    x0, y0, x1, y1 = box
+    total = 0
+    for y in range(max(0, y0), min(image.height, y1)):
+        for x in range(max(0, x0), min(image.width, x1)):
+            pixel = image.getpixel((x, y))
+            if (abs(pixel[0] - expected[0]) <= tolerance and
+                    abs(pixel[1] - expected[1]) <= tolerance and
+                    abs(pixel[2] - expected[2]) <= tolerance):
+                total += 1
+    return total
+
+
+def count_predicate(image, box, predicate):
+    x0, y0, x1, y1 = box
+    total = 0
+    for y in range(max(0, y0), min(image.height, y1)):
+        for x in range(max(0, x0), min(image.width, x1)):
+            if predicate(*image.getpixel((x, y))):
+                total += 1
+    return total
+
+
+def pixel_centroid_x(image, box, predicate):
+    x0, y0, x1, y1 = box
+    total = 0
+    weighted = 0
+    for y in range(max(0, y0), min(image.height, y1)):
+        for x in range(max(0, x0), min(image.width, x1)):
+            if predicate(*image.getpixel((x, y))):
+                total += 1
+                weighted += x
+    if total == 0:
+        return None
+    return weighted / float(total)
+
+
+# === STATIC CHECKS ===
+
+def asset_files():
+    names = set()
+    for base, _dirs, files in os.walk(ASSETS):
+        for name in files:
+            rel = os.path.relpath(os.path.join(base, name), ASSETS)
+            names.add(rel.replace("\\", "/"))
+    return names
+
+
+def expected_resources():
+    names = []
+    for rel in asset_files():
+        stem, _ext = os.path.splitext(rel)
+        names.append(stem)
+    return sorted(names)
+
+
+def read_text(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def check_assets_and_contract():
+    actual = asset_files()
+    check(actual == EXPECTED_ASSET_FILES,
+          "assets/images 与布局资源完整且无冗余旧图")
+
+    used_text = (read_text(os.path.join(PROJECT, "src", "main.py")) + "\n" +
+                 read_text(os.path.join(ASSETS, "layouts", "main.xml")) + "\n" +
+                 read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml")) + "\n" +
+                 read_text(os.path.join(ASSETS, "layouts", "chat_row.xml")) + "\n" +
+                 read_text(os.path.join(PROJECT, "build_dist.py")))
+    unused = []
+    for rel in sorted(actual):
+        if rel.startswith("images/") and os.path.basename(rel) not in used_text:
+            unused.append(rel)
+    check(not unused, "没有未被引用的图片资源" +
+          ("" if not unused else "：" + ", ".join(unused)))
+
+    pngs = sorted(name for name in actual
+                  if name.startswith("images/") and name.endswith(".png"))
+    check(pngs == ["images/app_icon.png", "images/bg_avatar_file.png",
+                   "images/bg_avatar_me.png"],
+          "仅保留应用图标与头像位图，功能图标全部为 SVG")
+    svgs = sorted(name for name in actual if name.endswith(".svg"))
+    check(len(svgs) >= 11 and all("<svg" in read_text(os.path.join(ASSETS, name))
+                                  for name in svgs),
+          "所有功能图标均为可缩放 SVG")
+
+    icon = Image.open(os.path.join(ASSETS, "images", "app_icon.png")).convert("RGBA")
+    r, g, b, a = icon.getpixel((128, 24))
+    check(a > 200 and b > r + 120 and b > g + 60,
+          "logo 主色为蓝色而非绿色")
+    nav_chat = read_text(os.path.join(ASSETS, "images", "nav_chat.svg"))
+    nav_file_fill = read_text(os.path.join(ASSETS, "images", "nav_file_fill.svg"))
+    nav_model = read_text(os.path.join(ASSETS, "images", "nav_model.svg"))
+    check("fill=\"none\"" in nav_chat and "fill=\"none\"" in nav_model,
+          "未选中侧栏图标为空心描边")
+    check("fill=\"currentColor\"" in nav_file_fill and
+          "stroke=\"currentColor\"" in nav_file_fill,
+          "选中态图标填充时保留同色描边")
+
+    main_xml = read_text(os.path.join(ASSETS, "layouts", "main.xml"))
+    chat_row_xml = read_text(os.path.join(ASSETS, "layouts", "chat_row.xml"))
+    tree_row_xml = read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml"))
+    main_py = read_text(os.path.join(PROJECT, "src", "main.py"))
+    codex_py = read_text(os.path.join(PROJECT, "src", "codex_data.py"))
+
+    check("ListView id=\"chatList\"" in main_xml and
+          "TreeView id=\"fileTree\"" in main_xml and
+          "CodeEditor id=\"codeEditor\"" in main_xml,
+          "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
+    tree_decl = main_xml.split("id=\"fileTree\"", 1)[1].split("/>", 1)[0]
+    check("row_height=\"20\"" in tree_decl and "pad_x=\"8\"" in tree_decl and
+          "indent=\"6\"" in tree_decl and "font_size=\"12\"" in tree_decl,
+          "文件树行高 20、左右 padding 8、缩进 6")
+    check("id=\"projectSwitch\"" in main_xml and
+          "icon=\"chevron-down\"" in main_xml and
+          "visible=\"false\"" in main_xml.split("id=\"projectSwitch\"", 1)[1].split("/>", 1)[0],
+          "文件模式顶部有默认隐藏的项目切换按钮")
+    check(main_xml.index("id=\"navFile\"") <
+          main_xml.index("id=\"navChat\"") <
+          main_xml.index("id=\"navModel\""),
+          "左侧导航顺序为文件、会话、模型")
+    check("id=\"navSettings\"" in main_xml and
+          "icon=\"settings\"" in main_xml and
+          "background=\"transparent\"" in
+          main_xml.split("id=\"navSettings\"", 1)[1].split("/>", 1)[0],
+          "设置按钮使用无背景的系统图标")
+    check("id=\"navContacts\"" not in main_xml and
+          "id=\"navDiscover\"" not in main_xml and
+          "id=\"navPin\"" not in main_xml and
+          "role=\"pin\"" not in main_xml,
+          "侧栏没有多余的旧导航项或钉子按钮")
+    check("role=\"minimize\"" in main_xml and "role=\"maximize\"" in main_xml and
+          "role=\"close\"" in main_xml,
+          "右上角三按钮使用 AiPy 系统窗口角色")
+    check("hover_background=\"#B3A6A6A6\"" in main_xml and
+          "hover_background=\"#CCC42B1C\"" in main_xml,
+          "标题栏按钮 hover 使用半透明灰色/红色过渡")
+    check("dragable=\"true\"" in
+          main_xml.split("id=\"titleBar\"", 1)[1].split(">", 1)[0] and
+          "dragable=\"true\"" in main_xml.split("id=\"sidebarDrag\"", 1)[1].split("/>", 1)[0],
+          "顶部标题栏与左侧栏保留系统拖动命中")
+    check("rowTitle" in chat_row_xml and "rowPreview" in chat_row_xml and
+          "rowTime" not in chat_row_xml and "avatar" not in chat_row_xml.lower(),
+          "会话行仅显示标题与最近用户消息，无头像、无时间")
+    check("id=\"treeIcon\"" in tree_row_xml and "id=\"treeLabel\"" in tree_row_xml,
+          "文件树行包含矢量文件图标与名称")
+
+    editor_decl = main_xml.split("id=\"codeEditor\"", 1)[1].split("/>", 1)[0]
+    check("background=\"transparent\"" in editor_decl and
+          "border_width=\"0\"" in editor_decl and
+          "line_height=\"0\"" in editor_decl and
+          "font_size=\"14\"" in editor_decl,
+          "代码编辑器无卡片边框、14px 编程字体、默认贴合行高")
+    check("header_h" not in main_py and "文件信息直接排在" not in main_py and
+          "p.fill_rect(x, body_y, w, body_h - 8, edit_bg)" in main_py,
+          "文件预览无标题/大小栏，正文直接铺满右侧区域")
+    check("self.code_editor.line_height = 0" in main_py and
+          "self.code_editor.font_size = _px(14)" in main_py and
+          "self.code_editor.width = _px(geo[\"w\"])" in main_py and
+          "self.code_editor.height = _px(state[\"view_h\"])" in main_py,
+          "代码编辑器始终铺满右侧预览区并保持 1 倍字号")
+    check("_copy_pill_rect" not in main_py and "复制按钮" not in main_py,
+          "选中文字后不显示浮动复制按钮")
+    check("sy - 3" in main_py and "line[\"h\"] + 6" in main_py and
+          "cursor = \"text\"" in main_py,
+          "选区上下有留白，可选区域使用编辑型光标")
+    check("self.code_editor.background = \"transparent\"" in main_py and
+          "self.code_editor.border_width = 0" in main_py,
+          "代码编辑器本体透明无边框，由主题底色铺满")
+
+    check("CHROME_BG = \"#8CFBF8F8\"" in main_py and
+          "HOVER_BG = \"#33A6A6A6\"" in main_py and
+          "PRIMARY = \"#2E7CF6\"" in main_py,
+          "亚克力主色为 #FBF8F8/55%，hover 为半透明灰，主色为蓝")
+    check("self.win.background = CHROME_BG" in main_py and
+          "self.win.transparent = True" in main_py and
+          "self.win.system_frame = False" in main_py,
+          "内容透明交给 AiPy/DWM，系统边框保持启用")
+    for token in ("WM_NCHITTEST", "HTTOP", "HTLEFT", "SetCapture", "WM_SIZING"):
+        check(token not in main_py,
+              "未手写窗口边界拉伸逻辑（无 %s）" % token)
+    check("self.file_tree.row_height = _px(20)" in main_py and
+          "self.file_tree.pad_x = _px(8)" in main_py and
+          "self.file_tree.indent = _px(6)" in main_py and
+          "self.file_tree.dir_suffix = \"/\"" in main_py and
+          "self.file_tree.toggle_on_press = True" in main_py,
+          "文件树运行时属性与布局收紧配置一致")
+    check("icon.visible = not node[\"dir\"]" in main_py,
+          "目录行隐藏文件夹图标，由折叠尖括号充当目录图标")
+    check("def _compact_dir" in codex_py and "labels.append" in codex_py,
+          "文件树支持单目录链自动压缩为单节点")
+    check("以文本形式打开" in main_py and "以十六进制形式打开" in main_py and
+          "该文件格式不支持直接预览" in main_py,
+          "不支持格式提供文本/十六进制两种打开方式")
+    check("self.code_editor.read_only = True" in main_py and
+          "self.code_editor.line_numbers = False" in main_py and
+          "self.code_editor.language = _editor_language(node[\"name\"])" in main_py,
+          "文本/十六进制预览均为只读，十六进制隐藏行号，文本按后缀高亮")
+    check("def _theme_config_path" in main_py and
+          "self.code_editor.set_highlight(name, rules)" in main_py and
+          "self.code_editor.highlight_colors = colors" in main_py,
+          "支持 theme.json 覆盖全局配色与自定义语言高亮")
+    check("self.codex.start_run(cwd, msg, session_id, choice, \"run\")" in main_py and
+          "self.codex.stop_run(run)" in main_py and
+          "self.codex.cleanup_run(run)" in main_py,
+          "聊天输入接入真实 Codex CLI，可启动、停止并清理运行目录")
+
+    ignore = read_text(os.path.join(ROOT, ".gitignore"))
+    check(".tmp/" in ignore and ".tmp_*/" in ignore and ".tmp_*" in ignore,
+          ".gitignore 已忽略 .tmp 临时截图/探针目录")
+    if os.path.isdir(os.path.join(ROOT, ".git")):
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q",
+             os.path.join(ROOT, ".tmp", "probe.tmp")],
+            cwd=ROOT)
+        check(ignored.returncode == 0, "git check-ignore 确认 .tmp 内容不会误提交")
+
+
+def check_resources(pcc, exe):
+    listed = subprocess.run(
+        [pcc, "--resources", exe], capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
+    if listed.returncode != 0:
+        fail("pcc --resources 失败: " + listed.stderr.strip())
+    got = set()
+    for line in listed.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            got.add(parts[0])
+    wanted = set(expected_resources())
+    check(got == wanted,
+          "打包资源与 assets 完全一致" +
+          ("" if got == wanted else
+           "，缺 " + ",".join(sorted(wanted - got)) +
+           "，多 " + ",".join(sorted(got - wanted))))
+
+
+# === FIXTURE ===
+
+def write_bytes(path, data):
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
+def write_text(path, text):
+    write_bytes(path, text.encode("utf-8"))
+
+
+def write_json(path, data):
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def write_jsonl(path, rows):
+    text = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n"
+    write_text(path, text)
+
+
+def rollout_rows(session_id, cwd, timestamp, messages):
+    rows = [{
+        "timestamp": timestamp,
+        "type": "session_meta",
+        "payload": {
+            "session_id": session_id,
+            "cwd": cwd,
+            "timestamp": timestamp,
+            "thread_source": "user",
+            "originator": "codex-tui",
+            "instructions": "fixture",
+        },
+    }]
+    for role, text in messages:
+        kind = "input_text" if role == "user" else "output_text"
+        rows.append({
+            "timestamp": timestamp,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [{"type": kind, "text": text}],
+            },
+        })
+    return rows
+
+
+def prepare_fixture():
+    root = os.path.join(ROOT, ".tmp", "agentclient_check_%d" % os.getpid())
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+    os.makedirs(root)
+    codex_home = os.path.join(root, "codex")
+    temp_dir = os.path.join(root, "temp")
+    data_dir = os.path.join(root, "data")
+    fakebin = os.path.join(root, "fakebin")
+    workspace = os.path.join(root, "workspace")
+    alpha = os.path.join(workspace, "alpha")
+    beta = os.path.join(workspace, "beta")
+    for folder in (codex_home, temp_dir, data_dir, fakebin, alpha, beta):
+        os.makedirs(folder, exist_ok=True)
+
+    beta_messages = []
+    for index in range(1, 11):
+        beta_messages.append((
+            "user",
+            "BETA_%02d 请检查 %s 模块的构建、日志与异常处理，确保输出稳定。" %
+            (index, "alpha" if index % 2 == 0 else "beta")))
+        beta_messages.append((
+            "assistant",
+            "BETA_REPLY_%02d 已检查模块并给出重构建议，包含长文本换行测试：" %
+            index + "detail-" * 8))
+    beta_messages.append(("user", "BETA_COPY_MARKER 最终确认"))
+    beta_messages.append(("assistant", "BETA_FINAL_REPLY 已经完成全部检查。"))
+    alpha_messages = [
+        ("user", "ALPHA_COPY_MARKER 检查 alpha 的构建脚本"),
+        ("assistant", "ALPHA_REPLY 构建脚本正常。"),
+    ]
+    date_dir = os.path.join(codex_home, "sessions", "2026", "12", "27")
+    os.makedirs(date_dir, exist_ok=True)
+    beta_rollout = os.path.join(
+        date_dir, "rollout-2026-12-27T11-00-00-sess-beta.jsonl")
+    alpha_rollout = os.path.join(
+        date_dir, "rollout-2026-12-27T10-00-00-sess-alpha.jsonl")
+    write_jsonl(beta_rollout, rollout_rows(
+        "sess-beta", beta, "2026-12-27T11:00:00Z", beta_messages))
+    write_jsonl(alpha_rollout, rollout_rows(
+        "sess-alpha", alpha, "2026-12-27T10:00:00Z", alpha_messages))
+    write_jsonl(os.path.join(codex_home, "session_index.jsonl"), [
+        {"id": "sess-beta", "thread_name": "Beta 项目会话",
+         "updated_at": "2026-12-27T11:00:00Z"},
+        {"id": "sess-alpha", "thread_name": "Alpha 项目会话",
+         "updated_at": "2026-12-27T10:00:00Z"},
+    ])
+    write_jsonl(os.path.join(codex_home, "history.jsonl"), [
+        {"session_id": "sess-beta", "text": "帮我重构 beta 的入口"},
+        {"session_id": "sess-alpha", "text": "检查 alpha 的构建脚本"},
+    ])
+
+    main_py_lines = [
+        "\"\"\"PYTHON_COPY_MARKER demo module\"\"\"",
+        "import os",
+        "from pathlib import Path",
+        "",
+        "# PYTHON_GREEN_COMMENT",
+        "class DemoService:",
+        "    def run(self, value: int) -> str:",
+        "        text = \"hello-python-string\"",
+        "        count = 42",
+        "        if value > 0:",
+        "            return text",
+        "        return \"fallback\"",
+        "",
+    ]
+    main_py_lines.extend("# filler line %04d" % i for i in range(1200))
+    write_text(os.path.join(beta, "src", "main.py"),
+               "\n".join(main_py_lines) + "\n")
+    write_text(os.path.join(beta, "src", "util.ts"), "\n".join([
+        "// TS_GREEN_COMMENT",
+        "export interface DemoItem { id: number; name: string }",
+        "export const demoValue: string = \"hello-typescript\";",
+        "export function runDemo(item: DemoItem): number {",
+        "  if (item.id > 0) { return item.id; }",
+        "  return 7;",
+        "}",
+    ]) + "\n")
+    write_text(os.path.join(beta, "src", "app.go"), "\n".join([
+        "// GO_GREEN_COMMENT",
+        "package main",
+        "import \"fmt\"",
+        "func main() {",
+        "    value := 42",
+        "    text := \"hello-go\"",
+        "    if value > 0 { fmt.Println(text) }",
+        "}",
+    ]) + "\n")
+    write_text(os.path.join(beta, "src", "sample.html"), "\n".join([
+        "<!-- HTML_GREEN_COMMENT -->",
+        "<!DOCTYPE html>",
+        "<html lang=\"zh-CN\">",
+        "<body class=\"page\">",
+        "  <h1 id=\"title\">HTML_SAMPLE</h1>",
+        "  <script>const count = 42;</script>",
+        "</body>",
+        "</html>",
+    ]) + "\n")
+    write_text(os.path.join(beta, "welcome.md"),
+               "# Welcome\n\nMARKDOWN_COPY_MARKER\n")
+    write_text(os.path.join(beta, "chain", "one", "two", "three", "deep.txt"),
+               "DEEP_CHAIN_FILE_CONTENT\n")
+    write_text(os.path.join(beta, "assets", "logo.svg"),
+               "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n")
+    binary = bytes([0, 1, 2, 3, 0x5B, 0x42, 0x49, 0x4E, 0x41, 0x52, 0x59,
+                    0x5D, 0x7F, 0xFF]) + b"A" * 32
+    write_bytes(os.path.join(beta, "sample.bin"), binary)
+
+    write_text(os.path.join(alpha, "README.md"), "# Alpha\n")
+    write_text(os.path.join(alpha, "docs", "guide.md"), "# Guide\n")
+    write_text(os.path.join(alpha, "server.rs"),
+               "fn main() { println!(\"alpha\"); }\n")
+
+    opencode_path = os.path.join(root, "opencode.json")
+    write_json(opencode_path, {
+        "provider": {
+            "fake": {
+                "name": "Fake OpenCode",
+                "options": {
+                    "baseURL": "https://example.invalid/v1",
+                    "apiKey": "sk-dummy-secret-123456",
+                },
+                "models": {
+                    "fake-model": {
+                        "name": "Fake Model",
+                        "limit": {"context": 64000, "output": 8000},
+                    }
+                },
+            }
+        }
+    })
+
+    fake_codex = os.path.join(fakebin, "fake_codex.py")
+    write_text(fake_codex, r'''import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+mode = "slow" if "FAKE_SLOW_STOP" in prompt else "ok"
+profile_name = ""
+for i, value in enumerate(args):
+    if value == "-p" and i + 1 < len(args):
+        profile_name = args[i + 1]
+profile_text = ""
+codex_home = os.environ.get("CODEX_HOME", "")
+if profile_name:
+    path = os.path.join(codex_home, profile_name + ".config.toml")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            profile_text = handle.read()
+    except Exception:
+        profile_text = ""
+thread_id = "fake-new-thread"
+if "resume" in args and len(args) >= 2:
+    thread_id = args[-2]
+entry = {
+    "pid": os.getpid(),
+    "mode": mode,
+    "cwd": os.getcwd(),
+    "args": args,
+    "prompt": prompt.strip(),
+    "profile_name": profile_name,
+    "profile_text": profile_text,
+}
+log_path = os.environ.get("FAKE_CODEX_LOG", "")
+if log_path:
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+print(json.dumps({"type": "thread.started", "thread_id": thread_id}), flush=True)
+if mode == "slow":
+    time.sleep(60)
+    sys.exit(0)
+answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
+print(json.dumps({
+    "type": "item.completed",
+    "item": {"id": "fake-msg", "type": "agent_message", "text": answer},
+}), flush=True)
+''')
+    codex_cmd = os.path.join(fakebin, "codex.cmd")
+    write_text(codex_cmd,
+               '@echo off\r\n"%s" "%s" %%*\r\n' %
+               (sys.executable, fake_codex))
+    return {
+        "root": root,
+        "codex_home": codex_home,
+        "temp_dir": temp_dir,
+        "data_dir": data_dir,
+        "fakebin": fakebin,
+        "opencode": opencode_path,
+        "fake_log": os.path.join(root, "fake_codex.jsonl"),
+        "alpha": alpha,
+        "beta": beta,
+    }
+
+
+# === RUNTIME CHECKS ===
+
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+def rect(x0, y0, x1, y1):
+    return s(x0), s(y0), s(x1), s(y1)
+
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except Exception:
+        return None
+
+
+def fake_entries(fixture):
+    path = fixture["fake_log"]
+    if not os.path.isfile(path):
+        return []
+    entries = []
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line == "":
+                    continue
+                try:
+                    entries.append(json.loads(line))
+                except Exception:
+                    pass
+    except Exception:
+        return []
+    return entries
+
+
+def wait_for(predicate, label, timeout=10.0, interval=0.1):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(interval)
+    fail("等待超时：" + label)
+
+
+def wait_fake(fixture, prompt_marker, timeout=10.0):
+    def find():
+        for entry in fake_entries(fixture):
+            if prompt_marker in str(entry.get("prompt", "")):
+                return entry
+        return None
+    return wait_for(find, "fake codex: " + prompt_marker, timeout=timeout)
+
+
+def runs_are_clean(fixture):
+    runs = os.path.join(fixture["temp_dir"], "runs")
+    if os.path.isdir(runs):
+        for name in os.listdir(runs):
+            if os.path.isdir(os.path.join(runs, name)):
+                return False
+    for name in os.listdir(fixture["codex_home"]):
+        if name.startswith("agentclient-") and name.endswith(".config.toml"):
+            return False
+    return True
+
+
+def wait_runs_clean(fixture, timeout=10.0):
+    return wait_for(lambda: runs_are_clean(fixture), "运行目录与临时 profile 清理",
+                    timeout=timeout, interval=0.12)
+
+
+def process_alive(pid):
+    handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, int(pid))
+    if not handle:
+        return False
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) == 258
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def model_store_path(fixture):
+    return os.path.join(fixture["data_dir"], "models.json")
+
+
+def provider_by_id(store, provider_id):
+    if not isinstance(store, dict):
+        return None
+    for provider in store.get("providers", []):
+        if provider.get("id", "") == provider_id:
+            return provider
+    return None
+
+
+def check_window_features(hwnd):
+    style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE)) & 0xFFFFFFFF
+    ex_style = int(user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+    check(not (ex_style & WS_EX_LAYERED),
+          "未使用 WS_EX_LAYERED，内容透明不改写窗口样式")
+    check(bool(style & WS_THICKFRAME), "保留系统可缩放边框 WS_THICKFRAME")
+    check(bool(style & WS_CAPTION), "保留 AiPy 隐藏标题栏样式 WS_CAPTION")
+
+    wr = window_rect(hwnd)
+    bbox, _width, _height = client_geometry(hwnd)
+    check(wr[1] == bbox[1], "客户区顶部与窗口顶部齐平，无残留系统标题栏")
+    check(wr[0] < bbox[0] and wr[2] > bbox[2] and wr[3] > bbox[3],
+          "左/右/下系统边框仍存在")
+    mid_x = (wr[0] + wr[2]) // 2
+    mid_y = (wr[1] + wr[3]) // 2
+
+    check(send_hit_test_client(hwnd, *sp(400, 3)) == HTTOP,
+          "顶部 3px 命中 HTTOP（AiPy 自带缩放带）")
+    check(send_hit_test_client(hwnd, *sp(400, 12)) == HTCAPTION,
+          "顶部标题栏命中 HTCAPTION，可拖动")
+    check(send_hit_test_client(hwnd, *sp(30, 300)) == HTCAPTION,
+          "左侧栏空白区命中 HTCAPTION，可拖动")
+    check(send_hit_test_client(hwnd, *sp(30, 112)) == HTCLIENT,
+          "文件导航按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(30, 160)) == HTCLIENT,
+          "会话导航按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(30, 208)) == HTCLIENT,
+          "模型导航按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(30, 730)) == HTCLIENT,
+          "设置按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(620, 10)) == HTCAPTION,
+          "标题栏中部（无钉子按钮）命中 HTCAPTION")
+    check(send_hit_test_client(hwnd, *sp(968, 10)) == HTCLIENT,
+          "最小化按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(1012, 10)) == HTMAXBUTTON,
+          "最大化按钮命中 HTMAXBUTTON")
+    check(send_hit_test_client(hwnd, *sp(1057, 10)) == HTCLIENT,
+          "关闭按钮命中 HTCLIENT")
+
+    check(send_hit_test_screen(hwnd, wr[0], mid_y) == HTLEFT,
+          "左侧系统边框命中 HTLEFT")
+    check(send_hit_test_screen(hwnd, wr[2] - 1, mid_y) == HTRIGHT,
+          "右侧系统边框命中 HTRIGHT")
+    check(send_hit_test_screen(hwnd, mid_x, wr[3] - 1) == HTBOTTOM,
+          "下侧系统边框命中 HTBOTTOM")
+    check(send_hit_test_screen(hwnd, wr[0], wr[3] - 1) == HTBOTTOMLEFT,
+          "左下角命中 HTBOTTOMLEFT")
+    check(send_hit_test_screen(hwnd, wr[2] - 1, wr[3] - 1) == HTBOTTOMRIGHT,
+          "右下角命中 HTBOTTOMRIGHT")
+
+    initial = window_rect(hwnd)
+    user32.SetWindowPos(hwnd, 0, initial[0], 0, 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_update(0.25)
+    top_wr = window_rect(hwnd)
+    check(top_wr[1] == 0, "窗口可贴紧屏幕顶部")
+    check(send_hit_test_screen(hwnd, mid_x, 0) == HTTOP,
+          "贴紧顶部时最外沿仍命中 HTTOP")
+    check(own_window_at_screen(hwnd, mid_x, 0),
+          "贴紧顶部时 WindowFromPoint 命中自身，可接收鼠标")
+    user32.SetWindowPos(hwnd, 0, initial[0], initial[1],
+                        initial[2] - initial[0], initial[3] - initial[1],
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_update(0.25)
+
+
+def check_initial_chat(hwnd):
+    image, width, height = capture_client(hwnd)
+    check(width == s(WINDOW_W) and height == s(WINDOW_H),
+          "客户区默认放大为 1080x760（控件仍 1 倍设计尺寸）")
+    check(color_near(image, sp(65, 112), PRIMARY, 8),
+          "首屏第一行会话选中态为主题蓝")
+    check(color_near(image, sp(65, 177), LIST_BG, 8),
+          "首屏第二行会话为未选中列表底色")
+    check(color_near(image, sp(65, 250), LIST_BG, 8),
+          "会话列表只有两行，第三行区域为空")
+    check(color_near(image, sp(350, 290), CHAT_BG, 6),
+          "右侧聊天内容区保持不透明")
+    check(color_near(image, sp(150, 55), (247, 247, 248), 8),
+          "会话模式顶部显示搜索框")
+    check(color_near(image, sp(1020, 716), (237, 237, 237), 8),
+          "空输入时发送按钮为禁用灰")
+
+    selected_title = count_predicate(
+        image, rect(74, 85, 306, 109),
+        lambda r, g, b: r > 190 and g > 215 and b > 225)
+    selected_preview = count_predicate(
+        image, rect(74, 110, 306, 131),
+        lambda r, g, b: r > 150 and g > 180 and b > 220)
+    row2_title = count_predicate(
+        image, rect(74, 141, 306, 165),
+        lambda r, g, b: r < 110 and g < 110 and b < 110)
+    row2_preview = count_predicate(
+        image, rect(74, 166, 306, 186),
+        lambda r, g, b: 110 <= r <= 200 and 110 <= g <= 200 and 110 <= b <= 205)
+    check(selected_title > 10 and selected_preview > 5 and
+          row2_title > 10 and row2_preview > 5,
+          "会话行第一行标题、第二行最近用户消息清晰可见")
+    row_avatar_blue = count_predicate(
+        image, rect(62, 82, 72, 134),
+        lambda r, g, b: abs(r - PRIMARY[0]) <= 12 and
+        abs(g - PRIMARY[1]) <= 12 and abs(b - PRIMARY[2]) <= 12)
+    check(row_avatar_blue > 60, "会话行左侧无头像，直接铺满选中底色")
+
+    blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
+    neutral = lambda r, g, b: (abs(r - g) <= 10 and abs(g - b) <= 10 and
+                               max(r, g, b) <= 105 and min(r, g, b) >= 25)
+    chat_box = rect(10, 139, 50, 184)
+    file_box = rect(10, 91, 50, 136)
+    model_box = rect(10, 187, 50, 232)
+    settings_box = rect(8, 714, 52, 746)
+    check(count_predicate(image, chat_box, blue) >= 80,
+          "从左到右：会话图标选中时蓝色实心填充")
+    check(count_predicate(image, file_box, neutral) >= 20 and
+          not neutral(*image.getpixel(sp(30, 112))),
+          "文件图标未选中时为空心中性灰描边")
+    check(count_predicate(image, model_box, neutral) >= 20 and
+          not neutral(*image.getpixel(sp(30, 208))),
+          "模型图标未选中时为空心中性灰描边")
+    check(count_predicate(image, settings_box, neutral) >= 20,
+          "设置按钮只显示中性灰矢量图标，无背景卡片")
+    chat_cx = pixel_centroid_x(image, chat_box, blue)
+    file_cx = pixel_centroid_x(image, file_box, neutral)
+    settings_cx = pixel_centroid_x(image, settings_box, neutral)
+    check(chat_cx is not None and abs(chat_cx - s(30)) <= 2.5 * SCALE,
+          "会话图标水平居中")
+    check(file_cx is not None and abs(file_cx - s(30)) <= 2.5 * SCALE,
+          "文件图标水平居中")
+    check(settings_cx is not None and abs(settings_cx - s(30)) <= 2.5 * SCALE,
+          "设置图标水平居中")
+
+    soft_bubbles = count_color(image, rect(317, 80, 1076, 596),
+                               (184, 215, 255), 24)
+    check(soft_bubbles > 100, "聊天区加载真实 Codex 会话消息与蓝色气泡")
+    check(count_predicate(image, rect(12, 42, 48, 78),
+                          lambda r, g, b: max(r, g, b) - min(r, g, b) > 20) > 100,
+          "左上角品牌 logo 已加载")
+    return image
+
+
+def check_chat_interactions(hwnd):
+    focus_window(hwnd)
+    before = capture_client(hwnd)[0]
+    click_design(hwnd, 150, 164)
+    second = capture_client(hwnd)[0]
+    check(color_near(second, sp(65, 164), PRIMARY, 8),
+          "点击第二行列表项：第二会话显示主题蓝选中态")
+    check(color_near(second, sp(65, 108), LIST_BG, 8),
+          "切换会话后首行取消选中")
+    check(pixel_diff_count(before, second, rect(317, 80, 1076, 596)) > 120,
+          "切换会话后聊天正文同步更新")
+
+    click_design(hwnd, 700, 150)
+    wait_update(0.15)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    selected = capture_client(hwnd)[0]
+    check(pixel_diff_count(second, selected, rect(317, 80, 1076, 596)) > 80,
+          "聊天正文 Ctrl+A 显示蓝色选区")
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    text = read_clipboard()
+    check(text is not None and "ALPHA_COPY_MARKER" in text and
+          "ALPHA_REPLY" in text,
+          "聊天正文 Ctrl+C 可复制完整选中文本")
+
+    click_design(hwnd, 150, 108)
+    wait_update(2.0)  # 等复制成功的 Toast 自动消失，避免干扰滚动前后比较
+    beta_img = capture_client(hwnd)[0]
+    send_wheel(hwnd, 700, 300, 120)
+    scrolled = capture_client(hwnd)[0]
+    check(pixel_diff_count(beta_img, scrolled, rect(317, 80, 1076, 596)) > 80,
+          "长聊天记录支持滚轮向上滚动")
+    send_wheel(hwnd, 700, 300, -120)
+    restored = capture_client(hwnd)[0]
+    check(pixel_diff_count(beta_img, restored, rect(317, 80, 1076, 596)) < 200,
+          "滚轮向下可回到聊天底部")
+
+    click_design(hwnd, 150, 55)
+    type_text(hwnd, "Alpha")
+    searched = capture_client(hwnd)[0]
+    check(not color_near(searched, sp(65, 108), PRIMARY, 15) and
+          not color_near(searched, sp(65, 164), PRIMARY, 15),
+          "搜索过滤后只保留匹配会话且不保留旧选中行")
+    check(pixel_diff_count(restored, searched, rect(60, 80, 316, 300)) > 80,
+          "搜索输入实时重绑会话列表")
+    click_design(hwnd, 150, 55)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    press_key(hwnd, VK_BACK)
+    cleared = capture_client(hwnd)[0]
+    check(color_near(cleared, sp(65, 108), PRIMARY, 8),
+          "清空搜索后恢复两行会话及当前选中态")
+
+    click_design(hwnd, 290, 56)
+    fresh = capture_client(hwnd)[0]
+    check(not color_near(fresh, sp(65, 108), PRIMARY, 15) and
+          not color_near(fresh, sp(65, 164), PRIMARY, 15),
+          "点击加号新建 Codex 会话，列表取消选中")
+    click_design(hwnd, 150, 108)
+
+    click_design(hwnd, 346, 727)
+    active = capture_client(hwnd)[0]
+    check(color_near(active, sp(1020, 716), PRIMARY, 10),
+          "工具栏表情插入内容后发送按钮变为主题蓝")
+    click_design(hwnd, 461, 727)
+    cleared_composer = capture_client(hwnd)[0]
+    check(color_near(cleared_composer, sp(1020, 716), (237, 237, 237), 10),
+          "工具栏剪切清空输入后发送按钮恢复禁用灰")
+
+
+# === MODEL & CODEX CHECKS ===
+
+def check_model_page(hwnd, fixture):
+    focus_window(hwnd)
+    store_path = model_store_path(fixture)
+    store = wait_for(lambda: read_json(store_path),
+                     "启动时自动导入 opencode 配置")
+    provider = provider_by_id(store, "fake")
+    check(provider is not None and len(provider.get("models", [])) == 1 and
+          provider["models"][0].get("id") == "fake-model",
+          "启动时从 opencode.json 自动导入 Provider 与模型")
+    check(store.get("current_provider", "") == "" and
+          store.get("current_model", "") == "",
+          "首次导入不擅自覆盖当前模型")
+
+    click_design(hwnd, 30, 208)
+    image = capture_client(hwnd)[0]
+    blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
+    neutral = lambda r, g, b: (abs(r - g) <= 10 and abs(g - b) <= 10 and
+                               max(r, g, b) <= 105 and min(r, g, b) >= 25)
+    check(count_predicate(image, rect(10, 187, 50, 232), blue) >= 80,
+          "点击模型导航：模型图标蓝色实心选中")
+    check(count_predicate(image, rect(10, 139, 50, 184), neutral) >= 20 and
+          not neutral(*image.getpixel(sp(30, 160))),
+          "离开会话页后会话图标恢复空心中性灰")
+    check(count_color(image, rect(331, 108, 395, 132), PRIMARY, 18) > 80,
+          "模型页显示导入配置/新增 Provider/模型/测试连接操作区")
+
+    click_design(hwnd, 363, 120)
+    store = read_json(store_path)
+    check(len(store.get("providers", [])) == 1 and
+          len(store.get("providers", [])[0].get("models", [])) == 1,
+          "重复点击导入配置不会产生重复 Provider 或模型")
+
+    click_design(hwnd, 546, 120)
+    wait_update(0.2)
+    click_design(hwnd, 859, 522)
+    store = read_json(store_path)
+    check(len(store.get("providers", [])) == 1,
+          "Provider 必填校验：空表单不会写入配置")
+
+    click_design(hwnd, 600, 356)
+    type_text(hwnd, "TestProvider")
+    click_design(hwnd, 600, 412)
+    type_text(hwnd, "https://example.com/v1")
+    click_design(hwnd, 600, 468)
+    type_text(hwnd, "sk-dummy-test-9999")
+    click_design(hwnd, 859, 522)
+    store = wait_for(
+        lambda: (read_json(store_path) if provider_by_id(
+            read_json(store_path) or {}, "testprovider") else None),
+        "新增 Provider 保存到 models.json")
+    added = provider_by_id(store, "testprovider")
+    check(added is not None and added.get("name") == "TestProvider" and
+          added.get("base_url") == "https://example.com/v1" and
+          added.get("api_key") == "sk-dummy-test-9999" and
+          added.get("models") == [],
+          "界面可新增 LLM Provider（名称/Base URL/API Key）")
+
+    click_design(hwnd, 359, 148)
+    wait_update(0.18)
+    click_design(hwnd, 600, 356)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    press_key(hwnd, VK_BACK)
+    type_text(hwnd, "TestProviderRenamed")
+    click_design(hwnd, 859, 522)
+    store = wait_for(
+        lambda: (read_json(store_path) if (
+            (provider_by_id(read_json(store_path) or {}, "testprovider") or
+             {}).get("name") == "TestProviderRenamed") else None),
+        "编辑 Provider 名称保存")
+    renamed = provider_by_id(store, "testprovider")
+    check(renamed is not None and renamed.get("api_key") == "sk-dummy-test-9999",
+          "编辑 Provider 时留空 API Key 会保留原值")
+
+    click_design(hwnd, 730, 120)
+    wait_update(0.18)
+    click_design(hwnd, 600, 385)
+    type_text(hwnd, "model-alpha")
+    click_design(hwnd, 600, 441)
+    type_text(hwnd, "Model Alpha")
+    click_design(hwnd, 859, 493)
+    store = wait_for(
+        lambda: (read_json(store_path) if len(
+            (provider_by_id(read_json(store_path) or {}, "testprovider") or
+             {}).get("models", [])) == 1 else None),
+        "新增模型保存到 models.json")
+    models = provider_by_id(store, "testprovider").get("models", [])
+    check(models[0].get("id") == "model-alpha" and
+          models[0].get("name") == "Model Alpha" and
+          models[0].get("context") == 200000 and
+          models[0].get("output") == 32000,
+          "界面可新增模型并写入默认上下文/输出限制")
+
+    click_design(hwnd, 789, 120)
+    wait_update(0.18)
+    click_design(hwnd, 600, 385)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    press_key(hwnd, VK_BACK)
+    type_text(hwnd, "model-beta")
+    click_design(hwnd, 600, 441)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    press_key(hwnd, VK_BACK)
+    type_text(hwnd, "Model Beta")
+    click_design(hwnd, 859, 493)
+    store = wait_for(
+        lambda: (read_json(store_path) if any(
+            item.get("id") == "model-beta"
+            for item in (provider_by_id(
+                read_json(store_path) or {}, "testprovider") or {}
+            ).get("models", [])) else None),
+        "编辑模型重命名保存")
+    models = provider_by_id(store, "testprovider").get("models", [])
+    check(len(models) == 1 and models[0].get("id") == "model-beta" and
+          models[0].get("name") == "Model Beta",
+          "编辑模型会原地替换 ID，不残留旧模型")
+
+    click_design(hwnd, 500, 192)
+    click_design(hwnd, 800, 189)
+    click_design(hwnd, 734, 148)
+    store = wait_for(
+        lambda: (read_json(store_path) if (
+            (read_json(store_path) or {}).get("current_provider") == "fake" and
+            (read_json(store_path) or {}).get("current_model") == "fake-model"
+        ) else None),
+        "设为当前模型")
+    check(store.get("current_provider") == "fake" and
+          store.get("current_model") == "fake-model",
+          "可将 opencode 导入的模型设为当前模型")
+
+    before_test = capture_client(hwnd)[0]
+    click_design(hwnd, 811, 148)
+    entry = wait_fake(fixture, "Reply with exactly OK.", timeout=12.0)
+    args = entry.get("args", [])
+    profile = entry.get("profile_text", "")
+    check("-p" in args and "exec" in args and "--ephemeral" in args and
+          "resume" not in args,
+          "测试连接通过 Codex CLI 临时 profile 执行 exec --ephemeral")
+    check('model_provider = "fake"' in profile and
+          'model = "fake-model"' in profile and
+          'base_url = "https://example.invalid/v1"' in profile and
+          'wire_api = "responses"' in profile and
+          'experimental_bearer_token = "sk-dummy-secret-123456"' in profile and
+          'approval_policy = "never"' in profile,
+          "临时 Codex profile 写入当前模型、Base URL 与 Bearer Token")
+    wait_runs_clean(fixture)
+    wait_update(0.55)
+    after_test = capture_client(hwnd)[0]
+    check(pixel_diff_count(before_test, after_test,
+                           rect(701, 720, 1060, 750)) > 10,
+          "测试连接完成后界面展示连接结果")
+
+    click_design(hwnd, 500, 240)
+    click_design(hwnd, 800, 189)
+    click_design(hwnd, 843, 120)
+    wait_update(0.18)
+    click_design(hwnd, 859, 468)
+    store = wait_for(
+        lambda: (read_json(store_path) if len(
+            (provider_by_id(read_json(store_path) or {}, "testprovider") or
+             {}).get("models", [])) == 0 else None),
+        "删除模型")
+    check(len(provider_by_id(store, "testprovider").get("models", [])) == 0,
+          "可删除模型")
+
+    click_design(hwnd, 421, 148)
+    wait_update(0.18)
+    click_design(hwnd, 859, 468)
+    store = wait_for(
+        lambda: (read_json(store_path) if provider_by_id(
+            read_json(store_path) or {}, "testprovider") is None else None),
+        "删除 Provider")
+    check([item.get("id") for item in store.get("providers", [])] == ["fake"],
+          "可删除 Provider 及其模型")
+
+    click_design(hwnd, 30, 160)
+    wait_update(0.2)
+    back = capture_client(hwnd)[0]
+    check(color_near(back, sp(65, 108), PRIMARY, 8),
+          "从模型页返回会话页，列表状态保持")
+
+
+def check_codex_chat(hwnd, fixture):
+    focus_window(hwnd)
+    click_design(hwnd, 30, 160)
+    click_design(hwnd, 150, 108)
+    wait_update(0.2)
+    before_send = capture_client(hwnd)[0]
+
+    click_design(hwnd, 500, 620)
+    type_text(hwnd, "FAKE_RESUME_PROMPT")
+    active = capture_client(hwnd)[0]
+    check(color_near(active, sp(1020, 716), PRIMARY, 12),
+          "输入聊天消息后发送按钮变为主题蓝")
+    click_design(hwnd, 1032, 725)
+    resume_entry = wait_fake(fixture, "FAKE_RESUME_PROMPT", timeout=12.0)
+    args = resume_entry.get("args", [])
+    profile = resume_entry.get("profile_text", "")
+    check("-p" in args and "exec" in args and "resume" in args and
+          "sess-beta" in args and "--json" in args and
+          "--skip-git-repo-check" in args and args[-1:] == ["-"],
+          "已有会话通过 codex exec resume <session_id> 发送消息")
+    check('model_provider = "fake"' in profile and
+          'model = "fake-model"' in profile and
+          'experimental_bearer_token = "sk-dummy-secret-123456"' in profile,
+          "聊天运行使用当前模型 provider 的临时 profile")
+    check(os.path.normcase(str(resume_entry.get("cwd", ""))) ==
+          os.path.normcase(fixture["beta"]),
+          "Codex CLI 工作目录为当前会话对应项目根目录")
+    wait_runs_clean(fixture)
+    wait_update(0.55)
+    after_send = capture_client(hwnd)[0]
+    check(pixel_diff_count(before_send, after_send,
+                           rect(317, 80, 1076, 596)) > 80,
+          "Codex 回复完成后聊天区显示新消息")
+
+    click_design(hwnd, 290, 56)
+    wait_update(0.2)
+    click_design(hwnd, 500, 620)
+    type_text(hwnd, "FAKE_NEW_PROMPT")
+    click_design(hwnd, 1032, 725)
+    new_entry = wait_fake(fixture, "FAKE_NEW_PROMPT", timeout=12.0)
+    args = new_entry.get("args", [])
+    check("-p" in args and "exec" in args and "resume" not in args and
+          "--approve-for-me" in args and "--json" in args and args[-1:] == ["-"],
+          "新会话通过 codex exec 新建对话（无 resume）")
+    wait_runs_clean(fixture)
+    wait_update(0.45)
+
+    click_design(hwnd, 500, 620)
+    type_text(hwnd, "FAKE_SLOW_STOP_NOW")
+    click_design(hwnd, 1032, 725)
+    slow_entry = wait_fake(fixture, "FAKE_SLOW_STOP_NOW", timeout=12.0)
+    check(slow_entry.get("mode") == "slow",
+          "慢速 fake Codex 已进入运行中状态")
+    wait_update(0.35)
+    running = capture_client(hwnd)[0]
+    check(color_near(running, sp(1012, 726), (217, 83, 79), 18),
+          "Codex 运行中发送按钮切换为红色停止按钮")
+    click_design(hwnd, 1032, 725)
+    wait_runs_clean(fixture)
+    wait_for(lambda: not process_alive(slow_entry.get("pid", -1)),
+             "停止操作杀死 Codex 子进程", timeout=10.0)
+    wait_update(0.45)
+    stopped = capture_client(hwnd)[0]
+    check(color_near(stopped, sp(1012, 726), (237, 237, 237), 12),
+          "停止后按钮恢复禁用灰，运行状态复位")
+
+    rollouts = []
+    for base, _dirs, files in os.walk(os.path.join(fixture["codex_home"], "sessions")):
+        for name in files:
+            if name.startswith("rollout-") and name.endswith(".jsonl"):
+                rollouts.append(name)
+    check(len(rollouts) == 2, "fake 运行不会污染会话列表，仍只保留 2 个会话")
+    check(runs_are_clean(fixture),
+          "运行结束/停止后临时 runs 目录和 profile 均已清理")
+
+
+# === FILE & EDITOR CHECKS ===
+
+def check_files_and_editor(hwnd, fixture):
+    focus_window(hwnd)
+    click_design(hwnd, 30, 112)
+    wait_update(0.25)
+    initial, _width, _height = capture_client(hwnd)
+    blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
+    neutral = lambda r, g, b: (abs(r - g) <= 10 and abs(g - b) <= 10 and
+                               max(r, g, b) <= 105 and min(r, g, b) >= 25)
+    dark = lambda r, g, b: max(r, g, b) <= 120
+
+    check(count_predicate(initial, rect(10, 91, 50, 136), blue) >= 80,
+          "文件导航选中时蓝色实心填充")
+    check(count_predicate(initial, rect(10, 139, 50, 184), neutral) >= 20 and
+          not neutral(*initial.getpixel(sp(30, 160))),
+          "离开会话页后会话图标恢复空心中性灰")
+    check(count_predicate(initial, rect(278, 42, 310, 74), dark) < 8,
+          "文件模式隐藏会话列表的加号栏")
+    check(count_predicate(initial, rect(82, 47, 101, 66), dark) < 8,
+          "文件模式隐藏会话列表的搜索图标")
+    check(color_near(initial, sp(75, 55), (216, 217, 222), 12),
+          "文件模式顶部显示项目切换按钮")
+    check(not color_near(initial, sp(65, 108), PRIMARY, 12),
+          "文件模式不显示聊天列表选中底色")
+    check(count_predicate(initial, rect(60, 80, 316, 190), dark) > 100,
+          "文件目录树已在左侧渲染")
+
+    # 项目切换：beta -> alpha -> beta。
+    click_design(hwnd, 180, 55)
+    wait_update(0.22)
+    alpha_image = capture_client(hwnd)[0]
+    check(pixel_diff_count(initial, alpha_image,
+                           rect(60, 80, 316, 240)) > 80,
+          "点击项目按钮切换到 alpha 根目录")
+    click_design(hwnd, 180, 55)
+    wait_update(0.22)
+    beta_again = capture_client(hwnd)[0]
+    check(pixel_diff_count(initial, beta_again,
+                           rect(60, 80, 316, 240)) < 80,
+          "再次点击项目按钮循环切回 beta 根目录并重置预览")
+
+    # 展开 src，点击 main.py 打开 Python 预览。
+    click_design(hwnd, 74, 130)
+    wait_update(0.22)
+    expanded = capture_client(hwnd)[0]
+    check(pixel_diff_count(beta_again, expanded,
+                           rect(60, 80, 316, 320)) > 80,
+          "点击 src 折叠箭头展开子文件")
+    click_design(hwnd, 130, 170)
+    wait_update(0.25)
+    main_image = capture_client(hwnd)[0]
+    editor_box = rect(317, 80, 1076, 756)
+    check(pixel_diff_count(expanded, main_image, editor_box) > 300,
+          "点击 main.py 在右侧打开代码编辑器")
+    check(color_near(main_image, sp(317, 80), (255, 255, 255), 8) and
+          color_near(main_image, sp(900, 500), (255, 255, 255), 8) and
+          color_near(main_image, sp(1075, 500), (255, 255, 255), 8),
+          "代码编辑器铺满右侧区域，无卡片边框和独立标题栏")
+
+    selected_ys = [y for y in range(s(151), s(189))
+                   if color_near(main_image, (s(65), y), TREE_SELECTED, 10)]
+    check(s(20) - 2 <= len(selected_ys) <= s(20) + 2 and
+          s(159) <= min(selected_ys) <= s(161) and
+          s(178) <= max(selected_ys) <= s(180),
+          "文件树行高收紧为 20px，点击文件后整行选中填充")
+
+    blue_kw = count_predicate(
+        main_image, rect(330, 80, 1076, 300),
+        lambda r, g, b: b > 120 and b > r + 80 and b > g + 60)
+    red_str = count_predicate(
+        main_image, rect(330, 80, 1076, 300),
+        lambda r, g, b: r > 100 and r > g + 40 and r > b + 40)
+    green_comment = count_predicate(
+        main_image, rect(330, 80, 1076, 300),
+        lambda r, g, b: g > 60 and g > r + 20 and g > b + 20)
+    check(blue_kw > 30 and red_str > 15 and green_comment > 20,
+          "Python 预览显示 VS Code 风格关键字/字符串/注释高亮")
+
+    # 点击目录名选中并折叠/展开，不切换右侧编辑器内容。
+    click_design(hwnd, 130, 130)
+    wait_update(0.22)
+    dir_collapsed = capture_client(hwnd)[0]
+    check(color_near(dir_collapsed, sp(65, 130), TREE_SELECTED, 10),
+          "点击目录行显示蓝色选中填充")
+    check(pixel_diff_count(main_image, dir_collapsed, editor_box) == 0,
+          "点击目录不触发右侧代码编辑器内容切换")
+    check(pixel_diff_count(main_image, dir_collapsed,
+                           rect(60, 80, 316, 320)) > 80,
+          "点击目录行即可折叠 src 子文件")
+    click_design(hwnd, 130, 130)
+    wait_update(0.22)
+    reopened = capture_client(hwnd)[0]
+    check(pixel_diff_count(main_image, reopened, editor_box) == 0,
+          "再次点击目录展开后右侧仍保持 main.py 内容")
+    check(pixel_diff_count(dir_collapsed, reopened,
+                           rect(60, 80, 316, 320)) > 80,
+          "再次点击目录行恢复 src 子文件")
+
+    # 可视行虚拟化滚动（先测滚动，避免 Ctrl+A 将光标移到底部）。
+    click_design(hwnd, 650, 300)
+    wait_update(0.2)
+    before_scroll = capture_client(hwnd)[0]
+    send_wheel(hwnd, 650, 300, -1200)
+    scrolled = capture_client(hwnd)[0]
+    check(pixel_diff_count(before_scroll, scrolled, editor_box) > 300,
+          "1200+ 行文件支持滚轮滚动，虚拟化行按视口重新渲染")
+    send_wheel(hwnd, 650, 300, 1200)
+    back_to_top = capture_client(hwnd)[0]
+    check(pixel_diff_count(before_scroll, back_to_top, editor_box) < 300,
+          "大文件滚回顶部后内容恢复正常")
+
+    # 编辑器全选/复制与选区贴合。
+    click_design(hwnd, 600, 300)
+    wait_update(0.16)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    selected_image = capture_client(hwnd)[0]
+    selection_color = (173, 214, 255)
+    gaps = [y for y in range(s(82), s(300))
+            if not color_near(selected_image, (s(1000), y), selection_color, 10)]
+    check(not gaps,
+          "代码选区逐行贴合、行与行之间没有间隙")
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    copied_python = read_clipboard()
+    check(copied_python is not None and
+          "PYTHON_COPY_MARKER" in copied_python and
+          "hello-python-string" in copied_python and
+          "# filler line 1199" in copied_python,
+          "编辑器支持 Ctrl+A / Ctrl+C 复制大文件完整正文")
+
+    # 拉伸窗口后编辑器必须随窗口重新布局并重新渲染，不能变白/空白。
+    initial_wr = window_rect(hwnd)
+    _bbox, client_w, client_h = client_geometry(hwnd)
+    grow_w = s(140)
+    grow_h = s(60)
+    user32.SetWindowPos(
+        hwnd, 0, initial_wr[0], initial_wr[1],
+        initial_wr[2] - initial_wr[0] + grow_w,
+        initial_wr[3] - initial_wr[1] + grow_h,
+        SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_update(0.45)
+    resized_image, resized_w, resized_h = capture_client(hwnd)
+    check(resized_w == client_w + grow_w and resized_h == client_h + grow_h,
+          "拉伸窗口后客户区宽高同步更新")
+    resized_colored = count_predicate(
+        resized_image, rect(317, 80, 1080 + 140 - 4, 760 + 60 - 4),
+        lambda r, g, b: max(r, g, b) - min(r, g, b) > 30)
+    check(resized_colored > 150,
+          "窗口拉伸后代码编辑器自动重新渲染，不出现纯白/空白")
+    user32.SetWindowPos(
+        hwnd, 0, initial_wr[0], initial_wr[1],
+        initial_wr[2] - initial_wr[0], initial_wr[3] - initial_wr[1],
+        SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_update(0.4)
+    _restored, restored_w, restored_h = capture_client(hwnd)
+    check(restored_w == client_w and restored_h == client_h,
+          "窗口尺寸恢复后布局重新对齐")
+
+    # 多语言文件预览：Go / HTML / TypeScript 均按后缀高亮。
+    previous = capture_client(hwnd)[0]
+    language_cases = [
+        ("app.go", 150, "Go"),
+        ("sample.html", 190, "HTML"),
+        ("util.ts", 210, "TypeScript"),
+    ]
+    for name, y, label in language_cases:
+        click_design(hwnd, 130, y)
+        wait_update(0.24)
+        current = capture_client(hwnd)[0]
+        check(pixel_diff_count(previous, current, editor_box) > 100,
+              "点击 %s 切换右侧编辑器内容" % name)
+        colored = count_predicate(
+            current, rect(317, 80, 1076, 756),
+            lambda r, g, b: max(r, g, b) - min(r, g, b) > 28)
+        check(colored > 120, "%s 文件使用内置语法高亮" % label)
+        previous = current
+
+    # 单链目录 chain/one/two/three 自动压缩为单个节点，展开后可打开深层文件。
+    click_design(hwnd, 74, 110)
+    wait_update(0.24)
+    chain_expanded = capture_client(hwnd)[0]
+    check(pixel_diff_count(previous, chain_expanded,
+                           rect(60, 80, 316, 360)) > 80,
+          "单目录链 chain/one/two/three 压缩为单节点并可展开")
+    check(pixel_diff_count(previous, chain_expanded, editor_box) == 0,
+          "展开单链目录不切换右侧编辑器内容")
+    click_design(hwnd, 130, 130)
+    wait_update(0.24)
+    deep_image = capture_client(hwnd)[0]
+    check(pixel_diff_count(chain_expanded, deep_image, editor_box) > 50,
+          "点击深层文件 deep.txt 后右侧切换预览")
+    click_design(hwnd, 600, 300)
+    wait_update(0.15)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    deep_text = read_clipboard()
+    check(deep_text is not None and "DEEP_CHAIN_FILE_CONTENT" in deep_text,
+          "深层文本文件支持选中并复制")
+
+    # 不支持的二进制格式：先提示，再选择文本或十六进制打开。
+    # 展开 chain 后 sample.bin 位于第 9 行，中心 y=250。
+    click_design(hwnd, 130, 250)
+    wait_update(0.25)
+    prompt_image = capture_client(hwnd)[0]
+    notice_yellow = count_color(
+        prompt_image, rect(317, 80, 1076, 120), (255, 247, 232), 10)
+    check(notice_yellow > 12000,
+          "不支持格式显示黄色 notice 提示与打开方式按钮")
+    check(color_near(prompt_image, sp(900, 400), (255, 255, 255), 8),
+          "不支持格式未打开前显示提示页而不是空白编辑器")
+
+    click_design(hwnd, 995, 100)
+    wait_update(0.25)
+    hex_image = capture_client(hwnd)[0]
+    check(pixel_diff_count(prompt_image, hex_image, editor_box) > 100,
+          "点击“以十六进制形式打开”后展示十六进制内容")
+    check(count_color(hex_image, rect(926, 87, 1064, 113), PRIMARY, 16) > 150,
+          "十六进制按钮进入主题蓝选中态")
+    click_design(hwnd, 650, 300)
+    wait_update(0.15)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    hex_text = read_clipboard()
+    check(hex_text is not None and hex_text.startswith("00000000") and
+          "5B 42 49 4E 41 52 59" in hex_text,
+          "十六进制视图支持 Ctrl+A / Ctrl+C 复制并包含原始字节")
+
+    click_design(hwnd, 859, 100)
+    wait_update(0.25)
+    text_image = capture_client(hwnd)[0]
+    check(count_color(text_image, rect(800, 87, 918, 113), PRIMARY, 16) > 150,
+          "点击“以文本形式打开”后文本按钮进入选中态")
+    check(count_color(text_image, rect(317, 80, 1076, 120),
+                      (255, 247, 232), 10) > 12000,
+          "以文本形式打开后仍保留“不支持的格式”顶部说明")
+    click_design(hwnd, 650, 300)
+    wait_update(0.15)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    binary_text = read_clipboard()
+    check(binary_text is not None and "BINARY" in binary_text,
+          "不支持的格式以文本形式打开后可选中复制原始内容")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="AgentClient 真实 exe 验收")
+    parser.add_argument("--no-build", action="store_true",
+                        help="不重新运行 build_dist.py，直接验收已有 exe")
+    parser.add_argument("--exe", default=DEFAULT_EXE,
+                        help="待验收的 AgentClient.exe")
+    parser.add_argument("--pcc", default=DEFAULT_PCC,
+                        help="用于读取打包资源清单的 pcc.exe")
+    return parser.parse_args()
+
+
+def print_process_logs(out_path, err_path):
+    for label, path in (("stdout", out_path), ("stderr", err_path)):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read().strip()
+        except Exception:
+            text = ""
+        if text != "":
+            print("--- AgentClient %s ---" % label)
+            print(text[-4000:])
+
+
+def main():
+    global SCALE
+    args = parse_args()
+    exe = os.path.abspath(args.exe)
+    pcc = os.path.abspath(args.pcc)
+
+    if not args.no_build:
+        print("building AgentClient.exe ...")
+        built = subprocess.run(
+            [sys.executable, os.path.join(PROJECT, "build_dist.py")],
+            cwd=PROJECT)
+        if built.returncode != 0:
+            fail("build_dist.py 打包失败")
+
+    check(os.path.isfile(exe), "AgentClient.exe 存在")
+    check(os.path.isfile(pcc), "pcc.exe 存在")
+    check_assets_and_contract()
+    check_resources(pcc, exe)
+
+    fixture = None
+    proc = None
+    hwnd = None
+    out_path = ""
+    err_path = ""
+    try:
+        fixture = prepare_fixture()
+        out_path = os.path.join(fixture["root"], "agentclient.stdout.log")
+        err_path = os.path.join(fixture["root"], "agentclient.stderr.log")
+        env = os.environ.copy()
+        env["AGENTCLIENT_CODEX_HOME"] = fixture["codex_home"]
+        env["AGENTCLIENT_TEMP_DIR"] = fixture["temp_dir"]
+        env["AGENTCLIENT_DATA_DIR"] = fixture["data_dir"]
+        env["AGENTCLIENT_OPENCODE_CONFIG"] = fixture["opencode"]
+        env["FAKE_CODEX_LOG"] = fixture["fake_log"]
+        env["PATH"] = fixture["fakebin"] + os.pathsep + env.get("PATH", "")
+        with open(out_path, "wb") as out_handle, \
+                open(err_path, "wb") as err_handle:
+            proc = subprocess.Popen(
+                [exe], cwd=PROJECT, env=env, stdout=out_handle,
+                stderr=err_handle)
+
+        hwnd = find_window(proc.pid, timeout=12.0)
+        if not hwnd:
+            fail("真实 exe 启动后未找到可见主窗口")
+        dpi = int(user32.GetDpiForWindow(hwnd)) or 96
+        SCALE = dpi / 96.0
+        print("window: hwnd=%s dpi=%s scale=%.2f" % (hwnd, dpi, SCALE))
+
+        check_window_features(hwnd)
+        check_initial_chat(hwnd)
+        check_chat_interactions(hwnd)
+        check_model_page(hwnd, fixture)
+        check_codex_chat(hwnd, fixture)
+        check_files_and_editor(hwnd, fixture)
+
+        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        wait_for(lambda: proc.poll() is not None,
+                 "AgentClient 正常退出", timeout=10.0, interval=0.1)
+        hwnd = None
+        check(runs_are_clean(fixture),
+              "退出后临时 runs 目录与 Codex profile 已全部清理")
+        leftover = [entry.get("pid", -1) for entry in fake_entries(fixture)
+                    if process_alive(entry.get("pid", -1))]
+        check(not leftover,
+              "验收结束后没有残留 fake Codex 子进程")
+    except Exception:
+        if fixture is not None:
+            print_process_logs(out_path, err_path)
+        raise
+    finally:
+        if proc is not None and proc.poll() is None:
+            if hwnd:
+                try:
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                    capture_output=True)
+        if fixture is not None:
+            shutil.rmtree(fixture["root"], ignore_errors=True)
+            if os.path.isdir(fixture["root"]):
+                print("WARN: 未能完全清理临时夹具目录：" + fixture["root"])
+
+    print("PASS: AgentClient 真实 exe 全部验收通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

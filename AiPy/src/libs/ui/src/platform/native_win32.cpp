@@ -500,6 +500,75 @@ DWORD windowStyle(const Window* window) {
   return style;
 }
 
+// ── DWM 亚克力内容透明 ──
+//
+// 内容透明只影响客户区绘制，不改变窗口样式、标题栏与非客户区——系统边框、
+// 四边缩放、投影与去标题栏仍完全走 AiPy 原本的 `system_frame` / `edgeless`
+// 路径。这里用未公开的 SetWindowCompositionAttribute 让 DWM 在窗口背后铺
+// 一层 Acrylic 模糊，再由逐像素 alpha 的客户区内容与它合成。
+//
+// `AccentFlags` 必须是 0：Windows 11 在 flags=2 时会忽略 `gradientColor` 的
+// alpha 字节，把着色压成接近不透明的浅灰（深色背景实测 187，几乎看不出
+// 透明）；flags=0 才会按 alpha 正常合成，`Window::background` 的 alpha
+// 因此成为真正的透明度旋钮。
+struct AccentPolicy {
+  int accentState;
+  int accentFlags;
+  DWORD gradientColor;
+  DWORD animationId;
+};
+
+struct WindowCompositionAttributeData {
+  int attribute;
+  void* data;
+  SIZE_T sizeOfData;
+};
+
+constexpr int kAccentDisabled = 0;
+constexpr int kAccentEnableAcrylicBlurBehind = 4;
+constexpr int kWindowCompositionAttributeAccentPolicy = 19;
+
+using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(
+    HWND, WindowCompositionAttributeData*);
+
+SetWindowCompositionAttributeFn setWindowCompositionAttribute() {
+  static const auto function = []() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 == nullptr) user32 = LoadLibraryW(L"user32.dll");
+    if (user32 == nullptr) {
+      return static_cast<SetWindowCompositionAttributeFn>(nullptr);
+    }
+    return reinterpret_cast<SetWindowCompositionAttributeFn>(
+        GetProcAddress(user32, "SetWindowCompositionAttribute"));
+  }();
+  return function;
+}
+
+DWORD acrylicTint(Color color) {
+  // Window::background 是 0xAARRGGBB；GradientColor 要 0xAABBGGRR。
+  const DWORD alpha = (color >> 24) & 0xFFu;
+  const DWORD red = (color >> 16) & 0xFFu;
+  const DWORD green = (color >> 8) & 0xFFu;
+  const DWORD blue = color & 0xFFu;
+  return (alpha << 24) | (blue << 16) | (green << 8) | red;
+}
+
+void applyBackdrop(HWND handle, const Window* window) {
+  const auto setComposition = setWindowCompositionAttribute();
+  if (setComposition == nullptr) return;
+  AccentPolicy policy{};
+  policy.accentState =
+      window->transparent ? kAccentEnableAcrylicBlurBehind : kAccentDisabled;
+  policy.accentFlags = 0;
+  policy.gradientColor =
+      window->transparent ? acrylicTint(window->background) : 0;
+  WindowCompositionAttributeData data{};
+  data.attribute = kWindowCompositionAttributeAccentPolicy;
+  data.data = &policy;
+  data.sizeOfData = sizeof(policy);
+  setComposition(handle, &data);
+}
+
 LRESULT hitCode(Hit hit) {
   switch (hit) {
     case Hit::kCaption: return HTCAPTION;
@@ -699,6 +768,25 @@ LRESULT hitTest(HWND handle, WindowState* state, LPARAM lparam) {
   return HTCLIENT;
 }
 
+// 鼠标离开消息发出时，指针是否仍在本窗口上（含自己的非客户区）。
+//
+// 从最小化/关闭（客户区按钮）划到最大化（HTMAXBUTTON，非客户区）时，系统
+// 会补一条客户区的 WM_MOUSELEAVE；反向移动会补 WM_NCMOUSELEAVE。若在
+// 这两条消息里无条件清 hover，刚由另一个鼠标消息设上的按钮就会被抹掉，
+// 表现为「从一个标题栏按钮直接划到另一个，后一个不变色，要再动一下才有」。
+// 所以仍在窗口上时按当前坐标补发一次 mouseMove，真正移出窗口才清空。
+bool cursorStaysOnWindow(HWND handle, POINT* client) {
+  POINT point{};
+  if (!GetCursorPos(&point)) return false;
+  HWND hit = WindowFromPoint(point);
+  if (hit == nullptr || GetAncestor(hit, GA_ROOT) != handle) return false;
+  if (client != nullptr) {
+    *client = point;
+    ScreenToClient(handle, client);
+  }
+  return true;
+}
+
 // ── 窗口过程 ──
 
 // 派发计数守卫：进入窗口过程 +1、返回 -1，退到 0 且窗口已销毁时才释放状态。
@@ -799,6 +887,14 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
                        RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
         return TRUE;
+      }
+      break;
+
+    // 亚克力策略在窗口真正显示后再确认一次：部分系统版本会忽略建窗阶段
+    // （窗口尚未显示时）的分层属性调用。
+    case WM_SHOWWINDOW:
+      if (wparam != FALSE && window->transparent) {
+        applyBackdrop(handle, window);
       }
       break;
 
@@ -1053,15 +1149,20 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       return 0;
     }
 
-    // 离开非客户区（比如从最大化按钮移到标题栏空白，或移出窗口）。
-    // 不处理的话最后一次 hover 会留在那个按钮上，直到下次重画。
+    // 跨客户区 / 非客户区移动时，旧的跟踪区会补一条离开消息；但指针可能
+    // 仍在窗口上（比如从最大化划到关闭）。先按当前坐标刷新 hover，只有
+    // 真正离开本窗口才清掉，否则后一个按钮的悬停会被误抹。
     case WM_NCMOUSELEAVE:
-      window->mouseLeave();
-      return 0;
-
     case WM_MOUSELEAVE:
-      window->mouseLeave();
+    {
+      POINT point{};
+      if (cursorStaysOnWindow(handle, &point)) {
+        window->mouseMove(point.x, point.y);
+      } else {
+        window->mouseLeave();
+      }
       return 0;
+    }
 
     // 滚轮：`WHEEL_DELTA` 是 120 一格，但要按实际值传——高精度触控板会把
     // 一格拆成好几次小增量，取符号就丢掉那部分，滚动会一顿一顿。
@@ -1591,6 +1692,7 @@ void applyFrame(void* handle, Window* window) {
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                    SWP_NOACTIVATE);
+  applyBackdrop(hwnd, window);
   RECT client{};
   GetClientRect(hwnd, &client);
   WindowState* state = stateOf(hwnd);

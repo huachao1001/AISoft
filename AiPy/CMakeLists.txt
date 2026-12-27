@@ -536,6 +536,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/fs/src/module.cpp
   src/libs/fs/src/io.cpp
   src/libs/fs/src/fn_open.cpp
+  src/libs/fs/src/fn_read_range.cpp
   src/libs/fs/src/fn_input.cpp
   src/libs/fs/src/bare_open.cpp
   src/libs/fs/src/bare_input.cpp
@@ -556,6 +557,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/os/src/fn_message.cpp
   src/libs/os/src/fn_exit.cpp
   src/libs/os/src/fn_default_install_dir.cpp
+  src/libs/os/src/fn_getenv.cpp
   # os.path：路径查询（模块名带点，符号前缀是 os_path）
   src/libs/os_path/src/module.cpp
   src/libs/os_path/src/fn_exists.cpp
@@ -701,6 +703,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/widgets/label.cpp
   src/libs/ui/src/widgets/button.cpp
   src/libs/ui/src/widgets/input.cpp
+  src/libs/ui/src/widgets/code_editor.cpp
   src/libs/ui/src/widgets/option.cpp
   src/libs/ui/src/widgets/radio_group.cpp
   src/libs/ui/src/widgets/progress.cpp
@@ -732,6 +735,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_label.cpp
   src/libs/ui/src/script/fn/fn_button.cpp
   src/libs/ui/src/script/fn/fn_input.cpp
+  src/libs/ui/src/script/fn/fn_code_editor.cpp
   src/libs/ui/src/script/fn/fn_password_box.cpp
   src/libs/ui/src/script/fn/fn_checkbox.cpp
   src/libs/ui/src/script/fn/fn_radio.cpp

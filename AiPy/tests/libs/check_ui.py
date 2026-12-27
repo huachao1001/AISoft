@@ -552,6 +552,213 @@ selwin.mouse_up(ox + 4, 190)
 print("blink_on_blur:" + str(selwin.caret_blinking))
 '''
 
+# ── 用例 3a：多语言代码编辑器 CodeEditor ──
+#
+# 用户要的是「右侧文件正文以代码编辑器方式展示」：带行号、语法高亮、滚动、
+# 拖选/双击选词与 Ctrl+C 复制；高亮方案既要内置多语言默认值，也要允许脚本
+# 覆盖或新增语言（可继承 base）。这里逐条钉住这些承诺，而不是只看它画得出来。
+CODE_EDITOR_TEST = '''import ui
+
+TEXT = """def hello(name):
+    # greet
+    return "Hi " + name
+
+class Demo:
+    def run(self):
+        for i in range(10):
+            print(i, "hello")
+"""
+
+LANG_NAMES = ["plaintext", "python", "html", "xml", "css", "javascript",
+              "typescript", "json", "c", "cpp", "java", "csharp", "go",
+              "rust", "kotlin", "ruby", "php", "markdown", "sql", "shell",
+              "batch", "powershell", "yaml", "toml", "ini", "swift", "dart",
+              "scala", "groovy", "lua", "perl", "r", "matlab", "haskell",
+              "elixir", "erlang", "zig", "objectivec", "dockerfile",
+              "makefile", "cmake", "graphql", "protobuf", "nginx", "assembly",
+              "solidity", "julia"]
+
+win = ui.window("code")
+win.width = 560
+win.height = 340
+root = ui.view()
+
+ed = ui.code_editor(TEXT, "python")
+default_lh = ed.line_height
+ed.x = 10
+ed.y = 10
+ed.width = 500
+ed.height = 230
+ed.font_size = 13
+ed.line_height = 20
+ed.pad_x = 12
+ed.tab_size = 4
+ed.line_numbers = True
+ed.read_only = True
+
+field = ui.input("")
+field.x = 10
+field.y = 260
+field.width = 500
+field.height = 30
+
+root.add(ed)
+root.add(field)
+win.set_content(root)
+win.layout()
+
+print("kind:" + ed.kind)
+print("language:" + ed.language)
+print("readonly:" + str(ed.read_only))
+print("line_height_default:" + str(default_lh))
+print("line_count:" + str(ed.line_count))
+print("spans_nonempty:" + str(len(ed.highlight_spans) > 0))
+print("has_python:" + str("python" in ed.languages))
+print("has_rust:" + str("rust" in ed.languages))
+print("custom_before:" + str("myLang" in ed.languages))
+
+found = 0
+for name in LANG_NAMES:
+    if name in ed.languages:
+        found = found + 1
+print("builtin_all:" + str(found == len(LANG_NAMES)))
+
+rt = ui.rich_text("hello", "markdown")
+print("rich_text:" + rt.kind + "|" + rt.language)
+
+win.mouse_down(100, 40)
+win.mouse_up(100, 40)
+print("focused:" + str(ed.focused))
+print("cursor:" + ed.cursor)
+
+win.key_down("Ctrl+A")
+print("select_all_len:" + str(len(ed.selected)))
+print("select_all_range:" + str(ed.selection[0]) + "-" + str(ed.selection[1]))
+
+win.key_down("Backspace")
+print("readonly_kept:" + str(ed.text == TEXT))
+
+# Ctrl+C 走系统剪贴板，再粘贴到输入框验证确实写进去了。
+ed.selection = [0, 3]
+win.key_down("Ctrl+C")
+win.mouse_down(20, 270)
+win.mouse_up(20, 274)
+print("field_focused:" + str(field.focused))
+win.key_down("Ctrl+V")
+print("ctrl_c_pasted:" + field.text)
+
+# 可编辑模式：回车、Tab、文本输入；重新只读后 Backspace 不应改动内容。
+field.text = ""
+win.mouse_down(100, 40)
+win.mouse_up(100, 40)
+ed.read_only = False
+ed.caret = len(ed.text)
+win.key_down("Return")
+win.key_down("Tab")
+win.text_input("x = 1")
+print("edited:" + str("x = 1" in ed.text))
+print("tab_inserted:" + str("\\t" + "x = 1" in ed.text))
+print("line_count_after:" + str(ed.line_count))
+ed.read_only = True
+win.key_down("Backspace")
+print("readonly_after_edit:" + str("x = 1" in ed.text))
+
+# 关闭行号后，文字从统一左内边距起排：拖选与双击选词的坐标可精确断言。
+ed.line_numbers = False
+ed.text = "abcdef ghijkl"
+win.mouse_down(34, 25)
+win.mouse_move(80, 25)
+win.mouse_up(80, 25)
+print("drag_selected:" + str(len(ed.selected) > 0))
+ed.text = "abcdef"
+win.double_click(34, 25)
+print("double_word:" + ed.selected)
+
+# 纵向滚动：滚轮与 scroll_to；横向滚动：超长单行 + scroll_x_to。
+ed.line_numbers = True
+big = ""
+for i in range(100):
+    big = big + "line " + str(i) + "\\n"
+ed.text = big
+print("vscroll:" + str(ed.max_scroll > 0))
+ed.scroll = 0
+win.wheel(200, 100, -120)
+print("wheel_scroll:" + str(ed.scroll > 0))
+ed.scroll_to(120)
+print("scroll_to:" + str(ed.scroll))
+
+long_line = ""
+for i in range(120):
+    long_line = long_line + "abcdefghij"
+ed.text = long_line + "\\n"
+print("hscroll:" + str(ed.max_scroll_x > 0))
+ed.scroll_x_to(60)
+print("scroll_x_to:" + str(ed.scroll_x))
+
+# 自定义高亮：继承 base、追加关键字、覆盖配色、可查询也可重置。
+rules = {"base": "python", "keywords": ["myword"],
+         "colors": {"keyword": "#D73A49"}}
+print("set_highlight:" + str(ed.set_highlight("mylang", rules)))
+h = ed.get_highlight("mylang")
+print("custom_base:" + h["base"])
+print("custom_keyword:" + str("myword" in h["keywords"]))
+print("inherits_keyword:" + str("def" in h["keywords"]))
+print("custom_color:" + h["colors"]["keyword"])
+print("custom_listed:" + str("mylang" in ed.languages))
+ed.language = "mylang"
+ed.text = "myword = 1"
+print("custom_spans:" + str(len(ed.highlight_spans) > 0))
+print("reset_highlight:" + str(ed.reset_highlight("mylang")))
+print("reset_again:" + str(ed.reset_highlight("mylang")))
+print("custom_removed:" + str(not ("mylang" in ed.languages)))
+
+# 全局配色覆盖可读回。
+ed.highlight_colors = {"keyword": "#00AA00", "selection": "#33444444"}
+print("colors_kept:" + str(ed.highlight_colors["keyword"] == "#00AA00"))
+
+# 大文件虚拟化：只排版并缓存可视区附近的行，滚出视口的行对象被回收复用。
+parts = []
+for i in range(30000):
+    parts.append("row " + str(i))
+ed.line_height = 0
+ed.line_numbers = True
+ed.highlight = True
+ed.text = "\\n".join(parts) + "\\n"
+ed.scroll = 0
+vstate = {"phase": 0}
+
+
+def vstep(arg):
+    phase = vstate["phase"]
+    vstate["phase"] = phase + 1
+    if phase == 0:
+        print("huge_count_ok:" + str(ed.line_count == 30001))
+        print("huge_cache_bounded:" +
+              str(ed.cached_lines > 0 and ed.cached_lines <= 64))
+        print("huge_rendered_top:" + str(ed.rendered_first == 0))
+        ed.scroll_to(ed.max_scroll // 3)
+        win.after(120, vstep)
+    elif phase == 1:
+        print("huge_scrolled:" + str(ed.scroll > 0))
+        print("huge_rendered_mid:" + str(ed.rendered_first > 1000))
+        print("huge_cache_mid_bounded:" + str(ed.cached_lines <= 64))
+        ed.scroll_to(ed.max_scroll * 2 // 3)
+        win.after(120, vstep)
+    elif phase == 2:
+        ed.scroll_to(ed.max_scroll)
+        win.after(120, vstep)
+    else:
+        print("huge_recycled:" + str(ed.recycled_lines > 0))
+        print("huge_rendered_end:" +
+              str(ed.rendered_last == ed.line_count - 1))
+        print("huge_cache_end_bounded:" + str(ed.cached_lines <= 64))
+        win.close()
+
+
+win.after(120, vstep)
+win.show()
+'''
+
 # ── 用例 3b：新增控件（AiUI 有、AiPy 原先没有的那一批）──
 #
 # 这一组验三件事，缺一件都不够：
@@ -2257,6 +2464,11 @@ print("stroke_root:" + str(ui.icon("marks.svg").stroke))
 print("stroke_path:" + str(ui.icon("pathfill.svg").stroke))
 print("stroke_solid:" + str(ui.icon("solid.svg").stroke))
 print("stroke_bitmap:" + str(ui.icon("markb.png").stroke))
+# 填充 + 描边（如侧栏选中态图标）：fill 不是 none，同时又声明了 stroke。
+print("stroke_both:" + str(ui.icon("both.svg").stroke))
+print("filled_both:" + str(ui.icon("both.svg").filled))
+print("filled_root:" + str(ui.icon("marks.svg").filled))
+print("filled_solid:" + str(ui.icon("solid.svg").filled))
 
 names = ui.icons()
 print("names_has_close:" + str("close" in names))
@@ -2463,6 +2675,16 @@ own2 = ui.button()
 own2.hover_foreground = "#0000FF"
 own2.role = "close"
 print("own2_hover_fg:" + own2.hover_foreground)
+
+# 用户显式指定的悬停底色也必须赢，两种赋值顺序都要成立。
+own_bg = ui.button()
+own_bg.role = "minimize"
+own_bg.hover_background = "#D4D5D8"
+print("own_hover_bg:" + own_bg.hover_background)
+own_bg2 = ui.button()
+own_bg2.hover_background = "#D4D5D8"
+own_bg2.role = "minimize"
+print("own2_hover_bg:" + own_bg2.hover_background)
 
 # ── 按下态：按钮在按住时必须真的进入 pressed ──
 #
@@ -2830,6 +3052,70 @@ def main(argv):
             'blink_on_focus:True\n'
             'blink_on_blur:False\n',
             build_dir, lib_dir)
+
+        print()
+        print('── 代码编辑器：高亮、选择、滚动、虚拟化 ──')
+        #
+        # 前半段验证语法高亮 / 自定义方案 / 选区 / 剪贴板 / 滚动；后半段把
+        # `win.show()` 真的跑起来，断言 3 万行文件只缓存可视区附近的行对象、
+        # 滚出视口的行会被回收复用，且首尾行都能正确渲染。
+        exe = libtest.check_case(
+            pcc, scratch, '代码编辑器语法高亮、选择与大文件虚拟化',
+            'code_editor', CODE_EDITOR_TEST,
+            'kind:code_editor\n'
+            'language:python\n'
+            'readonly:True\n'
+            'line_height_default:0\n'
+            'line_count:9\n'
+            'spans_nonempty:True\n'
+            'has_python:True\n'
+            'has_rust:True\n'
+            'custom_before:False\n'
+            'builtin_all:True\n'
+            'rich_text:code_editor|markdown\n'
+            'focused:True\n'
+            'cursor:text\n'
+            'select_all_len:143\n'
+            'select_all_range:0-143\n'
+            'readonly_kept:True\n'
+            'field_focused:True\n'
+            'ctrl_c_pasted:def\n'
+            'edited:True\n'
+            'tab_inserted:True\n'
+            'line_count_after:10\n'
+            'readonly_after_edit:True\n'
+            'drag_selected:True\n'
+            'double_word:abcdef\n'
+            'vscroll:True\n'
+            'wheel_scroll:True\n'
+            'scroll_to:120\n'
+            'hscroll:True\n'
+            'scroll_x_to:60\n'
+            'set_highlight:True\n'
+            'custom_base:python\n'
+            'custom_keyword:True\n'
+            'inherits_keyword:True\n'
+            'custom_color:#D73A49\n'
+            'custom_listed:True\n'
+            'custom_spans:True\n'
+            'reset_highlight:True\n'
+            'reset_again:False\n'
+            'custom_removed:True\n'
+            'colors_kept:True\n'
+            'huge_count_ok:True\n'
+            'huge_cache_bounded:True\n'
+            'huge_rendered_top:True\n'
+            'huge_scrolled:True\n'
+            'huge_rendered_mid:True\n'
+            'huge_cache_mid_bounded:True\n'
+            'huge_recycled:True\n'
+            'huge_rendered_end:True\n'
+            'huge_cache_end_bounded:True\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            libtest.check_linked(pcc, '编辑器用例', exe, [
+                ('ui', 'window'), ('ui', 'view'), ('ui', 'code_editor'),
+                ('ui', 'input'), ('ui', 'rich_text')])
 
         print()
         print('── 新增控件：构造、读写、交互 ──')
@@ -3272,6 +3558,11 @@ def main(argv):
             # 否则上面那条可能只是「永远返回描边」而恰好通过。
             'solid.svg': ('<svg viewBox="0 0 32 32">'
                           '<path d="M4 8 L28 8 L28 24 L4 24 Z"/></svg>\n'),
+            # 填充 + 描边：选中态在填充的同时保留同色轮廓，避免比未选中
+            # 的描边图标「瘦一圈」。
+            'both.svg': ('<svg viewBox="0 0 32 32" fill="currentColor" '
+                         'stroke="currentColor">'
+                         '<path d="M4 8 L28 8 L28 24 L4 24 Z"/></svg>\n'),
         })
         # 一张 32x24 的纯色图：宽高不同才能证明「内在尺寸」是从位图问出来的
         # （方形图的宽高相等，写死 24 也能骗过判据）。
@@ -3305,6 +3596,10 @@ def main(argv):
                 'stroke_path:True\n'
                 'stroke_solid:False\n'
                 'stroke_bitmap:False\n'
+                'stroke_both:True\n'
+                'filled_both:True\n'
+                'filled_root:False\n'
+                'filled_solid:True\n'
                 'names_has_close:True\n'
                 'names_has_minimize:True\n'
                 'names_has_maximize:True\n'
@@ -3359,6 +3654,9 @@ def main(argv):
                 # 用户显式指定的悬停前景色必须赢，两种赋值顺序都成立。
                 'own_hover_fg:#00FF00\n'
                 'own2_hover_fg:#0000FF\n'
+                # 悬停底色同理：透明标题栏上的系统按钮可指定稍深的灰。
+                'own_hover_bg:#D4D5D8\n'
+                'own2_hover_bg:#D4D5D8\n'
                 # 按下态真的会置位：按住 True、松开 False。「按钮点击没有
                 # 反馈」就是这一位没生效——只验点击回调跑没跑抓不到它。
                 'press_base:False\n'

@@ -685,6 +685,20 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
   // 通常写 `fill="none" stroke="currentColor"`。这里记「是否出现过
   // fill="none"」，出现就按描边画。
   bool sawFillNone = false;
+  // 显式声明了 stroke（不是 none）时也开启描边；若没有 fill="none"，
+  // 就同时填充并用同一前景色描边（选中态图标保持与未选中态相同的轮廓）。
+  bool sawStroke = false;
+  auto inspectStroke = [&](const SvgTag& t) -> bool {
+    const std::string stroke = attributeOf(t, "stroke");
+    if (stroke.empty() || stroke == "none") return true;
+    if (stroke != "currentColor") {
+      *error = origin + ": <" + t.name +
+               "> 的 stroke 不支持（颜色由控件前景色决定）";
+      return false;
+    }
+    sawStroke = true;
+    return true;
+  };
 
   std::size_t offset = 0;
   SvgTag tag;
@@ -706,6 +720,7 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
         *error = origin + ": <svg> 的 fill 不支持（颜色由控件前景色决定）";
         return IconPtr();
       }
+      if (!inspectStroke(tag)) return IconPtr();
       continue;
     }
 
@@ -719,6 +734,7 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
                  "> 的 fill 不支持（颜色由控件前景色决定）";
         return IconPtr();
       }
+      if (!inspectStroke(tag)) return IconPtr();
       continue;
     }
 
@@ -737,6 +753,7 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
       *error = origin + ": 不支持的 SVG 元素 <" + tag.name + ">";
       return IconPtr();
     }
+    if (!inspectStroke(tag)) return IconPtr();
     if (!path.empty()) paths.push_back(std::move(path));
   }
 
@@ -748,7 +765,10 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
     *error = origin + ": SVG 里没有任何可画的路径";
     return IconPtr();
   }
-  return Icon::fromVector(std::move(paths), gridWidth, gridHeight, sawFillNone);
+  const bool paintStroke = sawFillNone || sawStroke;
+  const bool paintFill = !sawFillNone;
+  return Icon::fromVector(std::move(paths), gridWidth, gridHeight,
+                          paintStroke, paintFill);
 }
 
 IconPtr loadIconResource(const std::string& name, std::string* error) {

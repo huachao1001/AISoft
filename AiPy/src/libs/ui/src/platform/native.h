@@ -205,10 +205,12 @@ int lineHeight(int pixelSize, bool bold);
 // 为什么不直接用 Canvas 的同名方法：`view.cpp` 在**没有画布**时也要算插入点
 // ——点进来定位、删字后校正滚动量都发生在绘制之外。所以按「字 + 字号」问
 // 一次，与是否正在绘制无关。
-std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold);
+std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
+                            bool mono = false);
 
 // 整串推进量：末位插入点可以到达的最右位置。与 drawRun / runOffsets 同源。
-int advanceText(const std::string& utf8, int pixelSize, bool bold);
+int advanceText(const std::string& utf8, int pixelSize, bool bold,
+                bool mono = false);
 
 // 解码一段图片字节。返回 shared_ptr 而不是裸指针，是因为 `Image` 在这个头里
 // 是不完整类型，`shared_ptr` 的删除器必须由**定义它的那个编译单元**生成——
