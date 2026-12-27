@@ -109,6 +109,9 @@ SELECTION_BG = "#662E7CF6"
 HOVER_BG = "#33A6A6A6"
 SCROLL_TRACK = "#14A6A6A6"
 SCROLL_THUMB = "#66A0A0A0"
+SCROLL_THUMB_HOVER = "#A6A0A0A0"
+SCROLL_THUMB_ACTIVE = "#CDA0A0A0"
+SELECTION_PAD = 3
 NAV_ACTIVE = PRIMARY
 NAV_ACTIVE_HOVER = "#4A8DF8"
 NAV_INACTIVE = "#34363A"
@@ -882,6 +885,123 @@ def _clamp(value, low, high):
     return value
 
 
+def _visible_range(items, origin_y, top, bottom, margin):
+    count = len(items)
+    if count == 0:
+        return [0, 0]
+    min_y = top - origin_y - margin
+    max_y = bottom - origin_y + margin
+    lo = 0
+    hi = count
+    while lo < hi:
+        mid = (lo + hi) // 2
+        item = items[mid]
+        if item["y"] + item["h"] < min_y:
+            lo = mid + 1
+        else:
+            hi = mid
+    start = lo
+    end = start
+    while end < count and items[end]["y"] <= max_y:
+        end = end + 1
+    return [start, end]
+
+
+def _line_index_near(lines, y):
+    lo = 0
+    hi = len(lines)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        line = lines[mid]
+        if line["y"] + line["h"] < y:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _selection_rects(lines, sel_start, sel_end, origin_y, first, last):
+    rects = []
+    idx = first
+    while idx < last:
+        line = lines[idx]
+        idx = idx + 1
+        text = line["text"]
+        lstart = line["doc_start"]
+        lend = lstart + len(text)
+        if sel_end <= lstart or sel_start >= lend:
+            continue
+        a0 = sel_start - lstart
+        b0 = sel_end - lstart
+        if a0 < 0:
+            a0 = 0
+        if b0 > len(text):
+            b0 = len(text)
+        if b0 <= a0:
+            continue
+        sy = line["y"] + origin_y
+        hx0 = line["x"] + _text_width(text[:a0], line["size"])
+        hx1 = line["x"] + _text_width(text[:b0], line["size"])
+        rects.append([hx0, sy, hx1 - hx0, line["h"]])
+    total = len(rects)
+    if total == 0:
+        return rects
+    rects[0][1] = rects[0][1] - SELECTION_PAD
+    rects[0][3] = rects[0][3] + SELECTION_PAD
+    rects[total - 1][3] = rects[total - 1][3] + SELECTION_PAD
+    return rects
+
+
+def _chat_scrollbar_geometry(layout):
+    max_scroll = layout["max_scroll"]
+    if max_scroll <= 0:
+        return None
+    view_h = layout["view_h"]
+    track_h = view_h - 16
+    if track_h <= 24:
+        return None
+    natural_h = layout["model"]["natural_h"]
+    if natural_h <= 0:
+        return None
+    right = layout["right"]
+    track_x = right - 11
+    track_y = 88
+    track_w = 6
+    thumb_h = int(track_h * view_h / natural_h + 0.5)
+    if thumb_h < 32:
+        thumb_h = 32
+    if thumb_h > track_h:
+        thumb_h = track_h
+    travel = track_h - thumb_h
+    if travel < 1:
+        travel = 1
+    ratio = _clamp(layout["scroll_up"] / float(max_scroll), 0.0, 1.0)
+    thumb_y = track_y + travel * (1.0 - ratio)
+    return {
+        "track_x": track_x,
+        "track_y": track_y,
+        "track_w": track_w,
+        "track_h": track_h,
+        "thumb_y": thumb_y,
+        "thumb_h": thumb_h,
+        "travel": travel,
+        "max_scroll": max_scroll,
+    }
+
+
+def _chat_scrollbar_hit(geo, x, y):
+    if geo is None:
+        return ""
+    track_x = geo["track_x"]
+    if x < track_x - 7 or x >= track_x + geo["track_w"] + 7:
+        return ""
+    if y < geo["track_y"] - 4 or y >= geo["track_y"] + geo["track_h"] + 4:
+        return ""
+    if y >= geo["thumb_y"] - 2 and y < geo["thumb_y"] + geo["thumb_h"] + 2:
+        return "thumb"
+    return "track"
+
+
 def _char_width(ch, size):
     code = ord(ch)
     if code >= 0x2E80:
@@ -1103,24 +1223,17 @@ def _add_message(model, right, chat_right, is_me, text, top, gap, avatar_name):
     return top + bh + gap
 
 
-def _build_real_chat(model, right, chat_right, messages, pending_text,
-                     live_items=None, status_text=""):
-    if "blocks" not in model:
-        model["blocks"] = []
-    has_live = False
-    if live_items is not None:
-        for item in live_items:
-            if str(item.get("text", "")).strip() != "":
-                has_live = True
-                break
-    if len(messages) == 0 and pending_text == "" and not has_live:
-        model["empty"] = True
-        model["natural_h"] = 56
-        return
+def _chat_markdown_geometry(right):
     md_x = 331
     md_w = right - md_x - 18
     if md_w < 80:
         md_w = 80
+    return [md_x, md_w]
+
+
+def _build_history_chat(model, right, chat_right, messages):
+    md_x = _chat_markdown_geometry(right)[0]
+    md_w = _chat_markdown_geometry(right)[1]
     y = 18
     start = len(messages) - 50
     if start < 0:
@@ -1140,6 +1253,13 @@ def _build_real_chat(model, right, chat_right, messages, pending_text,
                 y = y + 2
             y = markdown_view.add_markdown(model, text, md_x, y, md_w)
             y = y + 12
+    return y
+
+
+def _append_chat_tail(model, right, chat_right, y, pending_text,
+                      live_items, status_text, status_detail):
+    md_x = _chat_markdown_geometry(right)[0]
+    md_w = _chat_markdown_geometry(right)[1]
     if pending_text != "":
         y = _add_message(model, right, chat_right, True, pending_text, y,
                          14, "bg_avatar_me.png")
@@ -1155,16 +1275,42 @@ def _build_real_chat(model, right, chat_right, messages, pending_text,
             y = markdown_view.add_markdown(model, text, md_x, y, md_w)
             y = y + 12
     if status_text != "":
+        detail = _truncate_text(str(status_detail), 108)
         model["status"] = {
-            "text": _truncate_text(status_text, 36),
+            "text": _truncate_text(status_text, 68),
             "x": md_x,
             "y": y + 2,
             "size": 12,
             "h": 20,
             "max_w": right - md_x - 18,
+            "detail": detail,
+            "detail_y": y + 21,
         }
         y = y + 24
+        if detail != "":
+            y = y + 18
     model["natural_h"] = y - 14 + 12
+    return y
+
+
+def _build_real_chat(model, right, chat_right, messages, pending_text,
+                     live_items=None, status_text="", status_detail=""):
+    if "blocks" not in model:
+        model["blocks"] = []
+    has_live = False
+    if live_items is not None:
+        for item in live_items:
+            if str(item.get("text", "")).strip() != "":
+                has_live = True
+                break
+    if (len(messages) == 0 and pending_text == "" and not has_live and
+            status_text == ""):
+        model["empty"] = True
+        model["natural_h"] = 56
+        return
+    y = _build_history_chat(model, right, chat_right, messages)
+    _append_chat_tail(model, right, chat_right, y, pending_text,
+                      live_items, status_text, status_detail)
 
 
 class AgentClientBase:
@@ -1235,6 +1381,7 @@ class AgentClientBase:
         self.codex_home = codex_data.default_codex_home()
         self.temp_root = codex_data.default_temp_dir()
         self.codex = codex_data.CodexClient(self.codex_home, self.temp_root)
+        self.codex.set_listener(self._on_codex_run_event)
         self.codex.cleanup_stale()
         self.model_store = model_store.load_store()
 
@@ -1268,6 +1415,7 @@ class AgentClientBase:
         self.pending_text = ""
         self.live_items = []
         self.run_status_text = ""
+        self.run_status_detail = ""
         self._chat_cache = None
         if self.current_session is not None:
             self._load_current_messages()
@@ -1282,6 +1430,9 @@ class AgentClientBase:
         self.toast = ""
         self.toast_until = 0.0
         self.chat_scroll = 0
+        self.chat_scroll_hover = ""
+        self.chat_scroll_dragging = False
+        self.chat_scroll_drag_offset = 0.0
         self.sel_anchor = None
         self.sel_caret = None
         self.selecting = False
@@ -1556,7 +1707,10 @@ class AgentClientBase:
         self.pending_text = ""
         self.live_items = []
         self.run_status_text = ""
+        self.run_status_detail = ""
         self.chat_scroll = 0
+        self.chat_scroll_hover = ""
+        self.chat_scroll_dragging = False
         self.hover = ""
         self._clear_selection()
         self._clear_composer()
@@ -1855,7 +2009,10 @@ class AgentClientBase:
         self.pending_text = ""
         self.live_items = []
         self.run_status_text = ""
+        self.run_status_detail = ""
         self.chat_scroll = 0
+        self.chat_scroll_hover = ""
+        self.chat_scroll_dragging = False
         self.hover = ""
         self._clear_selection()
         self._clear_composer()
@@ -1981,7 +2138,8 @@ class AgentClientBase:
                     cache["chars"] == total_chars and
                     cache["pending"] == self.pending_text and
                     cache["live"] == live_key and
-                    cache["status"] == self.run_status_text):
+                    cache["status"] == self.run_status_text and
+                    cache["status_detail"] == self.run_status_detail):
                 return cache["model"]
         model = {
             "bubbles": [],
@@ -1996,7 +2154,7 @@ class AgentClientBase:
         }
         _build_real_chat(model, right, chat_right, self.messages,
                          self.pending_text, self.live_items,
-                         self.run_status_text)
+                         self.run_status_text, self.run_status_detail)
         parts = []
         pos = 0
         for line in model["lines"]:
@@ -2012,6 +2170,7 @@ class AgentClientBase:
             "pending": self.pending_text,
             "live": live_key,
             "status": self.run_status_text,
+            "status_detail": self.run_status_detail,
             "model": model,
         }
         return model
@@ -2044,16 +2203,35 @@ class AgentClientBase:
     def _sync_chat_overlay(self, width, height):
         layout = self._chat_layout(width, height)
         self.chat_scroll = layout["scroll_up"]
-        self.win.layout()
+
+    def _drag_chat_scroll_to(self, y, geo):
+        thumb_y = y - self.chat_scroll_drag_offset
+        low = geo["track_y"]
+        high = geo["track_y"] + geo["travel"]
+        thumb_y = _clamp(thumb_y, low, high)
+        ratio = 1.0 - (thumb_y - low) / float(geo["travel"])
+        value = int(ratio * geo["max_scroll"] + 0.5)
+        value = _clamp(value, 0, geo["max_scroll"])
+        if value != self.chat_scroll:
+            self.chat_scroll = value
+            self.win.invalidate()
 
     def _hit_line(self, layout, x, y):
         input_top = layout["input_top"]
         if y < 80 or y >= input_top:
             return None
         lines = layout["model"]["lines"]
+        if len(lines) == 0:
+            return None
         origin_y = layout["origin_y"]
-        for line in lines:
+        idx = _line_index_near(lines, y - origin_y - 3)
+        count = len(lines)
+        while idx < count:
+            line = lines[idx]
+            idx = idx + 1
             ly = line["y"] + origin_y
+            if ly > y + 3:
+                break
             lh = line["h"]
             if y < ly - 3 or y > ly + lh + 3:
                 continue
@@ -2074,9 +2252,19 @@ class AgentClientBase:
             y = 80
         if y >= input_top:
             y = input_top - 1
-        best = lines[0]
+        idx = _line_index_near(lines, y - origin_y)
+        first = idx - 1
+        if first < 0:
+            first = 0
+        last = idx + 1
+        if last >= len(lines):
+            last = len(lines) - 1
+        best = lines[first]
         best_d = 100000.0
-        for line in lines:
+        j = first
+        while j <= last:
+            line = lines[j]
+            j = j + 1
             ly = line["y"] + origin_y
             lh = line["h"]
             if y < ly:
@@ -2088,8 +2276,6 @@ class AgentClientBase:
             if dist < best_d:
                 best_d = dist
                 best = line
-                if dist == 0.0:
-                    break
         off = _char_index_at_x(best["text"], x - best["x"], best["size"])
         return best["doc_start"] + off
 
@@ -2226,19 +2412,22 @@ class AgentClientApp(AgentClientBase):
             return
         model = layout["model"]
         origin_y = layout["origin_y"]
-        max_scroll = layout["max_scroll"]
 
         p.push_clip(317, 80, right - 317, view_h)
 
         bubbles = model["bubbles"]
-        for b in bubbles:
-            by = b["y"] + origin_y
-            if by + b["h"] < 76 or by > input_top + 4:
-                continue
-            p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"], b["fill"])
-            if b["stroke"] != "":
-                p.stroke_round_rect(b["x"], by, b["w"], b["h"], b["r"], 1,
-                                    b["stroke"])
+        if len(bubbles) > 0:
+            brange = _visible_range(bubbles, origin_y, 76, input_top + 4, 0)
+            bi = brange[0]
+            while bi < brange[1]:
+                b = bubbles[bi]
+                bi = bi + 1
+                by = b["y"] + origin_y
+                p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
+                                  b["fill"])
+                if b["stroke"] != "":
+                    p.stroke_round_rect(b["x"], by, b["w"], b["h"], b["r"], 1,
+                                        b["stroke"])
 
         widths = [1, 2, 3, 4, 5, 5, 5, 4, 3, 2, 1]
         tails = model["tails"]
@@ -2261,67 +2450,55 @@ class AgentClientApp(AgentClientBase):
             self.stamp(p, a["name"], a["x"], ay)
 
         blocks = model.get("blocks", [])
-        for b in blocks:
-            by = b["y"] + origin_y
-            if by + b["h"] < 76 or by > input_top + 4:
-                continue
-            if b["r"] > 0:
-                p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
-                                  b["fill"])
-                if b.get("stroke", "") != "":
-                    p.stroke_round_rect(b["x"], by, b["w"], b["h"], b["r"], 1,
-                                        b["stroke"])
-            else:
-                p.fill_rect(b["x"], by, b["w"], b["h"], b["fill"])
+        if len(blocks) > 0:
+            blrange = _visible_range(blocks, origin_y, 76, input_top + 4, 0)
+            bl = blrange[0]
+            while bl < blrange[1]:
+                b = blocks[bl]
+                bl = bl + 1
+                by = b["y"] + origin_y
+                if b["r"] > 0:
+                    p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
+                                      b["fill"])
+                    if b.get("stroke", "") != "":
+                        p.stroke_round_rect(b["x"], by, b["w"], b["h"],
+                                            b["r"], 1, b["stroke"])
+                else:
+                    p.fill_rect(b["x"], by, b["w"], b["h"], b["fill"])
 
         lines = model["lines"]
-        bounds = self._sel_bounds()
-        if bounds is not None:
-            sel_start = bounds[0]
-            sel_end = bounds[1]
-            for line in lines:
-                text = line["text"]
-                lstart = line["doc_start"]
-                lend = lstart + len(text)
-                if sel_end <= lstart or sel_start >= lend:
-                    continue
+        if len(lines) > 0:
+            lrange = _visible_range(lines, origin_y, 80, input_top, 6)
+            lfirst = lrange[0]
+            llast = lrange[1]
+            bounds = self._sel_bounds()
+            if bounds is not None:
+                rects = _selection_rects(lines, bounds[0], bounds[1],
+                                         origin_y, lfirst, llast)
+                for r in rects:
+                    p.fill_rect(r[0], r[1], r[2], r[3], SELECTION_BG)
+            li = lfirst
+            while li < llast:
+                line = lines[li]
+                li = li + 1
                 sy = line["y"] + origin_y
-                if sy + line["h"] < 80 or sy > input_top:
+                text = line["text"]
+                if text == "":
                     continue
-                a0 = sel_start - lstart
-                b0 = sel_end - lstart
-                if a0 < 0:
-                    a0 = 0
-                if b0 > len(text):
-                    b0 = len(text)
-                if b0 <= a0:
-                    continue
-                hx0 = line["x"] + _text_width(text[:a0], line["size"])
-                hx1 = line["x"] + _text_width(text[:b0], line["size"])
-                p.fill_rect(hx0, sy - 3, hx1 - hx0, line["h"] + 6,
-                            SELECTION_BG)
-
-        for line in lines:
-            sy = line["y"] + origin_y
-            if sy + line["h"] < 80 or sy > input_top:
-                continue
-            text = line["text"]
-            if text == "":
-                continue
-            segs = line["segments"]
-            if segs is not None:
-                for seg in segs:
-                    p.text(seg[1], seg[0], sy, line["max_w"], line["h"],
-                           line["size"], seg[2], "left")
-                    if len(seg) > 3 and seg[3]:
-                        p.text(seg[1], seg[0] + 0.7, sy, line["max_w"],
-                               line["h"], line["size"], seg[2], "left")
-            else:
-                p.text(text, line["x"], sy, line["max_w"], line["h"],
-                       line["size"], line["color"], "left")
-                if line.get("bold", False):
-                    p.text(text, line["x"] + 0.7, sy, line["max_w"],
-                           line["h"], line["size"], line["color"], "left")
+                segs = line["segments"]
+                if segs is not None:
+                    for seg in segs:
+                        p.text(seg[1], seg[0], sy, line["max_w"], line["h"],
+                               line["size"], seg[2], "left")
+                        if len(seg) > 3 and seg[3]:
+                            p.text(seg[1], seg[0] + 0.7, sy, line["max_w"],
+                                   line["h"], line["size"], seg[2], "left")
+                else:
+                    p.text(text, line["x"], sy, line["max_w"], line["h"],
+                           line["size"], line["color"], "left")
+                    if line.get("bold", False):
+                        p.text(text, line["x"] + 0.7, sy, line["max_w"],
+                               line["h"], line["size"], line["color"], "left")
 
         status = model.get("status", None)
         if status is not None:
@@ -2329,6 +2506,12 @@ class AgentClientApp(AgentClientBase):
             if sy + status["h"] >= 80 and sy <= input_top:
                 p.text(status["text"], status["x"], sy, status["max_w"],
                        status["h"], status["size"], PRIMARY, "left")
+            detail = status.get("detail", "")
+            if detail != "":
+                dy = status["detail_y"] + origin_y
+                if dy + 16 >= 80 and dy <= input_top:
+                    p.text(detail, status["x"], dy, status["max_w"], 16, 11,
+                           TEXT_MUTED, "left")
 
         if model["empty"]:
             p.text("暂无消息，在下方输入内容开始新的 Codex 会话", 317, 150,
@@ -2337,25 +2520,30 @@ class AgentClientApp(AgentClientBase):
 
         p.pop_clip()
 
-        if max_scroll > 0:
-            track_x = right - 11
-            track_y = 88
-            track_w = 6
-            track_h = view_h - 16
-            if track_h > 24:
-                p.fill_round_rect(track_x, track_y, track_w, track_h, 3,
-                                  SCROLL_TRACK)
-                natural_h = model["natural_h"]
-                thumb_h = int(track_h * view_h / natural_h + 0.5)
-                if thumb_h < 32:
-                    thumb_h = 32
-                if thumb_h > track_h:
-                    thumb_h = track_h
-                ratio = layout["scroll_up"] / float(max_scroll)
-                thumb_y = track_y + int((track_h - thumb_h) * (1.0 - ratio)
-                                        + 0.5)
-                p.fill_round_rect(track_x, thumb_y, track_w, thumb_h, 3,
-                                  SCROLL_THUMB)
+        geo = _chat_scrollbar_geometry(layout)
+        if geo is not None:
+            track_x = geo["track_x"]
+            track_y = geo["track_y"]
+            track_w = geo["track_w"]
+            track_h = geo["track_h"]
+            p.fill_round_rect(track_x, track_y, track_w, track_h, 3,
+                              SCROLL_TRACK)
+            thumb_x = track_x
+            thumb_w = track_w
+            radius = 3
+            color = SCROLL_THUMB
+            if self.chat_scroll_dragging:
+                thumb_x = track_x - 2
+                thumb_w = 10
+                radius = 5
+                color = SCROLL_THUMB_ACTIVE
+            elif self.chat_scroll_hover != "":
+                thumb_x = track_x - 2
+                thumb_w = 10
+                radius = 5
+                color = SCROLL_THUMB_HOVER
+            p.fill_round_rect(thumb_x, geo["thumb_y"], thumb_w,
+                              geo["thumb_h"], radius, color)
 
     def paint_file_preview(self, p, width, height):
         right = width - 4
@@ -2972,20 +3160,9 @@ class AgentClientApp(AgentClientBase):
         self.model_test_message = "正在测试连接…"
         self.model_test_started = time.time()
         self.win.invalidate()
-        self.win.after(250, self._poll_model_test)
 
-    def _poll_model_test(self, ev):
-        run = self.model_test_run
-        if run is None:
-            return
-        try:
-            self.codex.poll_run(run)
-        except Exception as exc:
-            run["finished"] = True
-            run["exit_code"] = -1
-            run["error_text"] = str(exc)
-        if not run.get("finished", False):
-            self.win.after(250, self._poll_model_test)
+    def _finish_model_test(self, run):
+        if run is None or run is not self.model_test_run:
             return
         self.model_test_run = None
         if run.get("cancelled", False):
@@ -3208,18 +3385,44 @@ class AgentClientApp(AgentClientBase):
         width = size[0]
         height = size[1]
         right = width - 4
+        scroll_hit = ""
+        if self.nav_mode == "chat" and not self.selecting:
+            layout = self._chat_layout(width, height)
+            geo = _chat_scrollbar_geometry(layout)
+            if self.chat_scroll_dragging:
+                if geo is None:
+                    self.chat_scroll_dragging = False
+                else:
+                    self._drag_chat_scroll_to(y, geo)
+                    changed = False
+                    if self.chat_scroll_hover != "thumb":
+                        self.chat_scroll_hover = "thumb"
+                        changed = True
+                    if self.hover != "":
+                        self.hover = ""
+                        changed = True
+                    if changed:
+                        self.win.invalidate()
+                    self.surface.cursor = "arrow"
+                    return
+            scroll_hit = _chat_scrollbar_hit(geo, x, y)
         if self.selecting and self.nav_mode == "chat":
             layout = self._chat_layout(width, height)
             offset = self._nearest_offset(layout, x, y)
             if offset is not None and offset != self.sel_caret:
                 self.sel_caret = offset
                 self.win.invalidate()
-        target = self._hover_target(x, y, width, height)
+        target = ""
+        if scroll_hit == "":
+            target = self._hover_target(x, y, width, height)
         if target != self.hover:
             self.hover = target
             self.win.invalidate()
+        if scroll_hit != self.chat_scroll_hover:
+            self.chat_scroll_hover = scroll_hit
+            self.win.invalidate()
         cursor = "arrow"
-        if self.nav_mode == "chat":
+        if self.nav_mode == "chat" and scroll_hit == "":
             input_top = _input_top(height)
             if x >= 317 and x < right and y >= 80 and y < input_top:
                 cursor = "text"
@@ -3233,6 +3436,12 @@ class AgentClientApp(AgentClientBase):
             changed = True
         if self.selecting:
             self.selecting = False
+            changed = True
+        if self.chat_scroll_dragging:
+            self.chat_scroll_dragging = False
+            changed = True
+        if self.chat_scroll_hover != "":
+            self.chat_scroll_hover = ""
             changed = True
         if changed:
             self.win.invalidate()
@@ -3252,8 +3461,30 @@ class AgentClientApp(AgentClientBase):
         input_top = _input_top(height)
         if x < 317 or x >= right or y < 80 or y >= input_top:
             return
-        self._clear_selection()
         layout = self._chat_layout(width, height)
+        geo = _chat_scrollbar_geometry(layout)
+        zone = _chat_scrollbar_hit(geo, x, y)
+        if zone == "thumb":
+            self._clear_selection()
+            self.chat_scroll_dragging = True
+            self.chat_scroll_drag_offset = _clamp(
+                y - geo["thumb_y"], 0.0, float(geo["thumb_h"]))
+            self.chat_scroll_hover = "thumb"
+            self.hover = ""
+            self.surface.cursor = "arrow"
+            self.win.invalidate()
+            return
+        if zone == "track":
+            self._clear_selection()
+            self.chat_scroll_dragging = True
+            self.chat_scroll_drag_offset = geo["thumb_h"] * 0.5
+            self.chat_scroll_hover = "thumb"
+            self.hover = ""
+            self._drag_chat_scroll_to(y, geo)
+            self.surface.cursor = "arrow"
+            self.win.invalidate()
+            return
+        self._clear_selection()
         hit = self._hit_line(layout, x, y)
         if hit is None:
             self.win.invalidate()
@@ -3265,6 +3496,15 @@ class AgentClientApp(AgentClientBase):
         self.win.invalidate()
 
     def on_surface_up(self, ev):
+        if self.chat_scroll_dragging:
+            self.chat_scroll_dragging = False
+            pos = self.design_pos(ev)
+            size = self.design_client_size()
+            layout = self._chat_layout(size[0], size[1])
+            geo = _chat_scrollbar_geometry(layout)
+            self.chat_scroll_hover = _chat_scrollbar_hit(geo, pos[0], pos[1])
+            self.win.invalidate()
+            return
         if not self.selecting:
             return
         self.selecting = False
@@ -3291,6 +3531,9 @@ class AgentClientApp(AgentClientBase):
             return
         self.selecting = False
         layout = self._chat_layout(width, height)
+        geo = _chat_scrollbar_geometry(layout)
+        if _chat_scrollbar_hit(geo, x, y) != "":
+            return
         hit = self._hit_line(layout, x, y)
         if hit is None:
             self._clear_selection()
@@ -3405,7 +3648,6 @@ class AgentClientApp(AgentClientBase):
         before = self.chat_scroll
         self.chat_scroll = _clamp(before + step, 0, layout["max_scroll"])
         if self.chat_scroll != before:
-            self._sync_chat_overlay(width, height)
             self.win.invalidate()
 
     def on_search_input(self, text):
@@ -3466,14 +3708,16 @@ class AgentClientApp(AgentClientBase):
         self.pending_text = msg
         self.live_items = []
         self.run_status_text = "正在启动 Codex…"
+        self.run_status_detail = ""
         self._clear_composer()
         self.chat_scroll = 0
+        self.chat_scroll_hover = ""
+        self.chat_scroll_dragging = False
         self.hover = ""
         self._clear_selection()
         size = self.design_client_size()
         self._sync_chat_overlay(size[0], size[1])
         self.win.invalidate()
-        self.win.after(100, self._poll_run)
 
     def _stop_active_run(self):
         run = self.active_run
@@ -3484,53 +3728,60 @@ class AgentClientApp(AgentClientBase):
         except Exception:
             pass
         self.run_status_text = "正在停止…"
+        self.run_status_detail = ""
         size = self.design_client_size()
         self._sync_chat_overlay(size[0], size[1])
         self.win.invalidate()
         self.show_toast("正在停止 Codex…")
 
-    def _poll_run(self, ev):
-        if self.closing:
+    def _on_codex_run_event(self, run):
+        if self.closing or run is None:
             return
-        run = self.active_run
-        if run is None:
+        if self.model_test_run is not None and run is self.model_test_run:
+            if run.get("finished", False):
+                self._finish_model_test(run)
             return
-        try:
-            self.codex.poll_run(run)
-        except Exception as exc:
-            run["finished"] = True
-            run["exit_code"] = -1
-            run["error_text"] = str(exc)
-        if not run.get("finished", False):
-            if run.get("cancelled", False):
-                status_text = "正在停止…"
-            else:
-                status_text = str(run.get("status_text", "") or "")
-            live_items = []
-            for item in run.get("live_items", []):
-                text = str(item.get("text", ""))
-                if text.strip() == "":
-                    continue
-                live_items.append({
-                    "id": item.get("id", ""),
-                    "text": text,
-                    "done": bool(item.get("done", False)),
-                })
-            changed = (status_text != self.run_status_text or
-                       live_items != self.live_items)
-            self.run_status_text = status_text
-            self.live_items = live_items
-            if changed:
-                size = self.design_client_size()
-                if self.chat_scroll < 0:
-                    self.chat_scroll = 0
-                self._sync_chat_overlay(size[0], size[1])
-                self.win.invalidate()
-            self.win.after(100, self._poll_run)
+        if run is not self.active_run:
+            return
+        if run.get("finished", False):
+            self._finish_active_run(run)
+            return
+        if run.get("cancelled", False):
+            status_text = "正在停止…"
+            status_detail = ""
+        else:
+            status_text = str(run.get("status_text", "") or "")
+            status_detail = str(run.get("status_detail", "") or "")
+        live_items = []
+        for item in run.get("live_items", []):
+            text = str(item.get("text", ""))
+            if text.strip() == "":
+                continue
+            live_items.append({
+                "id": item.get("id", ""),
+                "text": text,
+                "done": bool(item.get("done", False)),
+            })
+        changed = (status_text != self.run_status_text or
+                   status_detail != self.run_status_detail or
+                   live_items != self.live_items)
+        self.run_status_text = status_text
+        self.run_status_detail = status_detail
+        self.live_items = live_items
+        if changed:
+            size = self.design_client_size()
+            if self.chat_scroll < 0:
+                self.chat_scroll = 0
+            self._sync_chat_overlay(size[0], size[1])
+            self.win.invalidate()
+
+    def _finish_active_run(self, run):
+        if run is None or run is not self.active_run:
             return
         self.active_run = None
         self.live_items = []
         self.run_status_text = ""
+        self.run_status_detail = ""
         submitted = self.pending_text
         self.pending_text = ""
         cancelled = run.get("cancelled", False)
@@ -3660,6 +3911,8 @@ class AgentClientApp(AgentClientBase):
                 self.query = ""
             self._refresh_filtered()
             self.hover = ""
+            self.chat_scroll_hover = ""
+            self.chat_scroll_dragging = False
         chat_active = self.nav_mode == "chat"
         file_active = self.nav_mode == "files"
         model_active = self.nav_mode == "model"

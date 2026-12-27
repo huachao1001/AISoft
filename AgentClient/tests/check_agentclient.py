@@ -607,7 +607,9 @@ def check_assets_and_contract():
           "代码编辑器始终铺满右侧预览区并保持 1 倍字号")
     check("_copy_pill_rect" not in main_py and "复制按钮" not in main_py,
           "选中文字后不显示浮动复制按钮")
-    check("sy - 3" in main_py and "line[\"h\"] + 6" in main_py and
+    check("SELECTION_PAD = 3" in main_py and
+          "rects[0][1] - SELECTION_PAD" in main_py and
+          "rects[0][3] + SELECTION_PAD" in main_py and
           "cursor = \"text\"" in main_py,
           "选区上下有留白，可选区域使用编辑型光标")
     check("self.code_editor.background = \"transparent\"" in main_py and
@@ -656,6 +658,28 @@ def check_assets_and_contract():
           "live_items" in main_py and
           "run_status_text" in main_py,
           "聊天输入接入真实 Codex app-server，实时展示状态与流式内容，可启动/停止/清理运行目录")
+    check("import process" in codex_py and
+          "process.open(" in codex_py and
+          "\"initialized\"" in codex_py and
+          "turn/interrupt" in codex_py and
+          "execCommandApproval" in codex_py and
+          "applyPatchApproval" in codex_py and
+          "item/commandExecution/requestApproval" in codex_py and
+          "def _reply_server_request" in codex_py and
+          "def _on_process_event" in codex_py,
+          "Codex app-server 使用 AiPy 原生 process 管道做 JSON-RPC 2.0 双向通信"
+          "（initialize/initialized、审批请求回复、turn/interrupt）")
+    check("self.codex.set_listener(self._on_codex_run_event)" in main_py and
+          "def _on_codex_run_event" in main_py and
+          "def _finish_active_run" in main_py and
+          "def _finish_model_test" in main_py and
+          "run_status_detail" in main_py and
+          "self.win.after(100, self._poll_run)" not in main_py and
+          "self.win.after(250, self._poll_model_test)" not in main_py and
+          "def _poll_run" not in main_py and
+          "def _poll_model_test" not in main_py and
+          "self.codex.poll_run(" not in main_py,
+          "界面通过 process 事件回调实时更新，不使用 100ms/250ms 定时轮询")
     check("def add_markdown" in markdown_py and
           "def parse_inline" in markdown_py and
           "markdown_view.add_markdown(model, text, md_x, y, md_w)" in main_py and

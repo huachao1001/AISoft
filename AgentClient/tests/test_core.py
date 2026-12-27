@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -81,6 +82,202 @@ def _install_runtime_stubs():
                 return -2
 
         os.run = os_run
+
+    if "process" not in sys.modules:
+        process_mod = types.ModuleType("process")
+
+        def _arg_quote(value):
+            text = str(value)
+            out = []
+            backslashes = 0
+            for ch in text:
+                if ch == "\\":
+                    backslashes += 1
+                elif ch == '"':
+                    out.append("\\" * (backslashes * 2 + 1))
+                    out.append('"')
+                    backslashes = 0
+                else:
+                    if backslashes:
+                        out.append("\\" * backslashes)
+                        backslashes = 0
+                    out.append(ch)
+            if backslashes:
+                out.append("\\" * (backslashes * 2))
+            return '"' + "".join(out) + '"'
+
+        class _StubProcess:
+            def __init__(self, command, args, cwd, env, on_event):
+                self._proc = None
+                self._lock = threading.Lock()
+                self._events = []
+                self._readers = []
+                self._error = ""
+                self._pid = 0
+                self._on_event = on_event
+                try:
+                    resolved = shutil.which(command)
+                    if not resolved:
+                        self._error = "找不到可执行文件：" + str(command)
+                        return
+                    full_env = os.environ.copy()
+                    if isinstance(env, dict):
+                        for key in env:
+                            full_env[str(key)] = str(env[key])
+                    argv = [str(a) for a in args]
+                    if (resolved.lower().endswith(".cmd") or
+                            resolved.lower().endswith(".bat")):
+                        comspec = os.environ.get("ComSpec", "cmd.exe")
+                        inner = '"' + resolved + '"'
+                        for item in argv:
+                            inner += " " + _arg_quote(item)
+                        command_line = ('"' + comspec + '" /d /s /c "' +
+                                        inner + '"')
+                    else:
+                        command_line = '"' + resolved + '"'
+                        for item in argv:
+                            command_line += " " + _arg_quote(item)
+                    flags = 0
+                    if os.name == "nt":
+                        flags = (
+                            getattr(subprocess, "CREATE_NO_WINDOW", 0) |
+                            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                    self._proc = subprocess.Popen(
+                        command_line, cwd=cwd or None, env=full_env,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, creationflags=flags,
+                        bufsize=0)
+                    self._pid = int(self._proc.pid)
+                except Exception as exc:
+                    self._error = str(exc)
+                    return
+                for stream, kind in ((self._proc.stdout, "stdout"),
+                                     (self._proc.stderr, "stderr")):
+                    reader = threading.Thread(
+                        target=self._read_stream, args=(stream, kind))
+                    reader.daemon = True
+                    reader.start()
+                    self._readers.append(reader)
+                waiter = threading.Thread(target=self._wait_exit)
+                waiter.daemon = True
+                waiter.start()
+
+            def _push(self, event):
+                with self._lock:
+                    self._events.append(event)
+
+            def _read_stream(self, stream, kind):
+                try:
+                    while True:
+                        raw = stream.readline()
+                        if not raw:
+                            break
+                        if isinstance(raw, bytes):
+                            text = raw.decode("utf-8", "replace")
+                        else:
+                            text = str(raw)
+                        text = text.rstrip("\r\n")
+                        if text != "":
+                            self._push({"event": kind, "text": text,
+                                        "code": 0, "pid": self._pid})
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+            def _wait_exit(self):
+                code = -1
+                try:
+                    code = int(self._proc.wait())
+                except Exception:
+                    code = -1
+                for reader in self._readers:
+                    reader.join(timeout=5.0)
+                self._push({"event": "exit", "text": "", "code": code,
+                            "pid": self._pid})
+
+            def write(self, text):
+                if self._proc is None or self._proc.stdin is None:
+                    return False
+                try:
+                    self._proc.stdin.write(str(text).encode("utf-8"))
+                    self._proc.stdin.flush()
+                    return True
+                except Exception:
+                    return False
+
+            def close_stdin(self):
+                if self._proc is None or self._proc.stdin is None:
+                    return
+                try:
+                    self._proc.stdin.close()
+                except Exception:
+                    pass
+                self._proc.stdin = None
+
+            def _kill_tree(self):
+                if self._proc is None or self._pid <= 0:
+                    return False
+                if self._proc.poll() is not None:
+                    return False
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(self._pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return True
+                except Exception:
+                    try:
+                        self._proc.kill()
+                        return True
+                    except Exception:
+                        return False
+
+            def terminate(self):
+                return self._kill_tree()
+
+            def terminate_after(self, milliseconds):
+                if self._proc is None:
+                    return False
+                delay = max(0, int(milliseconds)) / 1000.0
+
+                def timer():
+                    try:
+                        self._proc.wait(timeout=delay)
+                    except Exception:
+                        self._kill_tree()
+                thread = threading.Thread(target=timer)
+                thread.daemon = True
+                thread.start()
+                return True
+
+            def is_alive(self):
+                return self._proc is not None and self._proc.poll() is None
+
+            def pid(self):
+                return self._pid
+
+            def exit_code(self):
+                if self._proc is None:
+                    return None
+                return self._proc.poll()
+
+            def error(self):
+                return self._error
+
+            def drain(self):
+                with self._lock:
+                    events = list(self._events)
+                    self._events = []
+                return events
+
+        def process_open(command, args, cwd="", env=None, on_event=None):
+            return _StubProcess(command, list(args), cwd, env, on_event)
+
+        process_mod.open = process_open
+        sys.modules["process"] = process_mod
 
     if "ui" not in sys.modules:
         ui_mod = types.ModuleType("ui")
@@ -478,6 +675,19 @@ if run_mode == "slow":
     while len(stopped) == 0 and time.time() < deadline:
         time.sleep(0.05)
     sys.exit(0)
+if mode == "approval":
+    emit({"jsonrpc": "2.0", "id": "srv-1",
+          "method": "execCommandApproval", "params": {}})
+    emit({"jsonrpc": "2.0", "id": 42,
+          "method": "item/commandExecution/requestApproval", "params": {}})
+    emit({"jsonrpc": "2.0", "id": "srv-3",
+          "method": "item/permissions/requestApproval", "params": {}})
+    emit({"jsonrpc": "2.0", "id": "srv-4",
+          "method": "unknown/method", "params": {}})
+    replies = []
+    for _ in range(4):
+        replies.append(read_msg())
+    log_entry({"approval_responses": replies})
 answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
 first = answer
 rest = ""
@@ -588,9 +798,11 @@ class CodexClientTests(unittest.TestCase):
         with open(self.log_path, "r", encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
 
-    def _wait_log_entries(self, count=1, timeout=10.0):
+    def _wait_log_entries(self, count=1, timeout=10.0, run=None):
         deadline = time.time() + timeout
         while time.time() < deadline:
+            if run is not None:
+                self.client.poll_run(run)
             entries = self._log_entries()
             if len(entries) >= count:
                 return entries
@@ -797,7 +1009,7 @@ class CodexClientTests(unittest.TestCase):
     def test_stop_run_graceful(self):
         run = self.client.start_run(self.cwd, "FAKE_SLOW_STOP", "", None,
                                     "run", "")
-        entries = self._wait_log_entries(1)
+        entries = self._wait_log_entries(1, run=run)
         child_pid = entries[0]["pid"]
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -821,7 +1033,7 @@ class CodexClientTests(unittest.TestCase):
     def test_stop_run_force(self):
         run = self.client.start_run(self.cwd, "FAKE_SLOW_STOP", "", None,
                                     "run", "")
-        entries = self._wait_log_entries(1)
+        entries = self._wait_log_entries(1, run=run)
         child_pid = entries[0]["pid"]
         time.sleep(0.25)
         self.client.poll_run(run)
@@ -833,6 +1045,75 @@ class CodexClientTests(unittest.TestCase):
         while time.time() < deadline and self._pid_alive(child_pid):
             time.sleep(0.1)
         self.assertFalse(self._pid_alive(child_pid))
+
+    def test_server_approval_requests_get_jsonrpc_replies(self):
+        os.environ["FAKE_CODEX_MODE"] = "approval"
+        run = self.client.start_run(self.cwd, "approval please", "", None,
+                                    "run", "")
+        run = self._watch_run(run)[0]
+        self.assertTrue(run["finished"])
+        entries = self._log_entries()
+        replies = []
+        for entry in entries:
+            if "approval_responses" in entry:
+                replies = entry["approval_responses"]
+        self.assertEqual(len(replies), 4)
+        by_id = {}
+        for reply in replies:
+            if isinstance(reply, dict):
+                by_id[reply.get("id")] = reply
+        self.assertEqual(by_id["srv-1"]["result"],
+                         {"decision": "denied"})
+        self.assertEqual(by_id[42]["result"], {"decision": "decline"})
+        self.assertIn("permissions", by_id["srv-3"]["result"])
+        self.assertEqual(by_id["srv-4"]["error"]["code"], -32601)
+        self.assertIn("srv-1", by_id)
+
+    def test_event_listener_updates_without_polling(self):
+        seen = []
+
+        def on_event(run):
+            live = ""
+            items = run.get("live_items", [])
+            if len(items) > 0:
+                live = str(items[len(items) - 1].get("text", ""))
+            seen.append((bool(run.get("finished", False)),
+                         str(run.get("status_text", "")), live))
+
+        self.client.set_listener(on_event)
+        run = self.client.start_run(self.cwd, "FAKE_STREAM_PROMPT hello", "",
+                                    None, "run", "")
+        run = self._watch_run(run)[0]
+        self.assertTrue(run["finished"])
+        distinct = []
+        for item in seen:
+            if len(distinct) == 0 or distinct[len(distinct) - 1] != item:
+                distinct.append(item)
+        self.assertGreaterEqual(len(distinct), 4)
+        statuses = [item[1] for item in distinct]
+        self.assertIn("正在生成回复…", statuses)
+        partial = False
+        for item in distinct:
+            text = item[2]
+            if (text != "" and text != "FAKE_CODEX_REPLY_OK" and
+                    "FAKE_CODEX_REPLY_OK".startswith(text)):
+                partial = True
+        self.assertTrue(partial)
+        self.assertTrue(distinct[len(distinct) - 1][0])
+
+    def test_missing_codex_command(self):
+        empty_bin = os.path.join(self.root, "empty_bin")
+        os.makedirs(empty_bin, exist_ok=True)
+        saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = empty_bin
+        try:
+            run = self.client.start_run(self.cwd, "hi", "", None, "run", "")
+        finally:
+            os.environ["PATH"] = saved
+        self.assertTrue(run["finished"])
+        self.assertNotEqual(run["exit_code"], 0)
+        self.assertIn("找不到 codex 命令", run["error_text"])
+        self.assertFalse(os.path.isdir(run["dir"]))
 
 class ModelStoreTests(unittest.TestCase):
     def setUp(self):
@@ -1286,6 +1567,7 @@ class MainLogicTests(unittest.TestCase):
         dummy.pending_text = ""
         dummy.live_items = []
         dummy.run_status_text = ""
+        dummy.run_status_detail = ""
         dummy._chat_cache = None
         first = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
         second = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
@@ -1294,8 +1576,240 @@ class MainLogicTests(unittest.TestCase):
         third = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
         self.assertIsNot(first, third)
         self.assertIn("新内容", third["text"])
+        dummy.run_status_text = "正在运行命令…"
+        dummy.run_status_detail = "npm test"
+        detail_model = app_main.AgentClientApp.build_chat_model(
+            dummy, 1080, 760)
+        self.assertEqual(detail_model["status"]["detail"], "npm test")
         fourth = app_main.AgentClientApp.build_chat_model(dummy, 1000, 760)
-        self.assertIsNot(third, fourth)
+        self.assertIsNot(detail_model, fourth)
+
+    def _chat_dummy(self, messages):
+        class StubWin:
+            def __init__(self):
+                self.invalidate_count = 0
+
+            def invalidate(self):
+                self.invalidate_count += 1
+
+            def layout(self):
+                raise AssertionError("滚动聊天内容不应触发整窗 layout")
+
+        class StubSurface:
+            def __init__(self):
+                self.cursor = ""
+
+        class Dummy:
+            pass
+
+        dummy = Dummy()
+        dummy.messages = messages
+        dummy.pending_text = ""
+        dummy.live_items = []
+        dummy.run_status_text = ""
+        dummy.run_status_detail = ""
+        dummy._chat_cache = None
+        dummy.chat_scroll = 0
+        dummy.chat_scroll_hover = ""
+        dummy.chat_scroll_dragging = False
+        dummy.chat_scroll_drag_offset = 0.0
+        dummy.sel_anchor = None
+        dummy.sel_caret = None
+        dummy.selecting = False
+        dummy.hover = ""
+        dummy.nav_mode = "chat"
+        dummy.win = StubWin()
+        dummy.surface = StubSurface()
+        dummy.design_client_size = lambda: [1080, 760]
+        dummy.design_pos = lambda ev: [int(ev[0]), int(ev[1])]
+        dummy._hover_target = lambda x, y, w, h: ""
+        dummy._sel_bounds = types.MethodType(
+            app_main.AgentClientBase._sel_bounds, dummy)
+        dummy._clear_selection = types.MethodType(
+            app_main.AgentClientBase._clear_selection, dummy)
+        dummy._chat_layout = types.MethodType(
+            app_main.AgentClientBase._chat_layout, dummy)
+        dummy.build_chat_model = types.MethodType(
+            app_main.AgentClientBase.build_chat_model, dummy)
+        dummy._hit_line = types.MethodType(
+            app_main.AgentClientBase._hit_line, dummy)
+        dummy._nearest_offset = types.MethodType(
+            app_main.AgentClientBase._nearest_offset, dummy)
+        dummy._drag_chat_scroll_to = types.MethodType(
+            app_main.AgentClientBase._drag_chat_scroll_to, dummy)
+        return dummy
+
+    def test_selection_rects_do_not_overlap(self):
+        messages = [
+            {"role": "user", "text": "用户消息第一行\n用户消息第二行"},
+            {"role": "assistant",
+             "text": "第一段中文内容，用于测试选中多行时不会互相重叠。\n"
+                     "第二段同样被选中。\n"
+                     "第三段继续被选中。"},
+        ]
+        dummy = self._chat_dummy(messages)
+        layout = dummy._chat_layout(1080, 760)
+        lines = layout["model"]["lines"]
+        total = len(layout["model"]["text"])
+        rects = app_main._selection_rects(
+            lines, 0, total, layout["origin_y"], 0, len(lines))
+        self.assertGreaterEqual(len(rects), 4)
+        for i in range(len(rects) - 1):
+            bottom = rects[i][1] + rects[i][3]
+            self.assertLessEqual(bottom, rects[i + 1][1] + 0.001)
+        first_line = None
+        last_line = None
+        for line in lines:
+            if line["text"] != "":
+                if first_line is None:
+                    first_line = line
+                last_line = line
+        self.assertAlmostEqual(
+            rects[0][1],
+            layout["origin_y"] + first_line["y"] - app_main.SELECTION_PAD,
+            places=3)
+        self.assertAlmostEqual(
+            rects[len(rects) - 1][1] + rects[len(rects) - 1][3],
+            layout["origin_y"] + last_line["y"] + last_line["h"]
+            + app_main.SELECTION_PAD,
+            places=3)
+        single = app_main._selection_rects(
+            lines, 0, len(lines[0]["text"]), layout["origin_y"], 0, 1)
+        self.assertEqual(len(single), 1)
+        self.assertEqual(
+            single[0][3], lines[0]["h"] + 2 * app_main.SELECTION_PAD)
+
+    def test_viewport_only_paints_visible_chat_lines(self):
+        class FakePainter:
+            def __init__(self):
+                self.texts = []
+                self.rects = 0
+
+            def width(self):
+                return 1080
+
+            def height(self):
+                return 760
+
+            def push_clip(self, x, y, w, h):
+                pass
+
+            def pop_clip(self):
+                pass
+
+            def fill_rect(self, x, y, w, h, color):
+                self.rects += 1
+
+            def fill_round_rect(self, x, y, w, h, radius, color):
+                self.rects += 1
+
+            def stroke_round_rect(self, x, y, w, h, radius, width, color):
+                pass
+
+            def text(self, value, x, y, w, h, size, color, align):
+                self.texts.append(value)
+
+            def draw_image(self, icon, x, y, w, h, turns):
+                pass
+
+        messages = []
+        for m in range(30):
+            rows = []
+            for i in range(70):
+                rows.append("CTX_%02d_%02d context line for virtual viewport" %
+                            (m, i))
+            messages.append({"role": "assistant", "text": "\n".join(rows)})
+        dummy = self._chat_dummy(messages)
+        layout = dummy._chat_layout(1080, 760)
+        self.assertGreater(len(layout["model"]["lines"]), 1500)
+        bottom_painter = FakePainter()
+        dummy.chat_scroll = 0
+        app_main.AgentClientApp.paint_chat(dummy, bottom_painter, 1080, 760)
+        top_painter = FakePainter()
+        dummy.chat_scroll = layout["max_scroll"]
+        app_main.AgentClientApp.paint_chat(dummy, top_painter, 1080, 760)
+        self.assertGreater(len(bottom_painter.texts), 5)
+        self.assertLess(len(bottom_painter.texts), 120)
+        self.assertLess(len(top_painter.texts), 120)
+        self.assertTrue(
+            any(t.startswith("CTX_29_") for t in bottom_painter.texts))
+        self.assertTrue(
+            any(t.startswith("CTX_00_") for t in top_painter.texts))
+        self.assertFalse(
+            any(t.startswith("CTX_00_") for t in bottom_painter.texts))
+
+    def test_chat_scrollbar_geometry_hit_and_drag(self):
+        model = {"natural_h": 1516, "lines": [], "blocks": [], "bubbles": [],
+                 "tails": [], "avatars": [], "text": "", "empty": False,
+                 "status": None}
+        layout = {"model": model, "max_scroll": 1000, "view_h": 516,
+                  "scroll_up": 0, "right": 1076, "origin_y": 0,
+                  "input_top": 596}
+        geo = app_main._chat_scrollbar_geometry(layout)
+        self.assertIsNotNone(geo)
+        self.assertEqual(geo["track_x"], 1065)
+        self.assertEqual(geo["track_w"], 6)
+        self.assertEqual(geo["thumb_h"], 170)
+        self.assertAlmostEqual(geo["thumb_y"], 418.0, places=3)
+        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 500), "thumb")
+        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 120), "track")
+        self.assertEqual(app_main._chat_scrollbar_hit(geo, 900, 500), "")
+        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 50), "")
+        layout["scroll_up"] = 1000
+        geo_top = app_main._chat_scrollbar_geometry(layout)
+        self.assertAlmostEqual(geo_top["thumb_y"], 88.0, places=3)
+        layout["max_scroll"] = 0
+        self.assertIsNone(app_main._chat_scrollbar_geometry(layout))
+
+        messages = []
+        for m in range(12):
+            rows = []
+            for i in range(40):
+                rows.append("滚动测试 %d-%d：较长的聊天内容用于产生滚动条。" % (m, i))
+            messages.append({"role": "assistant", "text": "\n".join(rows)})
+        dummy = self._chat_dummy(messages)
+        app_main.AgentClientBase._sync_chat_overlay(dummy, 1080, 760)
+        real_layout = dummy._chat_layout(1080, 760)
+        self.assertGreater(real_layout["max_scroll"], 200)
+        real_geo = app_main._chat_scrollbar_geometry(real_layout)
+        x = real_geo["track_x"] + 3
+        thumb_mid = int(real_geo["thumb_y"] + real_geo["thumb_h"] * 0.5)
+        # 悬停滚动条：滑块进入 hover 态且光标保持箭头
+        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
+        self.assertEqual(dummy.chat_scroll_hover, "thumb")
+        self.assertEqual(dummy.surface.cursor, "arrow")
+        # 文本区域：恢复 I 型光标且清空滚动条 hover
+        app_main.AgentClientApp.on_surface_move(dummy, [500, 200])
+        self.assertEqual(dummy.chat_scroll_hover, "")
+        self.assertEqual(dummy.surface.cursor, "text")
+        # 按住滑块向上拖动：内容向上滚动（scroll_up 增大）
+        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
+        app_main.AgentClientApp.on_surface_down(dummy, [x, thumb_mid])
+        self.assertTrue(dummy.chat_scroll_dragging)
+        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid - 150])
+        self.assertGreater(dummy.chat_scroll, 100)
+        self.assertEqual(dummy.surface.cursor, "arrow")
+        dragged = dummy.chat_scroll
+        app_main.AgentClientApp.on_surface_up(dummy, [x, thumb_mid - 150])
+        self.assertFalse(dummy.chat_scroll_dragging)
+        self.assertEqual(dummy.chat_scroll, dragged)
+        # 点击轨道空白处直接跳到对应位置
+        app_main.AgentClientApp.on_surface_down(dummy, [x, 100])
+        self.assertTrue(dummy.chat_scroll_dragging)
+        jumped = dummy.chat_scroll
+        self.assertGreater(jumped, dragged)
+        app_main.AgentClientApp.on_surface_up(dummy, [x, 100])
+        # 滚轮只改滚动量 + 重绘，不触发 win.layout()
+        app_main.AgentClientApp.on_any_wheel(dummy, [-120, 700, 300])
+        self.assertLess(dummy.chat_scroll, jumped)
+        self.assertGreater(dummy.win.invalidate_count, 0)
+        # 离开窗口时结束拖拽并清除 hover
+        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
+        app_main.AgentClientApp.on_surface_down(dummy, [x, thumb_mid])
+        app_main.AgentClientApp.on_surface_leave(dummy, [])
+        self.assertFalse(dummy.chat_scroll_dragging)
+        self.assertEqual(dummy.chat_scroll_hover, "")
+        self.assertEqual(dummy.surface.cursor, "arrow")
 
 
 if __name__ == "__main__":

@@ -598,6 +598,10 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/sys/src/module.cpp
   src/libs/sys/src/fn_argv.cpp
   src/libs/sys/src/fn_executable.cpp
+  # process：原生双向管道、进程树终止与线程安全事件派发
+  src/libs/process/src/module.cpp
+  src/libs/process/src/process_win.cpp
+  src/libs/process/src/fn_open.cpp
   # os.registry：通用注册表读写（HKLM / HKCU，任意相对路径）
   src/libs/os_registry/src/module.cpp
   src/libs/os_registry/src/support.cpp
@@ -1055,6 +1059,7 @@ set(AIPY_SYSTEM_MODULE_SPECS
   "json:json:"
   "archive:archive:"
   "sys:sys:"
+  "process:process:"
   "os.registry:os_registry:"
   "os.fileassoc:os_fileassoc:"
   "os.tray:os_tray:gui"
