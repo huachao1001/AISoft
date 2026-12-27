@@ -23,6 +23,7 @@ import fs
 import ui
 import src.codex_data as codex_data
 import src.model_store as model_store
+import src.markdown_view as markdown_view
 
 
 DESIGN_W = 783
@@ -115,7 +116,6 @@ NAV_INACTIVE_HOVER = "#282A2E"
 
 ICON_FILES = [
     "bg_avatar_me.png",
-    "bg_avatar_file.png",
     "app_icon.png",
     "icon_file.svg",
     "icon_html.svg",
@@ -130,7 +130,6 @@ ICON_FILES = [
 
 STAMP_SIZES = {
     "bg_avatar_me.png": (36, 36),
-    "bg_avatar_file.png": (36, 36),
     "app_icon.png": (36, 36),
 }
 
@@ -1104,11 +1103,24 @@ def _add_message(model, right, chat_right, is_me, text, top, gap, avatar_name):
     return top + bh + gap
 
 
-def _build_real_chat(model, right, chat_right, messages, pending_text):
-    if len(messages) == 0 and pending_text == "":
+def _build_real_chat(model, right, chat_right, messages, pending_text,
+                     live_items=None, status_text=""):
+    if "blocks" not in model:
+        model["blocks"] = []
+    has_live = False
+    if live_items is not None:
+        for item in live_items:
+            if str(item.get("text", "")).strip() != "":
+                has_live = True
+                break
+    if len(messages) == 0 and pending_text == "" and not has_live:
         model["empty"] = True
         model["natural_h"] = 56
         return
+    md_x = 331
+    md_w = right - md_x - 18
+    if md_w < 80:
+        md_w = 80
     y = 18
     start = len(messages) - 50
     if start < 0:
@@ -1120,13 +1132,38 @@ def _build_real_chat(model, right, chat_right, messages, pending_text):
         text = item.get("text", "")
         if len(text) > 6000:
             text = text[:6000] + "\n…（消息过长，已截断显示）"
-        is_me = role == "user"
-        avatar = "bg_avatar_me.png" if is_me else "bg_avatar_file.png"
-        y = _add_message(model, right, chat_right, is_me, text, y, 14,
-                         avatar)
+        if role == "user":
+            y = _add_message(model, right, chat_right, True, text, y, 14,
+                             "bg_avatar_me.png")
+        else:
+            if y > 18:
+                y = y + 2
+            y = markdown_view.add_markdown(model, text, md_x, y, md_w)
+            y = y + 12
     if pending_text != "":
         y = _add_message(model, right, chat_right, True, pending_text, y,
                          14, "bg_avatar_me.png")
+    if live_items is not None:
+        for item in live_items:
+            text = str(item.get("text", ""))
+            if text.strip() == "":
+                continue
+            if len(text) > 6000:
+                text = text[:6000] + "\n…（消息过长，已截断显示）"
+            if y > 18:
+                y = y + 2
+            y = markdown_view.add_markdown(model, text, md_x, y, md_w)
+            y = y + 12
+    if status_text != "":
+        model["status"] = {
+            "text": _truncate_text(status_text, 36),
+            "x": md_x,
+            "y": y + 2,
+            "size": 12,
+            "h": 20,
+            "max_w": right - md_x - 18,
+        }
+        y = y + 24
     model["natural_h"] = y - 14 + 12
 
 
@@ -1229,6 +1266,9 @@ class AgentClientBase:
             self.current_session = self.sessions[self.current]
         self.messages = []
         self.pending_text = ""
+        self.live_items = []
+        self.run_status_text = ""
+        self._chat_cache = None
         if self.current_session is not None:
             self._load_current_messages()
 
@@ -1514,6 +1554,8 @@ class AgentClientBase:
         self.current_session = None
         self.messages = []
         self.pending_text = ""
+        self.live_items = []
+        self.run_status_text = ""
         self.chat_scroll = 0
         self.hover = ""
         self._clear_selection()
@@ -1811,6 +1853,8 @@ class AgentClientBase:
         self.current_session = self.sessions[data_idx]
         self.new_session = False
         self.pending_text = ""
+        self.live_items = []
+        self.run_status_text = ""
         self.chat_scroll = 0
         self.hover = ""
         self._clear_selection()
@@ -1922,17 +1966,37 @@ class AgentClientBase:
     def build_chat_model(self, width, height):
         right = width - 4
         chat_right = right - 72
+        total_chars = 0
+        for item in self.messages:
+            total_chars = total_chars + len(str(item.get("text", "")))
+        live_key = []
+        for item in self.live_items:
+            live_key.append((item.get("id", ""), item.get("text", ""),
+                             bool(item.get("done", False))))
+        cache = self._chat_cache
+        if cache is not None:
+            if (cache["width"] == width and
+                    cache["messages"] is self.messages and
+                    cache["count"] == len(self.messages) and
+                    cache["chars"] == total_chars and
+                    cache["pending"] == self.pending_text and
+                    cache["live"] == live_key and
+                    cache["status"] == self.run_status_text):
+                return cache["model"]
         model = {
             "bubbles": [],
             "tails": [],
             "avatars": [],
+            "blocks": [],
             "lines": [],
             "text": "",
             "natural_h": 0,
             "empty": False,
+            "status": None,
         }
         _build_real_chat(model, right, chat_right, self.messages,
-                         self.pending_text)
+                         self.pending_text, self.live_items,
+                         self.run_status_text)
         parts = []
         pos = 0
         for line in model["lines"]:
@@ -1940,6 +2004,16 @@ class AgentClientBase:
             parts.append(line["text"])
             pos += len(line["text"]) + 1
         model["text"] = "\n".join(parts)
+        self._chat_cache = {
+            "width": width,
+            "messages": self.messages,
+            "count": len(self.messages),
+            "chars": total_chars,
+            "pending": self.pending_text,
+            "live": live_key,
+            "status": self.run_status_text,
+            "model": model,
+        }
         return model
 
     def _chat_layout(self, width, height):
@@ -2186,6 +2260,20 @@ class AgentClientApp(AgentClientBase):
                 continue
             self.stamp(p, a["name"], a["x"], ay)
 
+        blocks = model.get("blocks", [])
+        for b in blocks:
+            by = b["y"] + origin_y
+            if by + b["h"] < 76 or by > input_top + 4:
+                continue
+            if b["r"] > 0:
+                p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
+                                  b["fill"])
+                if b.get("stroke", "") != "":
+                    p.stroke_round_rect(b["x"], by, b["w"], b["h"], b["r"], 1,
+                                        b["stroke"])
+            else:
+                p.fill_rect(b["x"], by, b["w"], b["h"], b["fill"])
+
         lines = model["lines"]
         bounds = self._sel_bounds()
         if bounds is not None:
@@ -2225,9 +2313,22 @@ class AgentClientApp(AgentClientBase):
                 for seg in segs:
                     p.text(seg[1], seg[0], sy, line["max_w"], line["h"],
                            line["size"], seg[2], "left")
+                    if len(seg) > 3 and seg[3]:
+                        p.text(seg[1], seg[0] + 0.7, sy, line["max_w"],
+                               line["h"], line["size"], seg[2], "left")
             else:
                 p.text(text, line["x"], sy, line["max_w"], line["h"],
                        line["size"], line["color"], "left")
+                if line.get("bold", False):
+                    p.text(text, line["x"] + 0.7, sy, line["max_w"],
+                           line["h"], line["size"], line["color"], "left")
+
+        status = model.get("status", None)
+        if status is not None:
+            sy = status["y"] + origin_y
+            if sy + status["h"] >= 80 and sy <= input_top:
+                p.text(status["text"], status["x"], sy, status["max_w"],
+                       status["h"], status["size"], PRIMARY, "left")
 
         if model["empty"]:
             p.text("暂无消息，在下方输入内容开始新的 Codex 会话", 317, 150,
@@ -2852,7 +2953,7 @@ class AgentClientApp(AgentClientBase):
         cwd = self._current_project_cwd()
         try:
             run = self.codex.start_run(cwd, "Reply with exactly OK.", "",
-                                       choice, "test")
+                                       choice, "test", "")
         except Exception as exc:
             message = model_store.sanitize_text(str(exc), self.model_store)
             self.model_test_state = "error"
@@ -3341,11 +3442,15 @@ class AgentClientApp(AgentClientBase):
             return
         cwd = self._current_project_cwd()
         session_id = ""
+        session_provider = ""
         if not self.new_session and self.current_session is not None:
             session_id = str(self.current_session.get("id", ""))
+            session_provider = str(
+                self.current_session.get("model_provider", ""))
         choice = model_store.current_choice(self.model_store)
         try:
-            run = self.codex.start_run(cwd, msg, session_id, choice, "run")
+            run = self.codex.start_run(cwd, msg, session_id, choice, "run",
+                                       session_provider)
         except Exception as exc:
             message = model_store.sanitize_text(str(exc), self.model_store)
             self.show_toast("启动失败：" + _truncate_text(message, 60))
@@ -3359,6 +3464,8 @@ class AgentClientApp(AgentClientBase):
             return
         self.active_run = run
         self.pending_text = msg
+        self.live_items = []
+        self.run_status_text = "正在启动 Codex…"
         self._clear_composer()
         self.chat_scroll = 0
         self.hover = ""
@@ -3366,18 +3473,21 @@ class AgentClientApp(AgentClientBase):
         size = self.design_client_size()
         self._sync_chat_overlay(size[0], size[1])
         self.win.invalidate()
-        self.win.after(250, self._poll_run)
+        self.win.after(100, self._poll_run)
 
     def _stop_active_run(self):
         run = self.active_run
         if run is None or run.get("finished", False):
             return
         try:
-            self.codex.stop_run(run)
+            self.codex.stop_run(run, False)
         except Exception:
             pass
-        self.show_toast("正在停止 Codex…")
+        self.run_status_text = "正在停止…"
+        size = self.design_client_size()
+        self._sync_chat_overlay(size[0], size[1])
         self.win.invalidate()
+        self.show_toast("正在停止 Codex…")
 
     def _poll_run(self, ev):
         if self.closing:
@@ -3392,9 +3502,35 @@ class AgentClientApp(AgentClientBase):
             run["exit_code"] = -1
             run["error_text"] = str(exc)
         if not run.get("finished", False):
-            self.win.after(250, self._poll_run)
+            if run.get("cancelled", False):
+                status_text = "正在停止…"
+            else:
+                status_text = str(run.get("status_text", "") or "")
+            live_items = []
+            for item in run.get("live_items", []):
+                text = str(item.get("text", ""))
+                if text.strip() == "":
+                    continue
+                live_items.append({
+                    "id": item.get("id", ""),
+                    "text": text,
+                    "done": bool(item.get("done", False)),
+                })
+            changed = (status_text != self.run_status_text or
+                       live_items != self.live_items)
+            self.run_status_text = status_text
+            self.live_items = live_items
+            if changed:
+                size = self.design_client_size()
+                if self.chat_scroll < 0:
+                    self.chat_scroll = 0
+                self._sync_chat_overlay(size[0], size[1])
+                self.win.invalidate()
+            self.win.after(100, self._poll_run)
             return
         self.active_run = None
+        self.live_items = []
+        self.run_status_text = ""
         submitted = self.pending_text
         self.pending_text = ""
         cancelled = run.get("cancelled", False)
@@ -3708,7 +3844,7 @@ class AgentClientApp(AgentClientBase):
         if run is not None:
             try:
                 if not run.get("finished", False):
-                    self.codex.stop_run(run)
+                    self.codex.stop_run(run, True)
                 self.codex.cleanup_run(run)
             except Exception:
                 pass
@@ -3717,7 +3853,7 @@ class AgentClientApp(AgentClientBase):
         if test_run is not None:
             try:
                 if not test_run.get("finished", False):
-                    self.codex.stop_run(test_run)
+                    self.codex.stop_run(test_run, True)
                 self.codex.cleanup_run(test_run)
             except Exception:
                 pass

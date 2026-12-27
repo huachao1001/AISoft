@@ -32,16 +32,20 @@
 - 按后缀识别文本文件（txt/md/py/html/css/js/json/xml/csv 等）直接预览；不支持的
   格式先提示，并提供“以文本形式打开”和“以十六进制形式打开”两个按钮，打开后在
   预览区顶部持续说明当前为不支持的格式及打开方式
-- 自绘真实 Codex 会话聊天区：消息气泡、聊天头像、代码块样式与滚动条；支持
-  会话切换、搜索过滤、新建会话、发送消息，以及运行中切换为停止按钮
+- 自绘真实 Codex 会话聊天区：用户消息保留蓝色气泡与头像，AI 回复不使用气泡，
+  直接以 Markdown 渲染（标题、段落、粗体/斜体/删除线、行内代码、链接、无序/
+  有序/任务列表、围栏代码块、引用、表格与分隔线），并支持滚动条；支持会话切换、
+  搜索过滤、新建会话、发送消息、运行中切换为停止按钮，实时展示运行状态
+  （启动/思考/生成回复/执行命令/调用工具/搜索/重试/停止）与流式回复内容
 - 模型配置页支持从本机 `opencode.json` 自动导入 Provider/模型、手动增删改
   LLM Provider 与模型、设为当前模型、测试连接，并持久化到
   `%APPDATA%\AgentClient\models.json`
-- 聊天输入接入真实 Codex CLI：已有会话走 `codex exec resume <session_id>`，
-  新会话走 `codex exec`；使用项目根目录作为 cwd，按当前模型生成临时 profile，
-  运行结束/停止/退出时清理临时 runs 与 profile
-- 应用 logo 与 `agentclient.ico` 统一为主题蓝 `#2E7CF6`；聊天消息头像使用精简后的
-  位图资源
+- 聊天输入接入真实 Codex `app-server --stdio`（JSON-RPC 协议）：已有会话走
+  `thread/resume` 并继承该 thread 原有 `modelProvider`，新会话走 `thread/start`；
+  使用项目根目录作为 cwd，通过 `-c` 覆盖注入当前模型/Provider/Base URL/Token，
+  不修改本机 `config.toml`、不生成临时 profile；运行结束/停止/退出时清理 `runs`
+- 应用 logo 与 `agentclient.ico` 统一为主题蓝 `#2E7CF6`；仅保留用户头像位图，
+  未使用的 AI 头像资源已删除
 - 所有功能图标使用 SVG 矢量图；右上角最小化/最大化/关闭与设置按钮使用
   AiPy 系统图标和窗口 `role`
 - 聊天区与文件预览支持滚轮滚动、拖选/双击选词、`Ctrl+A`、`Ctrl+C`；选中文字后
@@ -57,6 +61,7 @@
 agentclient.py              入口（与 assets/ 同级，供 pcc 收集资源）
 assets/                     头像、SVG 图标、应用图标与 layouts/*.xml
 src/main.py                 窗口装配、界面状态、自绘、主题与文件预览逻辑
+src/markdown_view.py        聊天区 AI 回复的 Markdown 解析与自绘排版
 src/codex_data.py           Codex 会话/项目扫描、文件树模型与 CLI 运行管理
 src/model_store.py          LLM Provider/模型存储与 opencode 配置导入
 tools/make_assets.py        生成主题蓝应用图标/头像（仅开发期使用）
@@ -106,20 +111,28 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 
 验收脚本会先做资源/源码契约与打包资源清单检查，再使用仓库根目录 `.tmp/` 下的
 隔离夹具启动真实 `dist/AgentClient.exe`，覆盖系统边框与贴顶命中、透明参数、
-会话列表/搜索/新建/复制/滚动、模型导入与 CRUD、测试连接、Codex CLI
-`exec`/`exec resume`/停止链路、文件树项目切换与自动折叠、代码编辑器多语言高亮/
+会话列表/搜索/新建/复制/滚动、模型导入与 CRUD、测试连接、Codex app-server
+流式回复与状态展示/`thread/resume` 继承 provider/停止与强制停止链路、文件树项目切换与自动折叠、代码编辑器多语言高亮/
 虚拟化滚动/行距/复制/窗口拉伸重绘、不支持格式的文本与十六进制打开，以及退出后
-临时 runs/profile 与 fake Codex 子进程清理。脚本不落盘截图，正常或失败都会清理
+临时 runs 与 fake Codex 子进程清理。脚本不落盘截图，正常或失败都会清理
 自己的夹具目录。
 
 ## 模型与 Codex CLI
 
 - `models.json` 保存 Provider（名称、Base URL、API Key、wire API）与模型列表；
   启动时若没有配置会尝试导入本机 opencode 配置，但不会擅自覆盖当前模型
-- 选择当前模型后，聊天运行会生成临时 Codex profile，将 Provider 的 Base URL
-  与 Bearer Token 注入 Codex CLI；临时 profile 与 `runs/` 目录在运行结束后删除
-- 已有 Codex 会话通过 `codex exec resume <session_id>` 恢复上下文；新会话通过
-  `codex exec` 启动；运行目录使用当前会话/项目对应根目录作为 cwd
+- 选择当前模型后，聊天运行通过 `codex -c ... app-server --stdio` 的 `-c` 覆盖
+  注入 Provider 名称、Base URL、wire API、Bearer Token 与模型；不改本机配置、
+  不写临时 profile，`runs/` 目录在运行结束/停止/退出后清理
+- 已有 Codex 会话通过 `thread/resume` 恢复上下文，`modelProvider` 必须沿用该
+  thread 原有的 provider（`session_meta.model_provider`），否则 Codex app-server
+  会返回 `-32600 Cannot change this thread's model provider on resume`；模型本身
+  可使用当前选择，并通过 `-c model_providers.<原 provider>.base_url=...` 注入
+  当前配置。新会话通过 `thread/start` 启动，连接测试使用 `thread/start` +
+  `ephemeral: true`；运行目录使用当前会话/项目对应根目录作为 cwd
+- 发送消息后聊天区立即显示用户消息气泡与运行状态，随后按
+  `item/agentMessage/delta` 增量实时渲染 AI 回复（直接 Markdown 渲染、无气泡）；
+  `turn/completed` 后以最终消息与 rollout 记录收尾
 - 入口、会话目录与临时目录可通过 `AGENTCLIENT_CODEX_HOME`、
   `AGENTCLIENT_TEMP_DIR`、`AGENTCLIENT_DATA_DIR`、`AGENTCLIENT_OPENCODE_CONFIG`
   环境变量覆盖，便于隔离测试

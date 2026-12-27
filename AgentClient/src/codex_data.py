@@ -189,7 +189,7 @@ def _is_user_session(payload):
         if isinstance(source, dict):
             return False
         origin = str(payload.get("originator", "")).lower()
-        if origin == "codex desktop" or origin == "codex-tui":
+        if origin == "codex desktop" or origin == "codex-tui" or origin == "agentclient":
             return True
     return False
 
@@ -347,6 +347,7 @@ def scan_codex_sessions(codex_home):
                 title = "Codex 会话"
         sessions.append({
             "id": sid,
+            "model_provider": str(payload.get("model_provider", "")),
             "title": title,
             "preview": collapse_text(preview, 120),
             "cwd": cwd,
@@ -616,6 +617,104 @@ def _win_arg(value):
     return '"' + text.replace('"', '\\"') + '"'
 
 
+def _json_compact(obj):
+    return json.dumps(obj)
+
+
+def _cmd_quote(value):
+    """按 Windows 命令行规则给单个参数加引号，可直接交给 cmd /s /c。"""
+    text = str(value)
+    result = []
+    backslashes = 0
+    for ch in text:
+        if ch == "\\":
+            backslashes = backslashes + 1
+        elif ch == '"':
+            result.append("\\" * (backslashes * 2 + 1))
+            result.append('"')
+            backslashes = 0
+        else:
+            if backslashes > 0:
+                result.append("\\" * backslashes)
+                backslashes = 0
+            result.append(ch)
+    if backslashes > 0:
+        result.append("\\" * (backslashes * 2))
+    return '"' + "".join(result) + '"'
+
+
+def _config_key_segment(provider_id):
+    text = str(provider_id)
+    if text == "":
+        return '""'
+    for ch in text:
+        code = ord(ch)
+        ok = ((code >= 48 and code <= 57) or
+              (code >= 65 and code <= 90) or
+              (code >= 97 and code <= 122) or ch == "_" or ch == "-")
+        if not ok:
+            return json.dumps(text)
+    return text
+
+
+def _toml_string(value):
+    return json.dumps(str(value))
+
+
+def _config_overrides(provider_id, provider, model):
+    """生成 app-server 的 -c 覆盖参数，避免改本机 config.toml 或写临时 profile。"""
+    pid = str(provider_id)
+    if pid == "":
+        pid = str(provider.get("id", ""))
+    mid = str(model.get("id", ""))
+    if pid == "" or mid == "":
+        return []
+    key = "model_providers." + _config_key_segment(pid)
+    name = provider.get("name", "")
+    if name is None or str(name).strip() == "":
+        name = pid
+    wire_api = str(provider.get("wire_api", "responses"))
+    if wire_api != "responses" and wire_api != "chat":
+        wire_api = "responses"
+    pairs = [
+        ("model_provider", _toml_string(pid)),
+        ("model", _toml_string(mid)),
+        (key + ".name", _toml_string(name)),
+        (key + ".base_url", _toml_string(provider.get("base_url", ""))),
+        (key + ".wire_api", _toml_string(wire_api)),
+        (key + ".requires_openai_auth", "false"),
+    ]
+    api_key = str(provider.get("api_key", ""))
+    if api_key != "":
+        pairs.append((key + ".experimental_bearer_token", _toml_string(api_key)))
+    args = []
+    for pair in pairs:
+        args.append("-c")
+        args.append(pair[0] + "=" + pair[1])
+    return args
+
+
+APP_SERVER_INIT_JSON = _json_compact({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "clientInfo": {
+            "name": "agentclient",
+            "title": "AgentClient",
+            "version": "1.0.0",
+        },
+        "capabilities": {"experimentalApi": True},
+    },
+})
+
+APP_SERVER_INITIALIZED_JSON = _json_compact({
+    "jsonrpc": "2.0",
+    "method": "initialized",
+    "params": {},
+})
+
+
 KILL_TREE_PS1 = r'''param([int]$RootPid)
 $source = @"
 using System;
@@ -686,6 +785,38 @@ Add-Type -TypeDefinition $source -Language CSharp
     Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue
 }
 '''
+def _tool_status_text(item):
+    itype = str(item.get("type", ""))
+    if itype == "commandExecution":
+        command = collapse_text(str(item.get("command", "")), 48)
+        if command != "":
+            return "正在执行命令：" + command
+        return "正在执行命令…"
+    if itype == "fileChange":
+        return "正在修改文件…"
+    if itype == "mcpToolCall" or itype == "dynamicToolCall":
+        tool = str(item.get("tool", ""))
+        if tool == "":
+            tool = str(item.get("name", ""))
+        if tool != "":
+            return "正在调用工具：" + tool
+        return "正在调用工具…"
+    if itype == "webSearch":
+        query = collapse_text(str(item.get("query", "")), 36)
+        if query != "":
+            return "正在搜索：" + query
+        return "正在搜索…"
+    if itype == "collabAgentToolCall":
+        return "正在协作处理…"
+    if itype == "plan":
+        return "正在制定计划…"
+    if itype == "imageView":
+        return "正在查看图片…"
+    if itype == "imageGeneration":
+        return "正在生成图片…"
+    if itype == "contextCompaction":
+        return "正在压缩上下文…"
+    return ""
 
 
 class CodexClient:
@@ -732,36 +863,6 @@ class CodexClient:
             if name.startswith("agentclient-") and name.endswith(".config.toml"):
                 remove_file(os.path.join(self.codex_home, name))
 
-    def _write_profile(self, run_id, provider, model, test_only):
-        pid = str(provider.get("id", ""))
-        mid = str(model.get("id", ""))
-        lines = [
-            'model_provider = "' + _toml_escape(pid) + '"',
-            'model = "' + _toml_escape(mid) + '"',
-        ]
-        if test_only:
-            lines.append('approval_policy = "never"')
-        lines.append("")
-        lines.append('[model_providers."' + _toml_escape(pid) + '"]')
-        name = provider.get("name", "")
-        if name == "":
-            name = pid
-        lines.append('name = "' + _toml_escape(str(name)) + '"')
-        lines.append('base_url = "' + _toml_escape(str(provider.get("base_url", ""))) + '"')
-        wire_api = str(provider.get("wire_api", "responses"))
-        if wire_api != "responses" and wire_api != "chat":
-            wire_api = "responses"
-        lines.append('wire_api = "' + wire_api + '"')
-        lines.append('requires_openai_auth = false')
-        key = str(provider.get("api_key", ""))
-        if key != "":
-            lines.append('experimental_bearer_token = "' + _toml_escape(key) + '"')
-        lines.append("")
-        name_tag = "agentclient-" + run_id
-        path = os.path.join(self.codex_home, name_tag + ".config.toml")
-        write_text_file(path, "\n".join(lines))
-        return name_tag, path
-
     def _write_runner(self, run):
         ps = []
         ps.append("$ErrorActionPreference = 'Stop'")
@@ -769,110 +870,249 @@ class CodexClient:
         ps.append("$errPath = " + _ps_quote(run["error_path"]))
         ps.append("$exitPath = " + _ps_quote(run["exit_path"]))
         ps.append("$pidPath = " + _ps_quote(run["pid_path"]))
-        ps.append("$promptPath = " + _ps_quote(run["prompt_path"]))
+        ps.append("$threadPath = " + _ps_quote(run["thread_request_path"]))
+        ps.append("$turnPath = " + _ps_quote(run["turn_template_path"]))
+        ps.append("$stopPath = " + _ps_quote(run["stop_path"]))
         ps.append("$workDir = " + _ps_quote(run["cwd"]))
+        ps.append("$codexHome = " + _ps_quote(run["codex_home"]))
+        ps.append("$codexArgs = " + _ps_quote(run["codex_args"]))
+        ps.append("$initJson = " + _ps_quote(run["init_json"]))
+        ps.append("$initializedJson = " + _ps_quote(run["initialized_json"]))
+        ps.append("$resumeThreadId = " + _ps_quote(run["resume_thread_id"]))
         ps.append("try { [IO.File]::WriteAllText($pidPath, [string]$PID) } catch { }")
+        ps.append("$exitCode = -1")
+        ps.append("$proc = $null")
+        ps.append("$stdin = $null")
+        ps.append("$writer = $null")
         ps.append("try {")
         ps.append("  $cmd = Get-Command codex.cmd -ErrorAction SilentlyContinue")
         ps.append("  if ($null -eq $cmd) { $cmd = Get-Command codex.exe -ErrorAction SilentlyContinue }")
         ps.append("  if ($null -eq $cmd) { $cmd = Get-Command codex -ErrorAction SilentlyContinue }")
         ps.append("  if ($null -eq $cmd) { [IO.File]::WriteAllText($exitPath, '-127'); exit }")
-        ps.append("  $env:CODEX_HOME = " + _ps_quote(run["codex_home"]))
-        args = run["args"]
-        rendered = []
-        for arg in args:
-            rendered.append(_ps_quote(arg))
-        ps.append("  $argList = @(" + ",".join(rendered) + ")")
-        ps.append("  $quoted = @()")
-        ps.append("  foreach ($a in $argList) {")
-        ps.append("    if ($a -match '[\\s\"]') { $quoted += ('\"' + ($a -replace '\"','\\\"') + '\"') } else { $quoted += $a }")
-        ps.append("  }")
-        ps.append("  $argText = $quoted -join ' '")
+        ps.append("  $env:CODEX_HOME = $codexHome")
+        ps.append("  try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }")
         ps.append("  $psi = New-Object System.Diagnostics.ProcessStartInfo")
         ps.append("  $psi.FileName = $env:ComSpec")
-        ps.append("  $psi.Arguments = '/d /s /c \"\"' + $cmd.Source + '\" ' + $argText + ' < \"' + $promptPath + '\" > \"' + $outPath + '\" 2> \"' + $errPath + '\"\"'")
+        ps.append("  $psi.Arguments = '/d /s /c \"\"' + $cmd.Source + '\" ' + $codexArgs + ' 2> \"' + $errPath + '\"\"'")
         ps.append("  $psi.WorkingDirectory = $workDir")
         ps.append("  $psi.UseShellExecute = $false")
         ps.append("  $psi.CreateNoWindow = $true")
-        ps.append("  $p = [System.Diagnostics.Process]::Start($psi)")
-        ps.append("  $p.WaitForExit()")
-        ps.append("  [IO.File]::WriteAllText($exitPath, [string]$p.ExitCode)")
+        ps.append("  $psi.RedirectStandardInput = $true")
+        ps.append("  $psi.RedirectStandardOutput = $true")
+        ps.append("  $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)")
+        ps.append("  $fs = New-Object System.IO.FileStream($outPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)")
+        ps.append("  $writer = New-Object System.IO.StreamWriter($fs, ([System.Text.UTF8Encoding]::new($false)))")
+        ps.append("  $writer.AutoFlush = $true")
+        ps.append("  $proc = [System.Diagnostics.Process]::Start($psi)")
+        ps.append("  $stdin = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, ([System.Text.UTF8Encoding]::new($false)))")
+        ps.append("  $stdin.AutoFlush = $true")
+        ps.append("  $state = 'init'")
+        ps.append("  $threadId = $resumeThreadId")
+        ps.append("  $turnId = ''")
+        ps.append("  $stopDeadline = [DateTime]::MaxValue")
+        ps.append("  $stdin.WriteLine($initJson)")
+        ps.append("  $lineTask = $proc.StandardOutput.ReadLineAsync()")
+        ps.append("  while ($true) {")
+        ps.append("    $got = $false")
+        ps.append("    while (-not $got) {")
+        ps.append("      try { $got = $lineTask.Wait(50) } catch { $got = $true }")
+        ps.append("      if ($got) { break }")
+        ps.append("      if (Test-Path -LiteralPath $stopPath) {")
+        ps.append("        if ($state -eq 'running' -and $threadId -ne '' -and $turnId -ne '') {")
+        ps.append("          $interrupt = '{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"' + $threadId + '\",\"turnId\":\"' + $turnId + '\"}}'")
+        ps.append("          $stdin.WriteLine($interrupt)")
+        ps.append("          Remove-Item -LiteralPath $stopPath -Force -ErrorAction SilentlyContinue")
+        ps.append("          $state = 'interrupting'")
+        ps.append("          $stopDeadline = [DateTime]::UtcNow.AddSeconds(5)")
+        ps.append("        } else { $exitCode = -1; break }")
+        ps.append("      }")
+        ps.append("      if ($state -eq 'interrupting' -and [DateTime]::UtcNow -gt $stopDeadline) { $exitCode = -1; break }")
+        ps.append("    }")
+        ps.append("    if (-not $got) { break }")
+        ps.append("    $line = $null")
+        ps.append("    try { $line = $lineTask.Result } catch { $line = $null }")
+        ps.append("    if ($null -eq $line) { break }")
+        ps.append("    $writer.WriteLine($line)")
+        ps.append("    $obj = $null")
+        ps.append("    try { $obj = $line | ConvertFrom-Json } catch { $obj = $null }")
+        ps.append("    if ($null -ne $obj) {")
+        ps.append("      $hasMethod = ($null -ne $obj.method)")
+        ps.append("      $hasId = ($null -ne $obj.id)")
+        ps.append("      if ($hasMethod -and $hasId) {")
+        ps.append("        $m = [string]$obj.method")
+        ps.append("        $rid = [string]$obj.id")
+        ps.append("        if ($m -eq 'execCommandApproval' -or $m -eq 'applyPatchApproval') {")
+        ps.append("          $reply = '{\"jsonrpc\":\"2.0\",\"id\":' + $rid + ',\"result\":{\"decision\":\"denied\"}}'")
+        ps.append("        } elseif ($m -eq 'item/commandExecution/requestApproval' -or $m -eq 'item/fileChange/requestApproval' -or $m -eq 'item/permissions/requestApproval') {")
+        ps.append("          $reply = '{\"jsonrpc\":\"2.0\",\"id\":' + $rid + ',\"result\":{\"decision\":\"decline\"}}'")
+        ps.append("        } else {")
+        ps.append("          $reply = '{\"jsonrpc\":\"2.0\",\"id\":' + $rid + ',\"error\":{\"code\":-32601,\"message\":\"AgentClient unsupported request\"}}'")
+        ps.append("        }")
+        ps.append("        $stdin.WriteLine($reply)")
+        ps.append("      } elseif ($hasId -and $null -ne $obj.error) {")
+        ps.append("        if ($state -ne 'running' -and $state -ne 'interrupting') { $exitCode = -2; break }")
+        ps.append("      } elseif ($hasId -and $null -ne $obj.result) {")
+        ps.append("        $rid = [string]$obj.id")
+        ps.append("        if ($state -eq 'init' -and $rid -eq '1') {")
+        ps.append("          $stdin.WriteLine($initializedJson)")
+        ps.append("          $stdin.WriteLine([IO.File]::ReadAllText($threadPath, [System.Text.Encoding]::UTF8))")
+        ps.append("          $state = 'thread'")
+        ps.append("        } elseif ($state -eq 'thread' -and $rid -eq '2') {")
+        ps.append("          try { $threadId = [string]$obj.result.thread.id } catch { }")
+        ps.append("          if ($threadId -eq '') { $exitCode = -3; break }")
+        ps.append("          $turnJson = [IO.File]::ReadAllText($turnPath, [System.Text.Encoding]::UTF8).Replace('__THREAD_ID__', $threadId)")
+        ps.append("          $stdin.WriteLine($turnJson)")
+        ps.append("          $state = 'turn'")
+        ps.append("        } elseif ($state -eq 'turn' -and $rid -eq '3') {")
+        ps.append("          try { $turnId = [string]$obj.result.turn.id } catch { }")
+        ps.append("          $state = 'running'")
+        ps.append("        }")
+        ps.append("      } elseif ($hasMethod) {")
+        ps.append("        $m = [string]$obj.method")
+        ps.append("        if ($m -eq 'turn/started') {")
+        ps.append("          try { $turnId = [string]$obj.params.turn.id } catch { }")
+        ps.append("        } elseif ($m -eq 'turn/completed') {")
+        ps.append("          $exitCode = 0")
+        ps.append("          break")
+        ps.append("        }")
+        ps.append("      }")
+        ps.append("    }")
+        ps.append("    $lineTask = $proc.StandardOutput.ReadLineAsync()")
+        ps.append("  }")
         ps.append("} catch {")
-        ps.append("  [IO.File]::WriteAllText($exitPath, '-1')")
+        ps.append("  $exitCode = -1")
         ps.append("  try { [IO.File]::AppendAllText($errPath, $_.Exception.ToString()) } catch {}")
+        ps.append("} finally {")
+        ps.append("  try { if ($writer -ne $null) { $writer.Flush(); $writer.Close() } } catch { }")
+        ps.append("  try { if ($stdin -ne $null) { $stdin.Close() } } catch { }")
+        ps.append("  try { if ($proc -ne $null -and -not $proc.HasExited) { $null = $proc.WaitForExit(400) } } catch { }")
+        ps.append("  try { if ($proc -ne $null -and -not $proc.HasExited) { & taskkill.exe /PID $($proc.Id) /T /F 2>$null | Out-Null } } catch { }")
+        ps.append("  try { [IO.File]::WriteAllText($exitPath, [string]$exitCode) } catch { }")
         ps.append("}")
         write_text_file(run["script_path"], "\n".join(ps))
 
-    def start_run(self, cwd, prompt, session_id, model_choice, kind):
+    def start_run(self, cwd, prompt, session_id, model_choice, kind,
+                  session_provider):
         if cwd is None or cwd == "" or not os.path.isdir(cwd):
             cwd = os.path.expanduser("~")
         self.run_seq = self.run_seq + 1
         run_id = str(int(time.time())) + "-" + str(self.run_seq)
         run_dir = os.path.join(self.temp_dir, "runs", run_id)
         os.makedirs(run_dir)
+        provider = None
+        model = None
+        if model_choice is not None:
+            candidate_provider = model_choice.get("provider", None)
+            candidate_model = model_choice.get("model", None)
+            if (isinstance(candidate_provider, dict) and
+                    isinstance(candidate_model, dict)):
+                provider = candidate_provider
+                model = candidate_model
+        resume = session_id is not None and str(session_id) != ""
+        sid = str(session_id) if resume else ""
+        provider_id = ""
+        if resume and session_provider is not None and str(session_provider) != "":
+            provider_id = str(session_provider)
+        elif provider is not None:
+            provider_id = str(provider.get("id", ""))
+        model_id = ""
+        if model is not None:
+            model_id = str(model.get("id", ""))
         run = {
             "id": run_id,
             "kind": kind,
             "cwd": cwd,
-            "session_id": session_id,
+            "session_id": sid,
+            "session_provider": str(session_provider or ""),
+            "provider_id": provider_id,
+            "model_id": model_id,
             "dir": run_dir,
             "output_path": os.path.join(run_dir, "output.jsonl"),
             "error_path": os.path.join(run_dir, "error.log"),
             "exit_path": os.path.join(run_dir, "exit.txt"),
             "pid_path": os.path.join(run_dir, "pid.txt"),
-            "prompt_path": os.path.join(run_dir, "prompt.txt"),
+            "thread_request_path": os.path.join(run_dir, "thread_request.json"),
+            "turn_template_path": os.path.join(run_dir, "turn_request.json"),
+            "stop_path": os.path.join(run_dir, "stop.txt"),
             "script_path": os.path.join(run_dir, "run.ps1"),
             "kill_path": os.path.join(run_dir, "kill_tree.ps1"),
             "codex_home": self.codex_home,
-            "profile_path": "",
-            "profile_name": "",
             "args": [],
+            "codex_args": "",
+            "init_json": APP_SERVER_INIT_JSON,
+            "initialized_json": APP_SERVER_INITIALIZED_JSON,
+            "resume_thread_id": sid,
+            "thread_params": {},
+            "turn_params": {},
             "messages": [],
+            "live_items": [],
+            "live_index": {},
+            "seen_final": {},
             "warnings": [],
-            "seen_items": {},
             "thread_id": "",
+            "turn_id": "",
+            "turn_status": "",
+            "turn_done": False,
+            "tools": [],
+            "reasoning_text": "",
+            "status": "starting",
+            "status_text": "正在启动 Codex…",
+            "read_offset": 0,
             "finished": False,
             "cancelled": False,
+            "cancel_started": 0,
             "exit_code": None,
             "error_text": "",
             "started": time.time(),
         }
-        write_text_file(run["prompt_path"], prompt)
-        if model_choice is not None:
-            provider = model_choice.get("provider", None)
-            model = model_choice.get("model", None)
-            if isinstance(provider, dict) and isinstance(model, dict):
-                profile_name, profile_path = self._write_profile(
-                    run_id, provider, model, kind == "test")
-                run["profile_name"] = profile_name
-                run["profile_path"] = profile_path
+        overrides = []
+        if provider is not None and model is not None and provider_id != "":
+            overrides = _config_overrides(provider_id, provider, model)
+        cli_args = overrides + ["app-server", "--stdio"]
+        run["args"] = cli_args
+        rendered = []
+        for arg in cli_args:
+            rendered.append(_cmd_quote(arg))
+        run["codex_args"] = " ".join(rendered)
 
-        args = []
-        if run["profile_name"] != "":
-            args.append("-p")
-            args.append(run["profile_name"])
-        args.append("-C")
-        args.append(cwd)
-        args.append("exec")
-        if session_id != "" and session_id is not None:
-            args.append("resume")
-            args.append("--approvals-reviewer")
-            args.append("auto-review")
-            args.append("--all")
-            args.append("--json")
-            args.append("--skip-git-repo-check")
-            if kind == "test":
-                args.append("--ephemeral")
-            args.append(session_id)
-            args.append("-")
+        thread_params = {
+            "cwd": cwd,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write",
+        }
+        if provider is not None and model is not None and provider_id != "":
+            if model_id != "":
+                thread_params["model"] = model_id
+            thread_params["modelProvider"] = provider_id
+        if resume:
+            thread_params["threadId"] = sid
+            thread_params["excludeTurns"] = True
+            thread_method = "thread/resume"
         else:
-            args.append("--approve-for-me")
-            args.append("--json")
-            args.append("--skip-git-repo-check")
             if kind == "test":
-                args.append("--ephemeral")
-            args.append("-")
-        run["args"] = args
+                thread_params["ephemeral"] = True
+            thread_method = "thread/start"
+        run["thread_params"] = thread_params
+        run["thread_method"] = thread_method
+        turn_params = {
+            "threadId": "__THREAD_ID__",
+            "cwd": cwd,
+            "input": [{"type": "text", "text": prompt}],
+        }
+        run["turn_params"] = turn_params
+        write_text_file(run["thread_request_path"], _json_compact({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": thread_method,
+            "params": thread_params,
+        }))
+        write_text_file(run["turn_template_path"], _json_compact({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "turn/start",
+            "params": turn_params,
+        }))
         self._write_runner(run)
         write_text_file(run["kill_path"], KILL_TREE_PS1)
         launched = os.launch(
@@ -885,15 +1125,22 @@ class CodexClient:
             run["error_text"] = "无法启动 PowerShell 执行 Codex CLI"
         return run
 
-    def stop_run(self, run):
+    def stop_run(self, run, force):
         if run is None or run.get("finished", False):
             return
         run["cancelled"] = True
         if run.get("cancel_started", 0) <= 0:
             run["cancel_started"] = time.time()
-        killed = self._kill_run(run)
-        if killed:
+        if force:
+            self._kill_run(run)
             self._finish_cancelled(run)
+            return
+        stop_path = run.get("stop_path", "")
+        if stop_path != "":
+            try:
+                write_text_file(stop_path, "stop")
+            except Exception:
+                pass
 
     def _kill_run(self, run):
         pid = ""
@@ -927,79 +1174,320 @@ class CodexClient:
         run["finished"] = True
         self.cleanup_run(run)
 
+    def _run_has_text(self, run):
+        for item in run.get("live_items", []):
+            if str(item.get("text", "")).strip() != "":
+                return True
+        return False
+
+    def _refresh_run_status(self, run):
+        tools = run.get("tools", [])
+        if len(tools) > 0:
+            run["status"] = "tool"
+            run["status_text"] = str(
+                tools[len(tools) - 1].get("text", "正在处理…"))
+        elif self._run_has_text(run):
+            run["status"] = "replying"
+            run["status_text"] = "正在生成回复…"
+        else:
+            run["status"] = "thinking"
+            run["status_text"] = "正在思考…"
+
+    def _append_warning(self, run, message):
+        msg = str(message).strip()
+        if msg == "":
+            return
+        warnings = run.get("warnings", [])
+        if len(warnings) >= 30:
+            return
+        for existing in warnings:
+            if existing == msg:
+                return
+        warnings.append(msg)
+        run["warnings"] = warnings
+
+    def _ensure_live_item(self, run, item_id):
+        iid = str(item_id)
+        if iid == "":
+            iid = "stream"
+        idx = run["live_index"].get(iid, -1)
+        if idx < 0:
+            idx = len(run["live_items"])
+            run["live_index"][iid] = idx
+            run["live_items"].append({"id": iid, "text": "", "done": False})
+        return iid
+
+    def _apply_item_started(self, run, item):
+        itype = str(item.get("type", ""))
+        iid = str(item.get("id", ""))
+        if itype == "agentMessage":
+            self._ensure_live_item(run, iid)
+            run["status"] = "replying"
+            run["status_text"] = "正在生成回复…"
+        elif itype == "reasoning":
+            run["status"] = "thinking"
+            run["status_text"] = "正在思考…"
+        else:
+            text = _tool_status_text(item)
+            if text != "":
+                tools = run.get("tools", [])
+                found = False
+                for tool in tools:
+                    if tool.get("id", "") == iid:
+                        tool["text"] = text
+                        found = True
+                if not found:
+                    tools.append({"id": iid, "text": text})
+                run["tools"] = tools
+                run["status"] = "tool"
+                run["status_text"] = text
+
+    def _apply_item_completed(self, run, item):
+        itype = str(item.get("type", ""))
+        iid = str(item.get("id", ""))
+        if itype == "agentMessage":
+            text = str(item.get("text", ""))
+            if iid == "":
+                iid = "msg-" + str(len(run.get("messages", [])))
+            idx = run["live_index"].get(iid, -1)
+            if idx < 0:
+                idx = len(run["live_items"])
+                run["live_index"][iid] = idx
+                run["live_items"].append({"id": iid, "text": text, "done": True})
+            else:
+                run["live_items"][idx]["text"] = text
+                run["live_items"][idx]["done"] = True
+            seen = run.get("seen_final", {})
+            if text.strip() != "" and not seen.get(iid, False):
+                seen[iid] = True
+                run["seen_final"] = seen
+                run["messages"].append(text)
+            if len(run.get("tools", [])) == 0:
+                run["status"] = "thinking"
+                run["status_text"] = "正在思考…"
+        elif itype == "reasoning":
+            summary = item.get("summary", None)
+            if isinstance(summary, list) and len(summary) > 0:
+                parts = []
+                for part in summary:
+                    if str(part).strip() != "":
+                        parts.append(str(part))
+                if len(parts) > 0:
+                    run["reasoning_text"] = "\n".join(parts)
+            if len(run.get("tools", [])) == 0:
+                self._refresh_run_status(run)
+        else:
+            tools = []
+            for tool in run.get("tools", []):
+                if tool.get("id", "") != iid:
+                    tools.append(tool)
+            run["tools"] = tools
+            self._refresh_run_status(run)
+
+    def _apply_notification(self, run, method, params):
+        if not isinstance(params, dict):
+            params = {}
+        if method == "thread/started":
+            thread = params.get("thread", None)
+            if isinstance(thread, dict):
+                tid = str(thread.get("id", ""))
+                if tid != "":
+                    run["thread_id"] = tid
+        elif method == "turn/started":
+            turn = params.get("turn", None)
+            if isinstance(turn, dict):
+                tid = str(turn.get("id", ""))
+                if tid != "":
+                    run["turn_id"] = tid
+            run["status"] = "thinking"
+            run["status_text"] = "正在思考…"
+        elif method == "item/started":
+            item = params.get("item", None)
+            if isinstance(item, dict):
+                self._apply_item_started(run, item)
+        elif method == "item/agentMessage/delta":
+            iid = self._ensure_live_item(run, params.get("itemId", ""))
+            delta = str(params.get("delta", ""))
+            idx = run["live_index"].get(iid, -1)
+            if idx >= 0 and delta != "":
+                run["live_items"][idx]["text"] = (
+                    run["live_items"][idx]["text"] + delta)
+            run["status"] = "replying"
+            run["status_text"] = "正在生成回复…"
+        elif (method == "item/reasoning/summaryTextDelta" or
+              method == "item/reasoning/textDelta"):
+            delta = str(params.get("delta", ""))
+            if delta != "":
+                text = run.get("reasoning_text", "") + delta
+                if len(text) > 1200:
+                    text = text[len(text) - 1200:]
+                run["reasoning_text"] = text
+                if (len(run.get("tools", [])) == 0 and
+                        not self._run_has_text(run)):
+                    snippet = collapse_text(text, 40)
+                    run["status"] = "thinking"
+                    if snippet != "":
+                        run["status_text"] = "正在思考：" + snippet
+                    else:
+                        run["status_text"] = "正在思考…"
+        elif method == "item/completed":
+            item = params.get("item", None)
+            if isinstance(item, dict):
+                self._apply_item_completed(run, item)
+        elif method == "item/autoApprovalReview/started":
+            run["status"] = "tool"
+            run["status_text"] = "正在自动审查操作…"
+        elif method == "item/autoApprovalReview/completed":
+            self._refresh_run_status(run)
+        elif method == "error":
+            err = params.get("error", None)
+            msg = ""
+            if isinstance(err, dict):
+                msg = str(err.get("message", ""))
+            elif err is not None:
+                msg = str(err)
+            will_retry = params.get("willRetry", False)
+            if msg != "":
+                if will_retry:
+                    self._append_warning(run, msg)
+                    run["status_text"] = "连接异常，正在重试…"
+                else:
+                    run["error_text"] = msg
+                    run["status"] = "failed"
+                    run["status_text"] = "执行失败"
+        elif method == "warning":
+            msg = str(params.get("message", ""))
+            if msg != "":
+                self._append_warning(run, msg)
+        elif method == "turn/completed":
+            turn = params.get("turn", None)
+            if isinstance(turn, dict):
+                tid = str(turn.get("id", ""))
+                if tid != "":
+                    run["turn_id"] = tid
+                status = str(turn.get("status", ""))
+                run["turn_status"] = status
+                if status == "failed":
+                    err = turn.get("error", None)
+                    msg = ""
+                    if isinstance(err, dict):
+                        msg = str(err.get("message", ""))
+                    elif err is not None:
+                        msg = str(err)
+                    if msg == "":
+                        msg = "Codex 执行失败"
+                    run["error_text"] = msg
+                    run["status"] = "failed"
+                    run["status_text"] = "执行失败"
+                elif status == "interrupted":
+                    run["status"] = "interrupted"
+                    run["status_text"] = "已停止"
+                else:
+                    run["status"] = "done"
+                    run["status_text"] = "已完成"
+            run["turn_done"] = True
+
+    def _apply_event(self, run, obj):
+        method = obj.get("method", None)
+        if isinstance(method, str) and method != "":
+            self._apply_notification(run, method, obj.get("params", None))
+            return
+        rid = str(obj.get("id", ""))
+        if rid == "":
+            return
+        err = obj.get("error", None)
+        if err is not None:
+            msg = ""
+            if isinstance(err, dict):
+                msg = str(err.get("message", ""))
+            else:
+                msg = str(err)
+            if rid == "4":
+                if msg != "":
+                    self._append_warning(run, msg)
+            else:
+                if msg != "":
+                    run["error_text"] = msg
+                run["status"] = "failed"
+                run["status_text"] = "执行失败"
+            return
+        result = obj.get("result", None)
+        if isinstance(result, dict):
+            if rid == "2":
+                thread = result.get("thread", None)
+                if isinstance(thread, dict):
+                    tid = str(thread.get("id", ""))
+                    if tid != "":
+                        run["thread_id"] = tid
+            elif rid == "3":
+                turn = result.get("turn", None)
+                if isinstance(turn, dict):
+                    tid = str(turn.get("id", ""))
+                    if tid != "":
+                        run["turn_id"] = tid
+                if run.get("status", "") == "starting":
+                    run["status"] = "thinking"
+                    run["status_text"] = "正在思考…"
+
+    def _read_run_output(self, run):
+        out_path = run.get("output_path", "")
+        if out_path == "" or not os.path.isfile(out_path):
+            return False
+        size = os.path.getsize(out_path)
+        offset = run.get("read_offset", 0)
+        if size <= offset:
+            return False
+        limit = size - offset
+        if limit > 8 * 1024 * 1024:
+            limit = 8 * 1024 * 1024
+        data = fs.read_range(out_path, offset, limit)
+        if data is None or len(data) == 0:
+            return False
+        chunk = data.decode("latin-1")
+        parts = chunk.split("\n")
+        if len(parts) <= 1:
+            return False
+        complete = "\n".join(parts[:len(parts) - 1]) + "\n"
+        raw = complete.encode("latin-1")
+        run["read_offset"] = offset + len(raw)
+        try:
+            text = raw.decode("utf-8")
+        except Exception:
+            text = raw.decode("latin-1")
+        updated = False
+        for line in text.split("\n"):
+            line = line.strip()
+            if line == "":
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                self._apply_event(run, obj)
+                updated = True
+        return updated
+
     def poll_run(self, run):
         if run is None:
             return run
         if run.get("finished", False):
             return run
-        if run.get("cancelled", False):
-            killed = self._kill_run(run)
-            if killed:
-                self._finish_cancelled(run)
-                return run
-        out_path = run["output_path"]
-        if os.path.isfile(out_path):
-            size = os.path.getsize(out_path)
-            if size > 0:
-                limit = size
-                if limit > 4 * 1024 * 1024:
-                    limit = 4 * 1024 * 1024
-                data = fs.read_range(out_path, 0, limit)
-                if data is not None:
-                    try:
-                        text = data.decode("utf-8")
-                    except Exception:
-                        text = ""
-                    if text != "":
-                        for obj in parse_jsonl(text):
-                            kind = obj.get("type", "")
-                            if kind == "thread.started":
-                                tid = str(obj.get("thread_id", ""))
-                                if tid != "":
-                                    run["thread_id"] = tid
-                            elif kind == "item.completed":
-                                item = obj.get("item", None)
-                                if not isinstance(item, dict):
-                                    continue
-                                iid = str(item.get("id", ""))
-                                itype = item.get("type", "")
-                                msg = ""
-                                if itype == "agent_message":
-                                    msg = str(item.get("text", ""))
-                                elif itype == "error":
-                                    msg = str(item.get("message", ""))
-                                dedupe_key = iid
-                                if dedupe_key == "":
-                                    dedupe_key = itype + "|" + msg
-                                if dedupe_key != "" and run["seen_items"].get(
-                                        dedupe_key, False):
-                                    continue
-                                if dedupe_key != "":
-                                    run["seen_items"][dedupe_key] = True
-                                if itype == "agent_message":
-                                    if msg.strip() != "":
-                                        run["messages"].append(msg)
-                                elif itype == "error":
-                                    if msg != "":
-                                        run["warnings"].append(msg)
-                            elif kind == "turn.failed":
-                                err = obj.get("error", None)
-                                if isinstance(err, dict):
-                                    run["error_text"] = str(err.get("message", ""))
-                                else:
-                                    run["error_text"] = str(err)
-                            elif kind == "error":
-                                run["warnings"].append(str(obj.get("message", "")))
+        self._read_run_output(run)
         if run.get("cancelled", False):
             cancel_started = run.get("cancel_started", 0)
             if cancel_started <= 0:
                 cancel_started = time.time()
                 run["cancel_started"] = cancel_started
-            # 尚未写出 PID 文件时 taskkill 无从下手；给 PowerShell 一小段
-            # 启动宽限，超时后直接终结界面状态，避免永远停在“正在停止”。
-            if time.time() - cancel_started >= 3.0:
+            if os.path.isfile(run["exit_path"]):
                 self._finish_cancelled(run)
                 return run
+            elapsed = time.time() - cancel_started
+            if elapsed >= 3.0:
+                killed = self._kill_run(run)
+                if killed or elapsed >= 4.0:
+                    self._finish_cancelled(run)
+            return run
         if os.path.isfile(run["exit_path"]):
             code = 0
             try:
@@ -1010,7 +1498,10 @@ class CodexClient:
                 code = -1
             run["exit_code"] = code
             run["finished"] = True
-            if code != 0 and run["error_text"] == "":
+            if code == -127 and run.get("error_text", "") == "":
+                run["error_text"] = (
+                    "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中")
+            elif code != 0 and run.get("error_text", "") == "":
                 err = ""
                 if os.path.isfile(run["error_path"]):
                     err = read_text_file(run["error_path"], 64 * 1024)

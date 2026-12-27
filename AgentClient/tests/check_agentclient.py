@@ -2,7 +2,7 @@
 
 默认先打包 dist/AgentClient.exe，再用隔离的 Codex/opencode 夹具启动真实程序，
 覆盖静态资源契约、窗口系统边框/命中、聊天会话、文件树/代码编辑器、模型配置、
-Codex CLI exec/resume/stop 链路与临时目录清理。所有临时文件位于仓库根目录
+Codex app-server 流式会话/resume/stop 链路与临时目录清理。所有临时文件位于仓库根目录
 ``.tmp/agentclient_check_<pid>``，正常结束或失败时都会自动清理。
 """
 
@@ -31,7 +31,6 @@ WINDOW_H = 760
 EXPECTED_ASSET_FILES = {
     "images/agentclient.ico",
     "images/app_icon.png",
-    "images/bg_avatar_file.png",
     "images/bg_avatar_me.png",
     "images/icon_chat_menu.svg",
     "images/icon_file.svg",
@@ -523,9 +522,8 @@ def check_assets_and_contract():
 
     pngs = sorted(name for name in actual
                   if name.startswith("images/") and name.endswith(".png"))
-    check(pngs == ["images/app_icon.png", "images/bg_avatar_file.png",
-                   "images/bg_avatar_me.png"],
-          "仅保留应用图标与头像位图，功能图标全部为 SVG")
+    check(pngs == ["images/app_icon.png", "images/bg_avatar_me.png"],
+          "仅保留应用图标与用户头像位图，功能图标全部为 SVG")
     svgs = sorted(name for name in actual if name.endswith(".svg"))
     check(len(svgs) >= 11 and all("<svg" in read_text(os.path.join(ASSETS, name))
                                   for name in svgs),
@@ -549,6 +547,7 @@ def check_assets_and_contract():
     tree_row_xml = read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml"))
     main_py = read_text(os.path.join(PROJECT, "src", "main.py"))
     codex_py = read_text(os.path.join(PROJECT, "src", "codex_data.py"))
+    markdown_py = read_text(os.path.join(PROJECT, "src", "markdown_view.py"))
 
     check("ListView id=\"chatList\"" in main_xml and
           "TreeView id=\"fileTree\"" in main_xml and
@@ -647,10 +646,24 @@ def check_assets_and_contract():
           "self.code_editor.set_highlight(name, rules)" in main_py and
           "self.code_editor.highlight_colors = colors" in main_py,
           "支持 theme.json 覆盖全局配色与自定义语言高亮")
-    check("self.codex.start_run(cwd, msg, session_id, choice, \"run\")" in main_py and
-          "self.codex.stop_run(run)" in main_py and
-          "self.codex.cleanup_run(run)" in main_py,
-          "聊天输入接入真实 Codex CLI，可启动、停止并清理运行目录")
+    check("self.codex.start_run(cwd, msg, session_id, choice, \"run\"," in main_py and
+          "session_provider)" in main_py and
+          "self.codex.stop_run(run, False)" in main_py and
+          "self.codex.stop_run(run, True)" in main_py and
+          "self.codex.cleanup_run(run)" in main_py and
+          "app-server" in codex_py and
+          "thread/resume" in codex_py and
+          "live_items" in main_py and
+          "run_status_text" in main_py,
+          "聊天输入接入真实 Codex app-server，实时展示状态与流式内容，可启动/停止/清理运行目录")
+    check("def add_markdown" in markdown_py and
+          "def parse_inline" in markdown_py and
+          "markdown_view.add_markdown(model, text, md_x, y, md_w)" in main_py and
+          main_py.count("markdown_view.add_markdown(") >= 2 and
+          "bg_avatar_file" not in main_py and
+          "blocks = model.get(\"blocks\", [])" in main_py and
+          "seg[0] + 0.7" in main_py,
+          "用户消息保持气泡，AI 回复无气泡直接 Markdown 渲染（标题/列表/代码块/引用/表格/行内样式）")
 
     ignore = read_text(os.path.join(ROOT, ".gitignore"))
     check(".tmp/" in ignore and ".tmp_*/" in ignore and ".tmp_*" in ignore,
@@ -715,6 +728,7 @@ def rollout_rows(session_id, cwd, timestamp, messages):
             "timestamp": timestamp,
             "thread_source": "user",
             "originator": "codex-tui",
+            "model_provider": "legacy-provider",
             "instructions": "fixture",
         },
     }]
@@ -761,7 +775,14 @@ def prepare_fixture():
     beta_messages.append(("assistant", "BETA_FINAL_REPLY 已经完成全部检查。"))
     alpha_messages = [
         ("user", "ALPHA_COPY_MARKER 检查 alpha 的构建脚本"),
-        ("assistant", "ALPHA_REPLY 构建脚本正常。"),
+        ("assistant",
+         "## ALPHA_REPLY 构建脚本正常。\n\n"
+         "**重点**：`npm run build` 已经通过。\n\n"
+         "- 检查依赖\n"
+         "- 运行测试\n\n"
+         "```json\n{\"ok\": true}\n```\n\n"
+         "> 引用说明\n\n"
+         "| 列A | 列B |\n| --- | --- |\n| 值1 | *值2* |"),
     ]
     date_dir = os.path.join(codex_home, "sessions", "2026", "12", "27")
     os.makedirs(date_dir, exist_ok=True)
@@ -869,49 +890,144 @@ def prepare_fixture():
     write_text(fake_codex, r'''import json
 import os
 import sys
+import threading
 import time
 
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def log_entry(entry):
+    path = os.environ.get("FAKE_CODEX_LOG", "")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def read_msg():
+    raw = sys.stdin.buffer.readline()
+    if not raw:
+        return None
+    text = raw.decode("utf-8")
+    if text.startswith("\ufeff"):
+        sys.stderr.write("unexpected utf-8 bom on stdin\n")
+        sys.stderr.flush()
+        sys.exit(9)
+    return json.loads(text)
+
+
 args = sys.argv[1:]
-prompt = sys.stdin.read()
+overrides = {}
+for i in range(len(args)):
+    if args[i] == "-c" and i + 1 < len(args):
+        pair = args[i + 1]
+        if "=" in pair:
+            key, val = pair.split("=", 1)
+            overrides[key] = val
+
+init = read_msg()
+if init is None:
+    sys.exit(0)
+emit({"jsonrpc": "2.0", "id": init.get("id", 1),
+      "result": {"userAgent": "fake-codex/1.0"}})
+initialized = read_msg()
+if initialized is None:
+    sys.exit(0)
+thread_req = read_msg()
+if thread_req is None:
+    sys.exit(0)
+thread_method = thread_req.get("method", "")
+thread_params = thread_req.get("params", {})
+if not isinstance(thread_params, dict):
+    thread_params = {}
+thread_id = str(thread_params.get("threadId", "") or "fake-new-thread")
+emit({"jsonrpc": "2.0", "method": "thread/started",
+      "params": {"thread": {"id": thread_id}}})
+emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
+      "result": {"thread": {"id": thread_id}}})
+turn_req = read_msg()
+if turn_req is None:
+    sys.exit(0)
+turn_params = turn_req.get("params", {})
+if not isinstance(turn_params, dict):
+    turn_params = {}
+prompt = ""
+inputs = turn_params.get("input", [])
+if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
+    prompt = str(inputs[0].get("text", ""))
 mode = "slow" if "FAKE_SLOW_STOP" in prompt else "ok"
-profile_name = ""
-for i, value in enumerate(args):
-    if value == "-p" and i + 1 < len(args):
-        profile_name = args[i + 1]
-profile_text = ""
-codex_home = os.environ.get("CODEX_HOME", "")
-if profile_name:
-    path = os.path.join(codex_home, profile_name + ".config.toml")
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            profile_text = handle.read()
-    except Exception:
-        profile_text = ""
-thread_id = "fake-new-thread"
-if "resume" in args and len(args) >= 2:
-    thread_id = args[-2]
 entry = {
     "pid": os.getpid(),
     "mode": mode,
     "cwd": os.getcwd(),
+    "codex_home": os.environ.get("CODEX_HOME", ""),
     "args": args,
+    "overrides": overrides,
+    "thread_method": thread_method,
+    "thread_params": thread_params,
+    "turn_params": turn_params,
     "prompt": prompt.strip(),
-    "profile_name": profile_name,
-    "profile_text": profile_text,
 }
-log_path = os.environ.get("FAKE_CODEX_LOG", "")
-if log_path:
-    with open(log_path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-print(json.dumps({"type": "thread.started", "thread_id": thread_id}), flush=True)
+log_entry(entry)
+emit({"jsonrpc": "2.0", "method": "turn/started",
+      "params": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
+emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
+      "result": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
 if mode == "slow":
-    time.sleep(60)
+    stopped = []
+    def watch():
+        while True:
+            msg = read_msg()
+            if msg is None:
+                return
+            if msg.get("method") == "turn/interrupt":
+                stopped.append(True)
+                emit({"jsonrpc": "2.0", "method": "turn/completed",
+                      "params": {"turn": {"id": "turn-1",
+                                          "status": "interrupted",
+                                          "items": []}}})
+                return
+    thread = threading.Thread(target=watch)
+    thread.daemon = True
+    thread.start()
+    deadline = time.time() + 60
+    while len(stopped) == 0 and time.time() < deadline:
+        time.sleep(0.05)
     sys.exit(0)
 answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
-print(json.dumps({
-    "type": "item.completed",
-    "item": {"id": "fake-msg", "type": "agent_message", "text": answer},
-}), flush=True)
+first = answer
+rest = ""
+if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
+    cut = len(answer) // 2
+    first = answer[:cut]
+    rest = answer[cut:]
+emit({"jsonrpc": "2.0", "method": "item/started",
+      "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
+emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+      "params": {"itemId": "i1", "delta": first}})
+if rest != "":
+    time.sleep(0.9)
+    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+          "params": {"itemId": "i1", "delta": rest}})
+emit({"jsonrpc": "2.0", "method": "item/completed",
+      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
+if answer != "OK":
+    emit({"jsonrpc": "2.0", "method": "item/started",
+          "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+          "params": {"itemId": "i2", "delta": "world"}})
+    emit({"jsonrpc": "2.0", "method": "item/completed",
+          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+emit({"jsonrpc": "2.0", "method": "turn/completed",
+      "params": {"turn": {"id": "turn-1", "status": "completed", "items": []}}})
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+sys.exit(0)
 ''')
     codex_cmd = os.path.join(fakebin, "codex.cmd")
     write_text(codex_cmd,
@@ -1164,7 +1280,8 @@ def check_initial_chat(hwnd):
 
     soft_bubbles = count_color(image, rect(317, 80, 1076, 596),
                                (184, 215, 255), 24)
-    check(soft_bubbles > 100, "聊天区加载真实 Codex 会话消息与蓝色气泡")
+    check(soft_bubbles > 100,
+          "聊天区加载真实 Codex 会话：用户消息为蓝色气泡，AI 回复无气泡")
     check(count_predicate(image, rect(12, 42, 48, 78),
                           lambda r, g, b: max(r, g, b) - min(r, g, b) > 20) > 100,
           "左上角品牌 logo 已加载")
@@ -1194,6 +1311,15 @@ def check_chat_interactions(hwnd):
     check(text is not None and "ALPHA_COPY_MARKER" in text and
           "ALPHA_REPLY" in text,
           "聊天正文 Ctrl+C 可复制完整选中文本")
+    check(text is not None and "**" not in text and "`" not in text and
+          "##" not in text and "```" not in text and
+          "重点：npm run build 已经通过。" in text and
+          "• 检查依赖" in text and
+          "{\"ok\": true}" in text and
+          "引用说明" in text and
+          "列A  │  列B" in text and
+          "值1  │  值2" in text,
+          "AI 回复按 Markdown 直接渲染：标题/粗体/行内代码/列表/代码块/引用/表格标记已转换")
 
     click_design(hwnd, 150, 108)
     wait_update(2.0)  # 等复制成功的 Toast 自动消失，避免干扰滚动前后比较
@@ -1373,17 +1499,24 @@ def check_model_page(hwnd, fixture):
     click_design(hwnd, 811, 148)
     entry = wait_fake(fixture, "Reply with exactly OK.", timeout=12.0)
     args = entry.get("args", [])
-    profile = entry.get("profile_text", "")
-    check("-p" in args and "exec" in args and "--ephemeral" in args and
-          "resume" not in args,
-          "测试连接通过 Codex CLI 临时 profile 执行 exec --ephemeral")
-    check('model_provider = "fake"' in profile and
-          'model = "fake-model"' in profile and
-          'base_url = "https://example.invalid/v1"' in profile and
-          'wire_api = "responses"' in profile and
-          'experimental_bearer_token = "sk-dummy-secret-123456"' in profile and
-          'approval_policy = "never"' in profile,
-          "临时 Codex profile 写入当前模型、Base URL 与 Bearer Token")
+    overrides = entry.get("overrides", {})
+    thread_params = entry.get("thread_params", {})
+    check(entry.get("thread_method") == "thread/start" and
+          thread_params.get("ephemeral") is True and
+          "threadId" not in thread_params and
+          args[-2:] == ["app-server", "--stdio"],
+          "测试连接通过 app-server thread/start ephemeral 执行")
+    check(thread_params.get("modelProvider") == "fake" and
+          thread_params.get("model") == "fake-model" and
+          overrides.get("model_provider") == '"fake"' and
+          overrides.get("model") == '"fake-model"' and
+          overrides.get("model_providers.fake.base_url") ==
+          '"https://example.invalid/v1"' and
+          overrides.get("model_providers.fake.wire_api") == '"responses"' and
+          overrides.get("model_providers.fake.requires_openai_auth") == "false" and
+          overrides.get("model_providers.fake.experimental_bearer_token") ==
+          '"sk-dummy-secret-123456"',
+          "测试连接通过 -c 覆盖当前模型、Base URL 与 Bearer Token")
     wait_runs_clean(fixture)
     wait_update(0.55)
     after_test = capture_client(hwnd)[0]
@@ -1429,31 +1562,47 @@ def check_codex_chat(hwnd, fixture):
     before_send = capture_client(hwnd)[0]
 
     click_design(hwnd, 500, 620)
-    type_text(hwnd, "FAKE_RESUME_PROMPT")
+    type_text(hwnd, "FAKE_STREAM_PROMPT FAKE_RESUME_PROMPT")
     active = capture_client(hwnd)[0]
     check(color_near(active, sp(1020, 716), PRIMARY, 12),
           "输入聊天消息后发送按钮变为主题蓝")
     click_design(hwnd, 1032, 725)
     resume_entry = wait_fake(fixture, "FAKE_RESUME_PROMPT", timeout=12.0)
     args = resume_entry.get("args", [])
-    profile = resume_entry.get("profile_text", "")
-    check("-p" in args and "exec" in args and "resume" in args and
-          "sess-beta" in args and "--json" in args and
-          "--skip-git-repo-check" in args and args[-1:] == ["-"],
-          "已有会话通过 codex exec resume <session_id> 发送消息")
-    check('model_provider = "fake"' in profile and
-          'model = "fake-model"' in profile and
-          'experimental_bearer_token = "sk-dummy-secret-123456"' in profile,
-          "聊天运行使用当前模型 provider 的临时 profile")
+    overrides = resume_entry.get("overrides", {})
+    thread_params = resume_entry.get("thread_params", {})
+    check(resume_entry.get("thread_method") == "thread/resume" and
+          thread_params.get("threadId") == "sess-beta" and
+          thread_params.get("excludeTurns") is True and
+          args[-2:] == ["app-server", "--stdio"],
+          "已有会话通过 app-server thread/resume 发送消息")
+    check(thread_params.get("modelProvider") == "legacy-provider" and
+          thread_params.get("model") == "fake-model" and
+          overrides.get("model_provider") == '"legacy-provider"' and
+          overrides.get("model") == '"fake-model"' and
+          overrides.get("model_providers.legacy-provider.base_url") ==
+          '"https://example.invalid/v1"' and
+          overrides.get("model_providers.legacy-provider.experimental_bearer_token") ==
+          '"sk-dummy-secret-123456"',
+          "恢复会话继承 thread 原 modelProvider 并注入当前模型配置")
     check(os.path.normcase(str(resume_entry.get("cwd", ""))) ==
           os.path.normcase(fixture["beta"]),
           "Codex CLI 工作目录为当前会话对应项目根目录")
+    wait_update(0.45)
+    streaming = capture_client(hwnd)[0]
+    check(color_near(streaming, sp(1012, 726), (217, 83, 79), 18),
+          "流式回复期间发送按钮切换为红色停止按钮")
+    check(pixel_diff_count(before_send, streaming,
+                           rect(317, 80, 1076, 596)) > 80,
+          "流式回复进行中聊天区实时显示状态与增量内容")
     wait_runs_clean(fixture)
     wait_update(0.55)
     after_send = capture_client(hwnd)[0]
-    check(pixel_diff_count(before_send, after_send,
+    check(pixel_diff_count(streaming, after_send,
+                           rect(317, 80, 1076, 596)) > 10 and
+          pixel_diff_count(before_send, after_send,
                            rect(317, 80, 1076, 596)) > 80,
-          "Codex 回复完成后聊天区显示新消息")
+          "Codex 回复完成后聊天区显示最终完整消息")
 
     click_design(hwnd, 290, 56)
     wait_update(0.2)
@@ -1462,9 +1611,18 @@ def check_codex_chat(hwnd, fixture):
     click_design(hwnd, 1032, 725)
     new_entry = wait_fake(fixture, "FAKE_NEW_PROMPT", timeout=12.0)
     args = new_entry.get("args", [])
-    check("-p" in args and "exec" in args and "resume" not in args and
-          "--approve-for-me" in args and "--json" in args and args[-1:] == ["-"],
-          "新会话通过 codex exec 新建对话（无 resume）")
+    overrides = new_entry.get("overrides", {})
+    thread_params = new_entry.get("thread_params", {})
+    check(new_entry.get("thread_method") == "thread/start" and
+          "threadId" not in thread_params and
+          "ephemeral" not in thread_params and
+          args[-2:] == ["app-server", "--stdio"] and
+          overrides.get("model_provider") == '"fake"' and
+          overrides.get("model") == '"fake-model"',
+          "新会话通过 app-server thread/start 新建对话（无 resume）")
+    check(os.path.normcase(str(thread_params.get("cwd", ""))) ==
+          os.path.normcase(fixture["beta"]),
+          "新会话工作目录为当前项目根目录")
     wait_runs_clean(fixture)
     wait_update(0.45)
 
@@ -1494,7 +1652,7 @@ def check_codex_chat(hwnd, fixture):
                 rollouts.append(name)
     check(len(rollouts) == 2, "fake 运行不会污染会话列表，仍只保留 2 个会话")
     check(runs_are_clean(fixture),
-          "运行结束/停止后临时 runs 目录和 profile 均已清理")
+          "运行结束/停止后临时 runs 目录已清理")
 
 
 # === FILE & EDITOR CHECKS ===

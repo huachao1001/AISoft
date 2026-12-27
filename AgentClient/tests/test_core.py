@@ -95,6 +95,7 @@ _install_runtime_stubs()
 import src.codex_data as codex_data  # noqa: E402
 import src.model_store as model_store  # noqa: E402
 import src.main as app_main  # noqa: E402
+import src.markdown_view as markdown_view  # noqa: E402
 
 
 def write_text(path, text):
@@ -350,53 +351,169 @@ class FileTreeTests(unittest.TestCase):
         self.assertEqual(model.rows[2]["depth"], 2)
 
 
-FAKE_CODEX = '''import json, os, sys, time
+FAKE_CODEX = '''import json, os, sys, threading, time
 
-mode = os.environ.get("FAKE_CODEX_MODE", "ok")
-log = os.environ.get("FAKE_CODEX_LOG", "")
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+    sys.stdout.flush()
+
+
+def log_entry(entry):
+    path = os.environ.get("FAKE_CODEX_LOG", "")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\\n")
+
+
+def read_msg():
+    raw = sys.stdin.buffer.readline()
+    if not raw:
+        return None
+    text = raw.decode("utf-8")
+    if text.startswith("\\ufeff"):
+        sys.stderr.write("unexpected utf-8 bom on stdin\\n")
+        sys.stderr.flush()
+        sys.exit(9)
+    return json.loads(text)
+
+
+args = sys.argv[1:]
+overrides = {}
+for i in range(len(args)):
+    if args[i] == "-c" and i + 1 < len(args):
+        pair = args[i + 1]
+        if "=" in pair:
+            key, val = pair.split("=", 1)
+            overrides[key] = val
 codex_home = os.environ.get("CODEX_HOME", "")
-profile = ""
-for name in os.listdir(codex_home):
-    if name.startswith("agentclient-") and name.endswith(".config.toml"):
-        profile = open(os.path.join(codex_home, name), "r", encoding="utf-8").read()
+mode = os.environ.get("FAKE_CODEX_MODE", "ok")
+
+init = read_msg()
+if init is None:
+    sys.exit(0)
+emit({"jsonrpc": "2.0", "id": init.get("id", 1),
+      "result": {"userAgent": "fake-codex/1.0"}})
+initialized = read_msg()
+if initialized is None:
+    sys.exit(0)
+thread_req = read_msg()
+if thread_req is None:
+    sys.exit(0)
+thread_method = thread_req.get("method", "")
+thread_params = thread_req.get("params", {})
+if not isinstance(thread_params, dict):
+    thread_params = {}
+thread_id = str(thread_params.get("threadId", "") or "fake-new-thread")
+if mode == "fail":
+    thread_id = "thread-fail"
+if mode == "resume_error":
+    emit({"jsonrpc": "2.0", "method": "thread/started",
+          "params": {"thread": {"id": thread_id}}})
+    emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
+          "error": {"code": -32600, "message": "Cannot change this thread's "
+                   "model provider from `custom` to `ls-token` on resume. "
+                   "(code -32600)"}})
+    time.sleep(0.3)
+    sys.exit(0)
+emit({"jsonrpc": "2.0", "method": "thread/started",
+      "params": {"thread": {"id": thread_id}}})
+emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
+      "result": {"thread": {"id": thread_id}}})
+turn_req = read_msg()
+if turn_req is None:
+    sys.exit(0)
+turn_params = turn_req.get("params", {})
+if not isinstance(turn_params, dict):
+    turn_params = {}
+prompt = ""
+inputs = turn_params.get("input", [])
+if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
+    prompt = str(inputs[0].get("text", ""))
+run_mode = "slow" if "FAKE_SLOW_STOP" in prompt else mode
 entry = {
-    "argv": sys.argv[1:],
-    "stdin": sys.stdin.read(),
+    "pid": os.getpid(),
+    "mode": run_mode,
     "cwd": os.getcwd(),
     "codex_home": codex_home,
-    "profile": profile,
+    "args": args,
+    "overrides": overrides,
+    "thread_method": thread_method,
+    "thread_params": thread_params,
+    "turn_params": turn_params,
+    "prompt": prompt.strip(),
 }
-with open(log, "a", encoding="utf-8") as handle:
-    handle.write(json.dumps(entry, ensure_ascii=False) + "\\n")
-
-if mode == "slow":
-    with open(log + ".child_pid", "w", encoding="utf-8") as handle:
-        handle.write(str(os.getpid()))
-    time.sleep(30)
-    sys.exit(0)
-
+log_entry(entry)
 if mode == "fail":
-    print(json.dumps({"type": "thread.started", "thread_id": "thread-fail"}))
-    print(json.dumps({"type": "item.completed", "item": {
-        "id": "e1", "type": "error", "message": "bad key sk-client-secret-123"}}))
-    print(json.dumps({"type": "turn.failed", "error": {
-        "message": "401 unauthorized sk-client-secret-123"}}))
-    sys.stderr.write("stderr boom\\n")
+    emit({"jsonrpc": "2.0", "method": "warning",
+          "params": {"message": "bad key sk-client-secret-123"}})
+    emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
+          "error": {"code": -32000,
+                    "message": "401 unauthorized sk-client-secret-123"}})
+    time.sleep(0.3)
     sys.exit(2)
-
-print(json.dumps({"type": "thread.started", "thread_id": "thread-new"}))
-print(json.dumps({"type": "turn.started"}))
-print(json.dumps({"type": "item.completed", "item": {
-    "id": "i1", "type": "agent_message", "text": "hello"}}))
-print(json.dumps({"type": "item.completed", "item": {
-    "id": "i1", "type": "agent_message", "text": "hello"}}))
-print(json.dumps({"type": "item.completed", "item": {
-    "type": "agent_message", "text": "world"}}))
-print(json.dumps({"type": "item.completed", "item": {
-    "type": "agent_message", "text": "world"}}))
-print(json.dumps({"type": "item.completed", "item": {
-    "id": "w1", "type": "error", "message": "warn-one"}}))
-print(json.dumps({"type": "turn.completed"}))
+emit({"jsonrpc": "2.0", "method": "turn/started",
+      "params": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
+emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
+      "result": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
+if run_mode == "slow":
+    stopped = []
+    def watch():
+        while True:
+            msg = read_msg()
+            if msg is None:
+                return
+            if msg.get("method") == "turn/interrupt":
+                stopped.append(True)
+                emit({"jsonrpc": "2.0", "method": "turn/completed",
+                      "params": {"turn": {"id": "turn-1",
+                                          "status": "interrupted",
+                                          "items": []}}})
+                return
+    thread = threading.Thread(target=watch)
+    thread.daemon = True
+    thread.start()
+    deadline = time.time() + 30
+    while len(stopped) == 0 and time.time() < deadline:
+        time.sleep(0.05)
+    sys.exit(0)
+answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
+first = answer
+rest = ""
+if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
+    cut = len(answer) // 2
+    first = answer[:cut]
+    rest = answer[cut:]
+emit({"jsonrpc": "2.0", "method": "item/started",
+      "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
+emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+      "params": {"itemId": "i1", "delta": first}})
+if rest != "":
+    time.sleep(0.9)
+    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+          "params": {"itemId": "i1", "delta": rest}})
+emit({"jsonrpc": "2.0", "method": "item/completed",
+      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
+emit({"jsonrpc": "2.0", "method": "item/completed",
+      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
+if answer != "OK":
+    emit({"jsonrpc": "2.0", "method": "item/started",
+          "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+          "params": {"itemId": "i2", "delta": "world"}})
+    emit({"jsonrpc": "2.0", "method": "item/completed",
+          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+    emit({"jsonrpc": "2.0", "method": "item/completed",
+          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+emit({"jsonrpc": "2.0", "method": "warning",
+      "params": {"message": "warn-one"}})
+emit({"jsonrpc": "2.0", "method": "turn/completed",
+      "params": {"turn": {"id": "turn-1", "status": "completed", "items": []}}})
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
 sys.exit(0)
 '''
 
@@ -432,20 +549,64 @@ class CodexClientTests(unittest.TestCase):
         os.environ.pop("FAKE_CODEX_LOG", None)
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _wait_finished(self, run, timeout=20.0):
+    def _choice(self, provider_id="p1", model_id="m1",
+                base_url="http://127.0.0.1:1/v1", api_key="sk-run-secret-abcdef"):
+        return {
+            "provider": {
+                "id": provider_id, "name": "P1", "base_url": base_url,
+                "api_key": api_key, "wire_api": "responses",
+            },
+            "model": {"id": model_id, "name": "M1"},
+        }
+
+    def _watch_run(self, run, timeout=20.0):
+        seen_live = []
+        seen_status = []
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.client.poll_run(run)
+            for item in run.get("live_items", []):
+                text = str(item.get("text", ""))
+                if text != "" and (len(seen_live) == 0 or
+                                   seen_live[len(seen_live) - 1] != text):
+                    seen_live.append(text)
+            status = str(run.get("status_text", ""))
+            if status != "" and (len(seen_status) == 0 or
+                                 seen_status[len(seen_status) - 1] != status):
+                seen_status.append(status)
             if run.get("finished", False):
-                return run
-            time.sleep(0.1)
+                return run, seen_live, seen_status
+            time.sleep(0.03)
         self.fail("run did not finish in time")
+
+    def _wait_finished(self, run, timeout=20.0):
+        return self._watch_run(run, timeout)[0]
 
     def _log_entries(self):
         if not os.path.isfile(self.log_path):
             return []
         with open(self.log_path, "r", encoding="utf-8") as handle:
             return [json.loads(line) for line in handle if line.strip()]
+
+    def _wait_log_entries(self, count=1, timeout=10.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            entries = self._log_entries()
+            if len(entries) >= count:
+                return entries
+            time.sleep(0.05)
+        self.fail("fake codex did not log request")
+
+    def _pid_alive(self, pid):
+        if pid is None or int(pid) <= 0:
+            return False
+        proc = subprocess.run(
+            'tasklist /FI "PID eq %d" /NH' % int(pid),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            shell=True)
+        if proc.returncode != 0:
+            return False
+        return str(int(pid)).encode() in proc.stdout
 
     def test_cleanup_stale(self):
         write_text(os.path.join(self.codex_home,
@@ -461,7 +622,7 @@ class CodexClientTests(unittest.TestCase):
         self.assertFalse(os.path.isdir(os.path.join(self.temp_dir, "runs",
                                                     "old")))
 
-    def test_profile_contents(self):
+    def test_config_overrides_and_quoting(self):
         provider = {
             "id": "custom",
             "name": 'My "Provider"',
@@ -470,86 +631,146 @@ class CodexClientTests(unittest.TestCase):
             "wire_api": "chat",
         }
         model = {"id": "deepseek-v4.1-flash", "name": "DS"}
-        name, path = self.client._write_profile("r1", provider, model, False)
-        self.assertEqual(name, "agentclient-r1")
-        with open(path, "r", encoding="utf-8") as handle:
-            text = handle.read()
-        self.assertIn('model_provider = "custom"', text)
-        self.assertIn('model = "deepseek-v4.1-flash"', text)
-        self.assertIn('wire_api = "chat"', text)
-        self.assertIn('requires_openai_auth = false', text)
-        self.assertIn('experimental_bearer_token = '
-                      '"sk-\\"quoted\\"\\\\key"', text)
-        self.assertNotIn('approval_policy', text)
+        args = codex_data._config_overrides("custom", provider, model)
+        self.assertEqual(len(args) % 2, 0)
+        pairs = {}
+        for i in range(0, len(args), 2):
+            self.assertEqual(args[i], "-c")
+            key, value = args[i + 1].split("=", 1)
+            pairs[key] = value
+        self.assertEqual(pairs["model_provider"], '"custom"')
+        self.assertEqual(pairs["model"], '"deepseek-v4.1-flash"')
+        self.assertEqual(pairs["model_providers.custom.name"],
+                         '"My \\"Provider\\""')
+        self.assertEqual(pairs["model_providers.custom.base_url"],
+                         '"http://127.0.0.1:1/v1"')
+        self.assertEqual(pairs["model_providers.custom.wire_api"], '"chat"')
+        self.assertEqual(pairs["model_providers.custom.requires_openai_auth"],
+                         "false")
+        self.assertEqual(
+            json.loads(pairs["model_providers.custom.experimental_bearer_token"]),
+            'sk-"quoted"\\key')
         provider["wire_api"] = "invalid"
-        _, path2 = self.client._write_profile("r2", provider, model, True)
-        with open(path2, "r", encoding="utf-8") as handle:
-            text2 = handle.read()
-        self.assertIn('wire_api = "responses"', text2)
-        self.assertIn('approval_policy = "never"', text2)
+        args2 = codex_data._config_overrides("custom", provider, model)
+        self.assertIn('model_providers.custom.wire_api="responses"', args2)
+        provider["api_key"] = ""
+        args3 = codex_data._config_overrides("weird.id", provider, model)
+        self.assertTrue(any(
+            a.startswith('model_providers."weird.id".base_url=')
+            for a in args3))
+        self.assertFalse(any("experimental_bearer_token" in a for a in args3))
+        self.assertEqual(codex_data._config_overrides("", provider,
+                                                      {"id": ""}), [])
+        self.assertEqual(codex_data._cmd_quote("a b"), '"a b"')
+        self.assertEqual(codex_data._cmd_quote('sk-"q"\\k'),
+                         '"sk-\\"q\\"\\k"')
 
-    def test_new_run_success_and_cleanup(self):
-        choice = model_store.current_choice({
-            "current_provider": "p1",
-            "current_model": "m1",
-            "providers": [{
-                "id": "p1", "name": "P1",
-                "base_url": "http://127.0.0.1:1/v1",
-                "api_key": "sk-run-secret-abcdef",
-                "wire_api": "responses",
-                "models": [{"id": "m1", "name": "M1"}],
-            }],
-        })
-        run = self.client.start_run(self.cwd, "你好 Codex", "", choice, "run")
-        self._wait_finished(run)
+    def test_new_run_streaming_and_cleanup(self):
+        choice = self._choice()
+        prompt = "FAKE_STREAM_PROMPT 你好 Codex"
+        run = self.client.start_run(self.cwd, prompt, "", choice, "run", "")
+        run, live, statuses = self._watch_run(run)
         self.assertTrue(run["finished"])
         self.assertEqual(run["exit_code"], 0)
-        self.assertEqual(run["thread_id"], "thread-new")
-        self.assertEqual(run["messages"], ["hello", "world"])
+        self.assertEqual(run["thread_id"], "fake-new-thread")
+        self.assertEqual(run["messages"], ["FAKE_CODEX_REPLY_OK", "world"])
         self.assertEqual(run["warnings"], ["warn-one"])
         self.assertEqual(run["error_text"], "")
-        self.assertFalse(os.path.exists(run["profile_path"]))
+        self.assertEqual(run["status_text"], "已完成")
+        self.assertIn("正在生成回复…", statuses)
+        self.assertIn("FAKE_CODE", live)
+        self.assertIn("FAKE_CODEX_REPLY_OK", live)
+        self.assertEqual(run["live_items"][-1]["text"], "world")
+        self.assertEqual(run["thread_method"], "thread/start")
+        params = run["thread_params"]
+        self.assertEqual(params.get("cwd"), self.cwd)
+        self.assertEqual(params.get("model"), "m1")
+        self.assertEqual(params.get("modelProvider"), "p1")
+        self.assertEqual(params.get("approvalPolicy"), "on-request")
+        self.assertEqual(params.get("approvalsReviewer"), "auto_review")
+        self.assertEqual(params.get("sandbox"), "workspace-write")
+        self.assertNotIn("threadId", params)
+        self.assertNotIn("ephemeral", params)
         self.assertFalse(os.path.isdir(run["dir"]))
-        logs = self._log_entries()
-        self.assertEqual(len(logs), 1)
-        entry = logs[0]
-        self.assertEqual(entry["stdin"], "你好 Codex")
+        entries = self._wait_log_entries(1)
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["prompt"], prompt)
         self.assertEqual(os.path.normcase(entry["cwd"]),
                          os.path.normcase(self.cwd))
         self.assertEqual(os.path.normcase(entry["codex_home"]),
                          os.path.normcase(self.codex_home))
-        self.assertIn('experimental_bearer_token = "sk-run-secret-abcdef"',
-                      entry["profile"])
-        self.assertEqual(entry["argv"][:2], ["-p", run["profile_name"]])
-        self.assertEqual(entry["argv"][2:5], ["-C", self.cwd, "exec"])
-        self.assertIn("--approve-for-me", entry["argv"])
-        self.assertIn("--json", entry["argv"])
-        self.assertIn("--skip-git-repo-check", entry["argv"])
-        self.assertEqual(entry["argv"][-1], "-")
-        self.assertNotIn("resume", entry["argv"])
+        self.assertEqual(entry["args"][-2:], ["app-server", "--stdio"])
+        ov = entry["overrides"]
+        self.assertEqual(ov.get("model_provider"), '"p1"')
+        self.assertEqual(ov.get("model"), '"m1"')
+        self.assertEqual(ov.get("model_providers.p1.name"), '"P1"')
+        self.assertEqual(ov.get("model_providers.p1.base_url"),
+                         '"http://127.0.0.1:1/v1"')
+        self.assertEqual(ov.get("model_providers.p1.wire_api"), '"responses"')
+        self.assertEqual(ov.get("model_providers.p1.requires_openai_auth"),
+                         "false")
+        self.assertEqual(
+            ov.get("model_providers.p1.experimental_bearer_token"),
+            '"sk-run-secret-abcdef"')
+        self.assertEqual(entry["turn_params"].get("threadId"),
+                         "fake-new-thread")
+        self.assertEqual(
+            entry["turn_params"].get("input", [{}])[0].get("text"), prompt)
+        self.assertEqual(
+            [n for n in os.listdir(self.codex_home)
+             if n.startswith("agentclient-")], [])
         self.assertFalse(os.path.isdir(os.path.join(self.temp_dir, "runs")))
 
-    def test_resume_args_and_test_kind(self):
-        run = self.client.start_run(self.cwd, "continue", "sess-123", None,
-                                    "test")
-        self._wait_finished(run)
-        entry = self._log_entries()[0]
-        self.assertEqual(entry["argv"][:2], ["-C", self.cwd])
-        self.assertEqual(entry["argv"][2], "exec")
-        self.assertEqual(entry["argv"][3:7],
-                         ["resume", "--approvals-reviewer", "auto-review",
-                          "--all"])
-        self.assertIn("--json", entry["argv"])
-        self.assertIn("--skip-git-repo-check", entry["argv"])
-        self.assertIn("--ephemeral", entry["argv"])
-        self.assertEqual(entry["argv"][-2:], ["sess-123", "-"])
-        self.assertEqual(entry["profile"], "")
+    def test_resume_keeps_thread_provider(self):
+        choice = self._choice("ls-token", "m2", "http://127.0.0.1:2/v1",
+                              "sk-new-key")
+        run = self.client.start_run(self.cwd, "continue", "sess-123", choice,
+                                    "run", "custom")
+        run, live, statuses = self._watch_run(run)
+        self.assertTrue(run["finished"])
+        self.assertEqual(run["exit_code"], 0)
+        self.assertEqual(run["provider_id"], "custom")
+        self.assertEqual(run["thread_id"], "sess-123")
+        self.assertEqual(run["messages"], ["FAKE_CODEX_REPLY_OK", "world"])
+        entry = self._wait_log_entries(1)[0]
+        self.assertEqual(entry["thread_method"], "thread/resume")
+        tp = entry["thread_params"]
+        self.assertEqual(tp.get("threadId"), "sess-123")
+        self.assertEqual(tp.get("modelProvider"), "custom")
+        self.assertEqual(tp.get("model"), "m2")
+        self.assertTrue(tp.get("excludeTurns"))
+        ov = entry["overrides"]
+        self.assertEqual(ov.get("model_provider"), '"custom"')
+        self.assertEqual(ov.get("model"), '"m2"')
+        self.assertEqual(ov.get("model_providers.custom.base_url"),
+                         '"http://127.0.0.1:2/v1"')
+        self.assertEqual(
+            ov.get("model_providers.custom.experimental_bearer_token"),
+            '"sk-new-key"')
+        self.assertNotIn("model_providers.ls-token.base_url", ov)
+
+    def test_test_kind_ephemeral(self):
+        choice = self._choice()
+        run = self.client.start_run(self.cwd, "Reply with exactly OK.", "",
+                                    choice, "test", "")
+        run, live, statuses = self._watch_run(run)
+        self.assertEqual(run["messages"], ["OK"])
+        self.assertEqual(run["thread_method"], "thread/start")
+        entry = self._wait_log_entries(1)[0]
+        self.assertEqual(entry["thread_method"], "thread/start")
+        self.assertTrue(entry["thread_params"].get("ephemeral"))
+        self.assertNotIn("threadId", entry["thread_params"])
+        self.assertEqual(entry["overrides"].get("model_provider"), '"p1"')
+        self.assertEqual(entry["overrides"].get("model"), '"m1"')
 
     def test_failure_and_secret_sanitize(self):
         os.environ["FAKE_CODEX_MODE"] = "fail"
-        run = self.client.start_run(self.cwd, "fail please", "", None, "run")
-        self._wait_finished(run)
-        self.assertEqual(run["exit_code"], 2)
+        run = self.client.start_run(self.cwd, "fail please", "", None, "run",
+                                    "")
+        run, live, statuses = self._watch_run(run)
+        self.assertTrue(run["finished"])
+        self.assertNotEqual(run["exit_code"], 0)
         self.assertEqual(run["thread_id"], "thread-fail")
         self.assertIn("401 unauthorized", run["error_text"])
         self.assertEqual(run["warnings"], ["bad key sk-client-secret-123"])
@@ -560,38 +781,58 @@ class CodexClientTests(unittest.TestCase):
         self.assertIn("••••••••", model_store.sanitize_text(
             run["warnings"][0], store))
 
-    def test_stop_run_kills_tree(self):
-        os.environ["FAKE_CODEX_MODE"] = "slow"
-        run = self.client.start_run(self.cwd, "sleep", "", None, "run")
-        pid_log = self.log_path + ".child_pid"
-        deadline = time.time() + 15
-        while time.time() < deadline and not os.path.isfile(pid_log):
+    def test_resume_provider_error_surface(self):
+        os.environ["FAKE_CODEX_MODE"] = "resume_error"
+        choice = self._choice("ls-token", "deepseek-v4.1-flash")
+        run = self.client.start_run(self.cwd, "hello", "sess-123", choice,
+                                    "run", "custom")
+        run, live, statuses = self._watch_run(run)
+        self.assertTrue(run["finished"])
+        self.assertNotEqual(run["exit_code"], 0)
+        self.assertEqual(run["provider_id"], "custom")
+        self.assertIn("Cannot change this thread's model provider",
+                      run["error_text"])
+        self.assertIn("code -32600", run["error_text"])
+
+    def test_stop_run_graceful(self):
+        run = self.client.start_run(self.cwd, "FAKE_SLOW_STOP", "", None,
+                                    "run", "")
+        entries = self._wait_log_entries(1)
+        child_pid = entries[0]["pid"]
+        deadline = time.time() + 10
+        while time.time() < deadline:
             self.client.poll_run(run)
-            time.sleep(0.1)
-        self.assertTrue(os.path.isfile(pid_log), "fake codex should start")
-        with open(pid_log, "r", encoding="utf-8") as handle:
-            child_pid = int(handle.read().strip())
-        self.client.stop_run(run)
+            if run.get("turn_id") == "turn-1":
+                break
+            time.sleep(0.05)
+        self.client.stop_run(run, False)
+        deadline = time.time() + 10
+        while time.time() < deadline and not run.get("finished", False):
+            self.client.poll_run(run)
+            time.sleep(0.05)
         self.assertTrue(run["finished"])
         self.assertTrue(run["cancelled"])
-        self.assertEqual(run["exit_code"], -1)
         self.assertFalse(os.path.isdir(run["dir"]))
-        alive = True
-        for _ in range(30):
-            proc = subprocess.run(
-                "tasklist /FI \"PID eq %d\" /NH" % child_pid,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                shell=True)
-            if proc.returncode != 0:
-                alive = False
-                break
-            out = proc.stdout
-            if str(child_pid).encode() not in out:
-                alive = False
-                break
+        deadline = time.time() + 8
+        while time.time() < deadline and self._pid_alive(child_pid):
             time.sleep(0.1)
-        self.assertFalse(alive, "fake codex child should be killed")
+        self.assertFalse(self._pid_alive(child_pid))
 
+    def test_stop_run_force(self):
+        run = self.client.start_run(self.cwd, "FAKE_SLOW_STOP", "", None,
+                                    "run", "")
+        entries = self._wait_log_entries(1)
+        child_pid = entries[0]["pid"]
+        time.sleep(0.25)
+        self.client.poll_run(run)
+        self.client.stop_run(run, True)
+        self.assertTrue(run["finished"])
+        self.assertTrue(run["cancelled"])
+        self.assertFalse(os.path.isdir(run["dir"]))
+        deadline = time.time() + 8
+        while time.time() < deadline and self._pid_alive(child_pid):
+            time.sleep(0.1)
+        self.assertFalse(self._pid_alive(child_pid))
 
 class ModelStoreTests(unittest.TestCase):
     def setUp(self):
@@ -898,6 +1139,163 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(app_main._nav_hit(30, 112), "nav_file")
         self.assertEqual(app_main._nav_hit(30, 160), "nav_chat")
         self.assertEqual(app_main._nav_hit(30, 207), "nav_model")
+
+    def _new_chat_model(self):
+        return {
+            "bubbles": [],
+            "tails": [],
+            "avatars": [],
+            "blocks": [],
+            "lines": [],
+            "text": "",
+            "natural_h": 0,
+            "empty": False,
+            "status": None,
+        }
+
+    def test_markdown_chat_rendering(self):
+        markdown = (
+            "## 标题\n"
+            "\n"
+            "这是 **加粗**、*斜体*、~~删除~~、`inline` 与 "
+            "[链接](https://example.com)。\n"
+            "裸链接 https://openai.com.\n"
+            "\n"
+            "- 项一\n"
+            "- 项二 **重点**\n"
+            "  - 子项\n"
+            "\n"
+            "1. 第一\n"
+            "2. 第二\n"
+            "\n"
+            "- [ ] 待办\n"
+            "- [x] 完成\n"
+            "\n"
+            "```python\n"
+            "def hello():\n"
+            "    print(\"hi\")\n"
+            "```\n"
+            "\n"
+            "> 引用第一行\n"
+            "> 引用 **第二行**\n"
+            "\n"
+            "| 列A | 列B |\n"
+            "| --- | --- |\n"
+            "| 值1 | *值2* |\n"
+            "\n"
+            "---\n"
+            "结尾"
+        )
+        model = self._new_chat_model()
+        app_main._build_real_chat(
+            model, 1076, 1000,
+            [{"role": "user", "text": "**用户原文**"},
+             {"role": "assistant", "text": markdown}],
+            "待发送气泡", [{"text": "流式 **回复**"}], "正在生成回复…")
+        rendered = "\n".join([line["text"] for line in model["lines"]])
+        # 用户历史与待发送消息保留原文并走气泡；AI 消息无气泡/头像
+        self.assertEqual(len(model["bubbles"]), 2)
+        self.assertTrue(all(a["name"] == "bg_avatar_me.png"
+                            for a in model["avatars"]))
+        self.assertIn("**用户原文**", rendered)
+        self.assertIn("待发送气泡", rendered)
+        for token in ("标题", "这是 加粗、斜体、删除、inline 与 链接",
+                      "(https://example.com)", "https://openai.com",
+                      "• 项一", "项二 重点", "子项", "1. 第一", "2. 第二",
+                      "[ ] 待办", "[x] 完成", "def hello():",
+                      "print(\"hi\")", "引用第一行", "引用 第二行",
+                      "列A", "列B", "值1", "值2", "结尾", "流式 回复"):
+            self.assertIn(token, rendered)
+        ai_text = rendered.replace("**用户原文**", "")
+        for marker in ("##", "**", "`", "---", "> ", "| ---"):
+            self.assertNotIn(marker, ai_text)
+        # 标题字号更大且为粗体
+        headings = [line for line in model["lines"] if line["text"] == "标题"]
+        self.assertEqual(len(headings), 1)
+        self.assertEqual(headings[0]["size"], markdown_view.HEADING_SIZES[1])
+        self.assertTrue(headings[0].get("bold", False))
+        # 行内粗体与行内代码用 segments 区分
+        styled = [line for line in model["lines"]
+                  if line["segments"] is not None]
+        bold_segs = [seg for line in styled for seg in line["segments"]
+                     if len(seg) > 3 and seg[3]]
+        self.assertTrue(any(seg[1] == "加粗" for seg in bold_segs))
+        code_segs = [seg for line in styled for seg in line["segments"]
+                     if seg[2] == markdown_view.MD_INLINE_CODE]
+        self.assertTrue(any(seg[1] == "inline" for seg in code_segs))
+        # 代码块底色、引用竖线与分隔线
+        fills = [block["fill"] for block in model["blocks"]]
+        self.assertIn(markdown_view.MD_CODE_BG, fills)
+        self.assertIn(markdown_view.MD_QUOTE_BAR, fills)
+        self.assertIn(markdown_view.MD_RULE, fills)
+        code_blocks = [block for block in model["blocks"]
+                       if block["fill"] == markdown_view.MD_CODE_BG]
+        self.assertGreater(code_blocks[0]["h"], 40)
+        # 状态行与 Markdown 左对齐
+        self.assertEqual(model["status"]["x"], 331)
+        self.assertGreater(model["natural_h"], 300)
+
+    def test_markdown_only_assistant_has_no_bubbles(self):
+        model = self._new_chat_model()
+        app_main._build_real_chat(
+            model, 1076, 1000,
+            [{"role": "assistant", "text": "# 只有 AI\n\n正文"}],
+            "", [], "")
+        self.assertEqual(model["bubbles"], [])
+        self.assertEqual(model["tails"], [])
+        self.assertEqual(model["avatars"], [])
+        self.assertTrue(any(line["text"] == "只有 AI"
+                            for line in model["lines"]))
+        self.assertTrue(any(line["text"] == "正文"
+                            for line in model["lines"]))
+
+    def test_markdown_wrapping_and_metrics(self):
+        for sample in ("hello world", "中文测试", "a_b*c`d` https://openai.com"):
+            for ch in sample:
+                self.assertEqual(app_main._char_width(ch, 14),
+                                 markdown_view.char_width(ch, 14))
+            self.assertAlmostEqual(app_main._text_width(sample, 14),
+                                   markdown_view.text_width(sample, 14),
+                                   places=6)
+        model = {"lines": [], "blocks": []}
+        long_line = "很长的段落内容" * 80
+        end = markdown_view.add_markdown(model, long_line, 331, 18, 200)
+        self.assertGreater(end, 18)
+        self.assertGreater(len(model["lines"]), 4)
+        for line in model["lines"]:
+            self.assertLessEqual(
+                markdown_view.text_width(line["text"], line["size"]), 201)
+        joined = "".join([line["text"] for line in model["lines"]])
+        self.assertEqual(joined, long_line)
+
+    def test_markdown_streaming_partial(self):
+        model = {"lines": [], "blocks": []}
+        end1 = markdown_view.add_markdown(model, "**正在生成", 331, 18, 500)
+        self.assertGreater(end1, 18)
+        end2 = markdown_view.add_markdown(
+            model, "```python\nprint(1)", 331, end1, 500)
+        self.assertGreater(end2, end1)
+        self.assertTrue(any(block["fill"] == markdown_view.MD_CODE_BG
+                            for block in model["blocks"]))
+
+    def test_chat_model_cache_invalidation(self):
+        class Dummy:
+            pass
+        dummy = Dummy()
+        dummy.messages = [{"role": "assistant", "text": "**缓存**"}]
+        dummy.pending_text = ""
+        dummy.live_items = []
+        dummy.run_status_text = ""
+        dummy._chat_cache = None
+        first = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
+        second = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
+        self.assertIs(first, second)
+        dummy.live_items = [{"id": "a", "text": "新内容", "done": False}]
+        third = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
+        self.assertIsNot(first, third)
+        self.assertIn("新内容", third["text"])
+        fourth = app_main.AgentClientApp.build_chat_model(dummy, 1000, 760)
+        self.assertIsNot(third, fourth)
 
 
 if __name__ == "__main__":
