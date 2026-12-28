@@ -1,0 +1,175 @@
+{
+  "id": "objectivec",
+  "name": "Objectivec",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "preprocessor",
+      "regex": "^[ \\t]*#[ \\t]*[A-Za-z_]\\w*",
+      "color": "#AF00DB"
+    },
+    {
+      "type": "decorator",
+      "regex": "@[A-Za-z_]\\w*",
+      "color": "#795E26"
+    },
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:auto|break|case|char|const|continue|default|do|double|else|enum|extern|float|for|goto|if|inline|int|long|register|restrict|return|short|signed|sizeof|static|struct|switch|typedef|union|unsigned|void|volatile|while|id|Class|SEL|IMP|BOOL|interface|implementation|end|property|synthesize|dynamic|protocol|optional|required|readonly|readwrite|nonatomic|atomic|strong|weak|copy|assign|retain)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:NSObject|NSString|NSArray|NSDictionary|NSNumber|NSData|NSDate|NSError|UIView|UIViewController|NSInteger|NSUInteger|CGFloat)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:NSLog|alloc|init|new|copy|mutableCopy|description|class|respondToSelector|performSelector)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:YES|NO|nil|Nil|NULL)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "id",
+    "Class",
+    "SEL",
+    "IMP",
+    "BOOL",
+    "interface",
+    "implementation",
+    "end",
+    "property",
+    "synthesize",
+    "dynamic",
+    "protocol",
+    "optional",
+    "required",
+    "readonly",
+    "readwrite",
+    "nonatomic",
+    "atomic",
+    "strong",
+    "weak",
+    "copy",
+    "assign",
+    "retain"
+  ],
+  "types": [
+    "NSObject",
+    "NSString",
+    "NSArray",
+    "NSDictionary",
+    "NSNumber",
+    "NSData",
+    "NSDate",
+    "NSError",
+    "UIView",
+    "UIViewController",
+    "NSInteger",
+    "NSUInteger",
+    "CGFloat"
+  ],
+  "builtins": [
+    "NSLog",
+    "alloc",
+    "init",
+    "new",
+    "copy",
+    "mutableCopy",
+    "description",
+    "class",
+    "respondToSelector",
+    "performSelector"
+  ],
+  "constants": [
+    "YES",
+    "NO",
+    "nil",
+    "Nil",
+    "NULL"
+  ],
+  "line_comments": [
+    "//"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "block_comments": [
+    [
+      "/*",
+      "*/"
+    ]
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

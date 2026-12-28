@@ -28,6 +28,7 @@
 #include "aipy/fsutil.h"
 
 #include <algorithm>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,12 @@
 // DragAcceptFiles / DragQueryFileW / DragFinish。它们声明在 shellapi.h，
 // 不在 windows.h 里——漏了这个 include 的症状是「HDROP 未知类型」。
 #include <shellapi.h>
+// 往外拖出要用 OLE 拖放（IDataObject / IDropSource / DoDragDrop），
+// 它不在 windows.h 里。
+#include <objidl.h>
+#include <oleidl.h>
+#include <ole2.h>
+#include <shlobj.h>
 // `timeBeginPeriod` / `timeEndPeriod` 在 `<timeapi.h>` 里，而 `WIN32_LEAN_AND_MEAN`
 // 把它从 `<windows.h>` 里剔掉了。少了这个 include 的症状是「C3861: 找不到
 // timeBeginPeriod」——像是没链接 winmm，实际上是没声明。
@@ -49,6 +56,8 @@
 #include <imm.h>
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 // `timeBeginPeriod` / `timeEndPeriod` 在 winmm 里。AiUI 的窗口层也链接过它，
 // 理由见 `setTimer` 那段：默认定时器粒度 15.6ms 会把 30ms 的帧拉成 31/46ms。
 #pragma comment(lib, "winmm.lib")
@@ -86,6 +95,20 @@ void raiseTimerResolution(bool on) {
 //
 // 脚本里的文本是 UTF-8，而 ANSI 版 API（CreateWindowExA 等）按系统代码页
 // 解释，中文用户名、中文标题都会失败或乱码。所以这里一律 W 版。
+bool offscreenMode() {
+  static int cached = -1;
+  if (cached < 0) {
+    char value[16] = {};
+    const DWORD length = GetEnvironmentVariableA(
+        "AIPY_UI_OFFSCREEN", value, static_cast<DWORD>(sizeof(value)));
+    cached = (length > 0 && length < sizeof(value) && value[0] != '0' &&
+              value[0] != '\0')
+                 ? 1
+                 : 0;
+  }
+  return cached == 1;
+}
+
 std::wstring toWide(const std::string& utf8) {
   if (utf8.empty()) return std::wstring();
   const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
@@ -284,6 +307,166 @@ struct WindowState {
   // （窗口可能从任意回调里关掉），所以必须有一个显式标记挡住第二次 delete。
   bool released = false;
 };
+
+// ── 往外拖出（OLE 文件拖放）──
+//
+// 拖出没有 `WM_DROPFILES` 的反向消息：应用必须自己实现 `IDataObject` 与
+// `IDropSource`，再用 `DoDragDrop` 把鼠标交给系统。目标程序（资源管理器、
+// 桌面）按自己需要的格式来问，我们只提供 `CF_HDROP`（一串磁盘绝对路径）。
+//
+// 为什么不给 `CF_UNICODETEXT` 等其它格式：多给一种，某些目标程序就会把
+// 纯文本路径当成内容插进去——用户得到的是一段文字，不是文件。
+
+// 拖拽数据对象：只提供 CF_HDROP 一种格式。
+class FileDataObject final : public IDataObject {
+ public:
+  explicit FileDataObject(std::vector<std::wstring> paths)
+      : paths_(std::move(paths)) {}
+
+  IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == IID_IUnknown || riid == IID_IDataObject) {
+      *ppv = static_cast<IDataObject*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  IFACEMETHODIMP_(ULONG) AddRef() override {
+    return ::InterlockedIncrement(&refs_);
+  }
+  IFACEMETHODIMP_(ULONG) Release() override {
+    const LONG n = ::InterlockedDecrement(&refs_);
+    if (n == 0) delete this;
+    return n;
+  }
+
+  IFACEMETHODIMP GetData(FORMATETC* format, STGMEDIUM* medium) override {
+    if (!format || !medium) return E_INVALIDARG;
+    if (!isDropFiles(*format)) return DV_E_FORMATETC;
+    const HGLOBAL memory = buildDropFiles(paths_);
+    if (!memory) return E_OUTOFMEMORY;
+    medium->tymed = TYMED_HGLOBAL;
+    medium->hGlobal = memory;
+    // pUnkForRelease 为空：接收方用完自己 ReleaseStgMedium 释放 hGlobal。
+    medium->pUnkForRelease = nullptr;
+    return S_OK;
+  }
+  IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override {
+    return E_NOTIMPL;
+  }
+  IFACEMETHODIMP QueryGetData(FORMATETC* format) override {
+    if (!format) return E_INVALIDARG;
+    return isDropFiles(*format) ? S_OK : DV_E_FORMATETC;
+  }
+  IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+    if (out) out->ptd = nullptr;
+    return E_NOTIMPL;
+  }
+  IFACEMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override {
+    return E_NOTIMPL;
+  }
+  IFACEMETHODIMP EnumFormatEtc(DWORD direction, IEnumFORMATETC** out) override {
+    if (!out) return E_INVALIDARG;
+    *out = nullptr;
+    if (direction != DATADIR_GET) return E_NOTIMPL;
+    FORMATETC format = dropFilesFormat();
+    return ::SHCreateStdEnumFmtEtc(1, &format, out);
+  }
+  IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override {
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+  IFACEMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+  IFACEMETHODIMP EnumDAdvise(IEnumSTATDATA**) override {
+    return OLE_E_ADVISENOTSUPPORTED;
+  }
+
+ private:
+  static FORMATETC dropFilesFormat() {
+    FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return format;
+  }
+  static bool isDropFiles(const FORMATETC& format) {
+    return format.cfFormat == CF_HDROP && format.dwAspect == DVASPECT_CONTENT &&
+           (format.tymed & TYMED_HGLOBAL) != 0 &&
+           // CF_HDROP 没有「第几份」，别的 lindex 说明目标程序问错了。
+           format.lindex == -1;
+  }
+  // 按 DROPFILES 结构打包：头部 + 一串以 '\0' 分隔、以 '\0\0' 结尾的路径。
+  static HGLOBAL buildDropFiles(const std::vector<std::wstring>& paths) {
+    size_t chars = 0;
+    for (const auto& p : paths) chars += p.size() + 1;
+    chars += 1;
+    const size_t bytes = sizeof(DROPFILES) + chars * sizeof(wchar_t);
+    HGLOBAL memory = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!memory) return nullptr;
+    auto* drop = static_cast<DROPFILES*>(::GlobalLock(memory));
+    if (!drop) {
+      ::GlobalFree(memory);
+      return nullptr;
+    }
+    drop->pFiles = sizeof(DROPFILES);
+    // 宽字符路径：中文与超长路径都不能靠 ANSI 代码页。
+    drop->fWide = TRUE;
+    auto* cursor = reinterpret_cast<wchar_t*>(
+        reinterpret_cast<BYTE*>(drop) + sizeof(DROPFILES));
+    for (const auto& p : paths) {
+      ::memcpy(cursor, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+      cursor += p.size() + 1;
+    }
+    *cursor = L'\0';
+    ::GlobalUnlock(memory);
+    return memory;
+  }
+
+  std::vector<std::wstring> paths_;
+  LONG refs_ = 1;
+};
+
+// 拖拽源：只允许复制。拖出来的是临时副本，被「移动」走会破坏发起方的
+// 镜像/预览目录；从压缩包里往外拖的语义本来也是导出，不是搬走包内内容。
+class FileDropSource final : public IDropSource {
+ public:
+  FileDropSource() = default;
+  IFACEMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_POINTER;
+    *ppv = nullptr;
+    if (riid == IID_IUnknown || riid == IID_IDropSource) {
+      *ppv = static_cast<IDropSource*>(this);
+      AddRef();
+      return S_OK;
+    }
+    return E_NOINTERFACE;
+  }
+  IFACEMETHODIMP_(ULONG) AddRef() override {
+    return ::InterlockedIncrement(&refs_);
+  }
+  IFACEMETHODIMP_(ULONG) Release() override {
+    const LONG n = ::InterlockedDecrement(&refs_);
+    if (n == 0) delete this;
+    return n;
+  }
+  IFACEMETHODIMP QueryContinueDrag(BOOL escapePressed, DWORD keyState) override {
+    if (escapePressed) return DRAGDROP_S_CANCEL;
+    if ((keyState & MK_LBUTTON) == 0) return DRAGDROP_S_DROP;
+    return S_OK;
+  }
+  IFACEMETHODIMP GiveFeedback(DWORD) override {
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+  }
+
+ private:
+  LONG refs_ = 1;
+};
+
+// OLE 要求线程初始化过 OLE（单线程套间）。绘制后端启动时已经按 STA 调过
+// CoInitializeEx，这里 OleInitialize 沿用同套间；只调一次。
+// RPC_E_CHANGED_MODE 说明别处按别的套间初始化了，只能沿用，继续尝试拖放。
+bool ensureOle() {
+  static const HRESULT hr = ::OleInitialize(nullptr);
+  return hr == S_OK || hr == S_FALSE || hr == RPC_E_CHANGED_MODE;
+}
 
 // 从 HWND 取回 WindowState。用 SetProp 而不是全局 map：窗口销毁时属性自动
 // 清掉，没有「忘了 erase」导致的悬垂指针。
@@ -1114,6 +1297,17 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
         GetClientRect(handle, &client);
         POINT here{x, y};
         if (!PtInRect(&client, here)) {
+          // 列表行按下后快速一甩，第一次 move 就可能已经在客户区外。
+          // 先让「按下等拖出」的视图看到这次移动，阈值才判得到；否则
+          // 用户看到的是「怎么拖都拖不出窗口」。
+          if (window->hasArmedDrag()) {
+            window->mouseMove(x, y);
+            if (!window->hasArmedDrag()) {
+              window->mouseLeave();
+            }
+            repaint(handle, state);
+            return 0;
+          }
           window->mouseLeave();
           repaint(handle, state);
           return 0;
@@ -1426,6 +1620,44 @@ bool registerClass(HINSTANCE instance) {
 
 // ── 对外接口 ──
 
+// 发起一次系统文件拖拽。阻塞到用户松手；返回是否正常开始并结束。
+bool startFileDrag(void* handle, const std::vector<std::string>& paths) {
+  if (handle == nullptr || paths.empty()) return false;
+  if (!ensureOle()) return false;
+  std::vector<std::wstring> wide;
+  wide.reserve(paths.size());
+  for (const std::string& path : paths) {
+    std::wstring w = toWide(path);
+    if (!w.empty()) wide.push_back(std::move(w));
+  }
+  if (wide.empty()) return false;
+
+  HWND hwnd = static_cast<HWND>(handle);
+  // 拖拽开始前先放掉我们自己的鼠标捕获：OLE 自己会接管鼠标。置
+  // releasingCapture 挡住 `WM_CAPTURECHANGED` 把这次主动释放误当成
+  // 「捕获被抢走」而去清手势。
+  WindowState* state = stateOf(hwnd);
+  if (::GetCapture() == hwnd) {
+    if (state != nullptr) state->releasingCapture = true;
+    ::ReleaseCapture();
+    if (state != nullptr) state->releasingCapture = false;
+  }
+
+  auto* data = new (std::nothrow) FileDataObject(std::move(wide));
+  auto* source = new (std::nothrow) FileDropSource();
+  if (data == nullptr || source == nullptr) {
+    if (data != nullptr) data->Release();
+    if (source != nullptr) source->Release();
+    return false;
+  }
+  DWORD effect = DROPEFFECT_NONE;
+  const HRESULT hr = ::DoDragDrop(data, source, DROPEFFECT_COPY, &effect);
+  data->Release();
+  source->Release();
+  // DRAGDROP_S_DROP / DRAGDROP_S_CANCEL 都算正常结束；只有真出错才返回 false。
+  return hr == DRAGDROP_S_DROP || hr == DRAGDROP_S_CANCEL || SUCCEEDED(hr);
+}
+
 bool createWindow(Window* window) {
   // 绘制后端要先起来：文本度量与位图都在它那边。
   if (!ensureRuntime()) return false;
@@ -1447,8 +1679,12 @@ bool createWindow(Window* window) {
   const int height = rect.bottom - rect.top;
 
   const std::wstring title = toWide(window->title);
-  HWND handle = CreateWindowExW(0, kWindowClass, title.c_str(), style,
-                                CW_USEDEFAULT, CW_USEDEFAULT, width, height,
+  const bool offscreen = offscreenMode();
+  const int initialX = offscreen ? -32000 : CW_USEDEFAULT;
+  const int initialY = offscreen ? -32000 : CW_USEDEFAULT;
+  const DWORD exStyle = offscreen ? WS_EX_TOOLWINDOW : 0;
+  HWND handle = CreateWindowExW(exStyle, kWindowClass, title.c_str(), style,
+                                initialX, initialY, width, height,
                                 nullptr, nullptr, instance, nullptr);
   if (handle == nullptr) return false;
 
@@ -1540,7 +1776,8 @@ void markReady(void* handle) {
   //
   // `ShowWindow` 本身会让系统挂一个 WM_PAINT；紧跟这里的 `repaint` 把它
   // 画完并销掉脏区，所以不会出现「显示出来还是空白」的中间态。
-  ShowWindow(static_cast<HWND>(handle), SW_SHOW);
+  ShowWindow(static_cast<HWND>(handle),
+             offscreenMode() ? SW_SHOWNOACTIVATE : SW_SHOW);
   // 首帧必须整窗画：在此之前任何一次 `invalidateSelf`（例如看图区的布局）
   // 都留下过一个局部脏区，而这块内存位图还是全黑的。只贴那一块的话，
   // 工具栏、状态栏会一直是黑的——症状是「窗口里只有侧栏和图片」。
@@ -1634,6 +1871,7 @@ bool isWindowVisible(void* handle) {
 
 void centerOnScreen(void* handle) {
   if (handle == nullptr) return;
+  if (offscreenMode()) return;
   HWND hwnd = static_cast<HWND>(handle);
 
   // 窗口自己那块屏：多屏时弹窗应当出现在主窗口所在的显示器上。
@@ -2068,6 +2306,42 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
   return true;
 }
 
+bool readTextFile(const std::string& path, std::string* out) {
+  if (out == nullptr) return false;
+  out->clear();
+  const std::wstring wide = toWide(path);
+  HANDLE file = CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size = {};
+  if (!GetFileSizeEx(file, &size) || size.QuadPart < 0 ||
+      size.QuadPart > 64LL * 1024 * 1024) {
+    CloseHandle(file);
+    return false;
+  }
+  out->resize(static_cast<std::size_t>(size.QuadPart));
+  std::size_t done = 0;
+  while (done < out->size()) {
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(
+        (out->size() - done) > 0x10000000 ? 0x10000000 : (out->size() - done));
+    if (!ReadFile(file, out->data() + done, want, &got, nullptr) || got == 0) {
+      CloseHandle(file);
+      out->clear();
+      return false;
+    }
+    done += got;
+  }
+  CloseHandle(file);
+  if (out->size() >= 3 &&
+      static_cast<unsigned char>((*out)[0]) == 0xEF &&
+      static_cast<unsigned char>((*out)[1]) == 0xBB &&
+      static_cast<unsigned char>((*out)[2]) == 0xBF) {
+    out->erase(0, 3);
+  }
+  return true;
+}
+
 }  // namespace native
 }  // namespace ui
 }  // namespace aipy
@@ -2115,6 +2389,9 @@ bool isMaximized(void*) { return false; }
 void setTimer(void*, unsigned, int) {}
 void killTimer(void*, unsigned) {}
 void setImeCaret(void*, int, int, int) {}
+// 非 Windows 上还没有 OLE 文件拖拽实现。返回 false 让调用方明确知道没有
+// 发起，而不是假装拖了。
+bool startFileDrag(void*, const std::vector<std::string>&) { return false; }
 // 非 Windows 上还没有剪贴板后端。返回 false 让「复制」明确地不成功，
 // 而不是静默当作成功——那会让调用方以为数据已经出去了。
 bool clipboardText(std::string*) { return false; }
@@ -2122,6 +2399,7 @@ bool setClipboardText(const std::string&) { return false; }
 // 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，
 // 而不是让脚本拿到一份空数据去解析。
 bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
+bool readTextFile(const std::string&, std::string*) { return false; }
 
 }  // namespace native
 }  // namespace ui

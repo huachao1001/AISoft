@@ -1,0 +1,99 @@
+{
+  "id": "css",
+  "name": "Css",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "property",
+      "regex": "[A-Za-z-]+\\s*:",
+      "color": "#0451A5"
+    },
+    {
+      "type": "selector",
+      "regex": "[.#][A-Za-z_][\\w-]*",
+      "color": "#800000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:@media|@import|@charset|@keyframes|@font\\-face|@supports|@layer|@container|@page|@namespace)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:inherit|initial|unset|revert|none|auto|block|inline|flex|grid|hidden|visible|absolute|relative|fixed|sticky|solid|dashed|dotted|transparent|currentColor)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "@media",
+    "@import",
+    "@charset",
+    "@keyframes",
+    "@font-face",
+    "@supports",
+    "@layer",
+    "@container",
+    "@page",
+    "@namespace"
+  ],
+  "constants": [
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "none",
+    "auto",
+    "block",
+    "inline",
+    "flex",
+    "grid",
+    "hidden",
+    "visible",
+    "absolute",
+    "relative",
+    "fixed",
+    "sticky",
+    "solid",
+    "dashed",
+    "dotted",
+    "transparent",
+    "currentColor"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "block_comments": [
+    [
+      "/*",
+      "*/"
+    ]
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

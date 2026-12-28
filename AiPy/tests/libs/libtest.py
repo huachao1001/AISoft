@@ -170,6 +170,13 @@ def resource_bytes(pcc, exe, name):
     return base64.b64decode(body)
 
 
+def _child_env():
+    env = os.environ.copy()
+    # 测试窗口默认离屏：不弹到用户桌面、不抢焦点，也不占任务栏。
+    env.setdefault("AIPY_UI_OFFSCREEN", "1")
+    return env
+
+
 def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
     """跑一个产物。返回 (rc, stdout, stderr)。
 
@@ -180,7 +187,7 @@ def run_exe(exe, args=None, stdin_data='', cwd=None, timeout=60):
         completed = subprocess.run(
             [exe] + list(args or []), input=stdin_data, capture_output=True,
             text=True, encoding='utf-8', errors='replace', timeout=timeout,
-            cwd=cwd or os.path.dirname(exe))
+            cwd=cwd or os.path.dirname(exe), env=_child_env())
     except subprocess.TimeoutExpired:
         return -1, '', '超时（可能的死锁）'
     return completed.returncode, completed.stdout, completed.stderr
@@ -209,7 +216,7 @@ def run_briefly(exe, seconds, args=None, stdin_data='', cwd=None):
         [exe] + list(args or []), stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding='utf-8', errors='replace',
-        cwd=cwd or os.path.dirname(exe))
+        cwd=cwd or os.path.dirname(exe), env=_child_env())
     try:
         out, err = process.communicate(input=stdin_data, timeout=seconds)
         return False, process.returncode, out, err

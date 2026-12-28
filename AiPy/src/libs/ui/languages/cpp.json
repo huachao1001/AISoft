@@ -1,0 +1,18 @@
+{
+  "id": "cpp",
+  "name": "Cpp",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

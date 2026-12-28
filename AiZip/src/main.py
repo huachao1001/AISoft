@@ -27,6 +27,7 @@ from src.ui.dialoghost import DialogHostMixin
 from src.ui.events import EventsMixin
 from src.ui.browse import BrowseMixin
 from src.ui.archiveops import ArchiveOpsMixin
+from src.ui.dragout import DragOutMixin
 from src.ui.compress import CompressMixin
 from src.ui.runtime import RuntimeMixin
 from src.core.kernelapi import Kernel
@@ -34,7 +35,7 @@ from src.system.startup import export_format, unique_path
 from src.system.startup import perform_pending, drain_forwarded
 
 
-class AiZipApp(DialogHostMixin, EventsMixin, BrowseMixin, ArchiveOpsMixin, CompressMixin, RuntimeMixin):
+class AiZipApp(DialogHostMixin, EventsMixin, BrowseMixin, ArchiveOpsMixin, DragOutMixin, CompressMixin, RuntimeMixin):
     """爱压主窗口：状态与组装。
 
     ── 为什么拆成 mixin ──
@@ -68,6 +69,10 @@ class AiZipApp(DialogHostMixin, EventsMixin, BrowseMixin, ArchiveOpsMixin, Compr
         self.selection_echo = False
         # 打开包内文件时要不要真的启动外部程序。自动化测试会关掉它。
         self.open_with_enabled = True
+        # 拖出行时要不要真的交给系统 OLE 拖拽。自动化测试会关掉它（否则
+        # 进程会卡在 DoDragDrop 里等用户松手），关掉后仍记录准备好的路径。
+        self.drag_enabled = True
+        self.last_drag_paths = []
         self.win = ui.window("AiZip")
         self.win.width = 1180
         self.win.height = 760

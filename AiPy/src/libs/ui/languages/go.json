@@ -1,0 +1,151 @@
+{
+  "id": "go",
+  "name": "Go",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "`(?:\\\\.|[^`\\\\])*`",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:break|default|func|interface|select|case|defer|go|map|struct|chan|else|goto|package|switch|const|fallthrough|if|range|type|continue|for|import|return|var)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:bool|byte|complex64|complex128|error|float32|float64|int|int8|int16|int32|int64|rune|string|uint|uint8|uint16|uint32|uint64|uintptr|any)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:append|cap|close|complex|copy|delete|imag|len|make|new|panic|print|println|real|recover)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|iota|nil)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "break",
+    "default",
+    "func",
+    "interface",
+    "select",
+    "case",
+    "defer",
+    "go",
+    "map",
+    "struct",
+    "chan",
+    "else",
+    "goto",
+    "package",
+    "switch",
+    "const",
+    "fallthrough",
+    "if",
+    "range",
+    "type",
+    "continue",
+    "for",
+    "import",
+    "return",
+    "var"
+  ],
+  "types": [
+    "bool",
+    "byte",
+    "complex64",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+    "any"
+  ],
+  "builtins": [
+    "append",
+    "cap",
+    "close",
+    "complex",
+    "copy",
+    "delete",
+    "imag",
+    "len",
+    "make",
+    "new",
+    "panic",
+    "print",
+    "println",
+    "real",
+    "recover"
+  ],
+  "constants": [
+    "true",
+    "false",
+    "iota",
+    "nil"
+  ],
+  "line_comments": [
+    "//"
+  ],
+  "strings": [
+    "`",
+    "\"",
+    "'"
+  ],
+  "block_comments": [
+    [
+      "/*",
+      "*/"
+    ]
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

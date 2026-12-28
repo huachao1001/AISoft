@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -330,6 +331,840 @@ Color defaultTokenColor(TokenKind kind) {
   return 0xFF1F2328;
 }
 
+// ── 轻量正则引擎 ──
+//
+// 语言配置用正则描述关键字/注释/字符串等片段，但 ui 库禁止引入 std::regex
+// （重量级 STL，会让产物膨胀几十 KB，见 AGENTS.md 铁律）。这里实现一个
+// Thompson NFA 子集：字面量、`.`、字符类、分组、分支、量词、^/$ 与 \b。
+// 足够覆盖语法高亮，且不会回溯爆炸。
+class MiniRegex {
+ public:
+  bool compile(const std::string& pattern, bool ignoreCase) {
+    insts_.clear();
+    classes_.clear();
+    ignoreCase_ = ignoreCase;
+    pos_ = 0;
+    failed_ = false;
+    pattern_ = pattern;
+    std::shared_ptr<Node> root = parseAlt();
+    if (!root || failed_) return false;
+    Frag frag = compileNode(*root);
+    if (failed_ || frag.start < 0) return false;
+    const int match = push(Inst{Op::Match, 0, 0, 0, -1});
+    patch(frag.outs, match);
+    start_ = frag.start;
+    return true;
+  }
+
+  bool find(const std::string& text, std::size_t from,
+            std::size_t* outStart, std::size_t* outEnd) const {
+    if (insts_.empty() || start_ < 0 || from > text.size()) return false;
+    for (std::size_t start = from; start <= text.size(); ++start) {
+      std::vector<int> cur;
+      std::vector<unsigned char> seen(insts_.size(), 0);
+      addState(&cur, &seen, start_, start, text);
+      int best = -1;
+      for (int idx : cur) {
+        if (insts_[static_cast<std::size_t>(idx)].op == Op::Match) {
+          best = static_cast<int>(start);
+          break;
+        }
+      }
+      std::size_t pos = start;
+      while (pos < text.size() && !cur.empty()) {
+        std::vector<int> next;
+        std::vector<unsigned char> seen2(insts_.size(), 0);
+        const unsigned char ch = static_cast<unsigned char>(text[pos]);
+        for (int idx : cur) {
+          const Inst& in = insts_[static_cast<std::size_t>(idx)];
+          if (matches(in, ch)) addState(&next, &seen2, in.x, pos + 1, text);
+        }
+        cur.swap(next);
+        ++pos;
+        for (int idx : cur) {
+          if (insts_[static_cast<std::size_t>(idx)].op == Op::Match) {
+            best = static_cast<int>(pos);
+            break;
+          }
+        }
+      }
+      if (best >= 0) {
+        *outStart = start;
+        *outEnd = static_cast<std::size_t>(best);
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  enum class Op {
+    Char, Any, Class, Split, Jmp, Match, Bol, Eol, WordB, NotWordB
+  };
+  struct Inst {
+    Op op = Op::Match;
+    unsigned char ch = 0;
+    int x = 0;
+    int y = 0;
+    int cls = -1;
+  };
+  struct CharClass {
+    bool negate = false;
+    std::vector<std::pair<unsigned char, unsigned char>> ranges;
+  };
+  struct Node {
+    enum class Type {
+      Empty, Char, Any, Class, Seq, Alt, Repeat, Bol, Eol, WordB, NotWordB
+    };
+    Type type = Type::Empty;
+    unsigned char ch = 0;
+    int cls = -1;
+    int min = 1;
+    int max = 1;
+    std::vector<std::shared_ptr<Node>> kids;
+  };
+  struct Frag {
+    int start = -1;
+    std::vector<std::pair<int, int>> outs;  // (指令下标, 0=x / 1=y)
+  };
+
+  std::vector<Inst> insts_;
+  std::vector<CharClass> classes_;
+  bool ignoreCase_ = false;
+  std::string pattern_;
+  std::size_t pos_ = 0;
+  bool failed_ = false;
+  int start_ = -1;
+
+  int push(const Inst& inst) {
+    insts_.push_back(inst);
+    return static_cast<int>(insts_.size()) - 1;
+  }
+
+  void patch(const std::vector<std::pair<int, int>>& outs, int target) {
+    for (const auto& hole : outs) {
+      if (hole.first < 0 ||
+          hole.first >= static_cast<int>(insts_.size())) {
+        continue;
+      }
+      Inst& inst = insts_[static_cast<std::size_t>(hole.first)];
+      if (hole.second == 0) {
+        inst.x = target;
+      } else {
+        inst.y = target;
+      }
+    }
+  }
+
+  Frag concat(Frag a, Frag b) {
+    patch(a.outs, b.start);
+    Frag out;
+    out.start = a.start;
+    out.outs = std::move(b.outs);
+    return out;
+  }
+
+  Frag compileStar(const Node& child) {
+    const int split = push(Inst{Op::Split, 0, 0, 0, -1});
+    Frag body = compileNode(child);
+    insts_[static_cast<std::size_t>(split)].x = body.start;
+    patch(body.outs, split);
+    Frag out;
+    out.start = split;
+    out.outs.push_back(std::make_pair(split, 1));
+    return out;
+  }
+
+  Frag compileOptional(const Node& child) {
+    const int split = push(Inst{Op::Split, 0, 0, 0, -1});
+    Frag body = compileNode(child);
+    insts_[static_cast<std::size_t>(split)].x = body.start;
+    Frag out;
+    out.start = split;
+    out.outs = std::move(body.outs);
+    out.outs.push_back(std::make_pair(split, 1));
+    return out;
+  }
+
+  Frag compileEmpty() {
+    const int jmp = push(Inst{Op::Jmp, 0, 0, 0, -1});
+    Frag out;
+    out.start = jmp;
+    out.outs.push_back(std::make_pair(jmp, 0));
+    return out;
+  }
+
+  Frag compileNode(const Node& node) {
+    switch (node.type) {
+      case Node::Type::Char: {
+        const int idx = push(Inst{Op::Char, node.ch, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::Any: {
+        const int idx = push(Inst{Op::Any, 0, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::Class: {
+        const int idx = push(Inst{Op::Class, 0, 0, 0, node.cls});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::Bol: {
+        const int idx = push(Inst{Op::Bol, 0, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::Eol: {
+        const int idx = push(Inst{Op::Eol, 0, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::WordB: {
+        const int idx = push(Inst{Op::WordB, 0, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::NotWordB: {
+        const int idx = push(Inst{Op::NotWordB, 0, 0, 0, -1});
+        return Frag{idx, {{idx, 0}}};
+      }
+      case Node::Type::Empty:
+        return compileEmpty();
+      case Node::Type::Seq: {
+        if (node.kids.empty()) return compileEmpty();
+        Frag out = compileNode(*node.kids[0]);
+        for (std::size_t i = 1; i < node.kids.size(); ++i) {
+          out = concat(std::move(out), compileNode(*node.kids[i]));
+        }
+        return out;
+      }
+      case Node::Type::Alt: {
+        if (node.kids.empty()) return compileEmpty();
+        Frag out = compileNode(*node.kids[0]);
+        for (std::size_t i = 1; i < node.kids.size(); ++i) {
+          Frag branch = compileNode(*node.kids[i]);
+          const int split = push(Inst{Op::Split, 0, out.start, branch.start, -1});
+          out.start = split;
+          for (const auto& hole : branch.outs) out.outs.push_back(hole);
+        }
+        return out;
+      }
+      case Node::Type::Repeat: {
+        if (node.kids.empty()) return compileEmpty();
+        const Node& child = *node.kids[0];
+        Frag out = compileEmpty();
+        bool has = false;
+        const int minCount = std::max(0, node.min);
+        for (int i = 0; i < minCount; ++i) {
+          Frag part = compileNode(child);
+          out = has ? concat(std::move(out), std::move(part)) : std::move(part);
+          has = true;
+        }
+        if (node.max < 0) {
+          Frag star = compileStar(child);
+          out = has ? concat(std::move(out), std::move(star)) : std::move(star);
+        } else {
+          const int extra = std::max(0, node.max - minCount);
+          for (int i = 0; i < extra; ++i) {
+            Frag opt = compileOptional(child);
+            out = has ? concat(std::move(out), std::move(opt)) : std::move(opt);
+            has = true;
+          }
+        }
+        return out;
+      }
+    }
+    return compileEmpty();
+  }
+
+  bool isWordByte(unsigned char ch) const {
+    return ch == '_' || std::isalnum(ch) != 0 || ch >= 0x80u;
+  }
+
+  bool boundaryAt(const std::string& text, std::size_t pos) const {
+    const bool left = pos > 0 &&
+                      isWordByte(static_cast<unsigned char>(text[pos - 1]));
+    const bool right = pos < text.size() &&
+                       isWordByte(static_cast<unsigned char>(text[pos]));
+    return left != right;
+  }
+
+  void addState(std::vector<int>* out, std::vector<unsigned char>* seen,
+                int idx, std::size_t pos, const std::string& text) const {
+    if (idx < 0 || idx >= static_cast<int>(insts_.size())) return;
+    if ((*seen)[static_cast<std::size_t>(idx)]) return;
+    (*seen)[static_cast<std::size_t>(idx)] = 1;
+    const Inst& in = insts_[static_cast<std::size_t>(idx)];
+    switch (in.op) {
+      case Op::Split:
+        addState(out, seen, in.x, pos, text);
+        addState(out, seen, in.y, pos, text);
+        return;
+      case Op::Jmp:
+        addState(out, seen, in.x, pos, text);
+        return;
+      case Op::Bol:
+        if (pos == 0) addState(out, seen, in.x, pos, text);
+        return;
+      case Op::Eol:
+        if (pos == text.size()) addState(out, seen, in.x, pos, text);
+        return;
+      case Op::WordB:
+        if (boundaryAt(text, pos)) addState(out, seen, in.x, pos, text);
+        return;
+      case Op::NotWordB:
+        if (!boundaryAt(text, pos)) addState(out, seen, in.x, pos, text);
+        return;
+      default:
+        out->push_back(idx);
+        return;
+    }
+  }
+
+  bool matches(const Inst& in, unsigned char ch) const {
+    switch (in.op) {
+      case Op::Char: {
+        if (!ignoreCase_) return in.ch == ch;
+        return std::tolower(in.ch) == std::tolower(ch);
+      }
+      case Op::Any:
+        return ch != '\n' && ch != '\r';
+      case Op::Class: {
+        if (in.cls < 0 ||
+            in.cls >= static_cast<int>(classes_.size())) {
+          return false;
+        }
+        const CharClass& cls = classes_[static_cast<std::size_t>(in.cls)];
+        auto hit = [&](unsigned char c) {
+          for (const auto& range : cls.ranges) {
+            if (c >= range.first && c <= range.second) return true;
+          }
+          return false;
+        };
+        bool found = hit(ch);
+        if (!found && ignoreCase_) {
+          found = hit(static_cast<unsigned char>(std::tolower(ch))) ||
+                  hit(static_cast<unsigned char>(std::toupper(ch)));
+        }
+        return cls.negate ? !found : found;
+      }
+      default:
+        return false;
+    }
+  }
+
+  char peek() const {
+    return pos_ < pattern_.size() ? pattern_[pos_] : '\0';
+  }
+
+  std::shared_ptr<Node> parseAlt() {
+    std::shared_ptr<Node> left = parseSeq();
+    while (!failed_ && peek() == '|') {
+      ++pos_;
+      std::shared_ptr<Node> right = parseSeq();
+      auto node = std::make_shared<Node>();
+      node->type = Node::Type::Alt;
+      node->kids.push_back(left);
+      node->kids.push_back(right);
+      left = node;
+    }
+    return left;
+  }
+
+  std::shared_ptr<Node> parseSeq() {
+    auto node = std::make_shared<Node>();
+    node->type = Node::Type::Seq;
+    while (!failed_ && pos_ < pattern_.size() && peek() != ')' &&
+           peek() != '|') {
+      std::shared_ptr<Node> part = parseRepeat();
+      if (part) node->kids.push_back(part);
+    }
+    if (node->kids.empty()) {
+      auto empty = std::make_shared<Node>();
+      empty->type = Node::Type::Empty;
+      return empty;
+    }
+    if (node->kids.size() == 1) return node->kids[0];
+    return node;
+  }
+
+  std::shared_ptr<Node> parseRepeat() {
+    std::shared_ptr<Node> node = parseAtom();
+    while (!failed_ && pos_ < pattern_.size()) {
+      const char ch = peek();
+      int minCount = 1;
+      int maxCount = 1;
+      bool quant = false;
+      if (ch == '*') {
+        ++pos_;
+        minCount = 0;
+        maxCount = -1;
+        quant = true;
+      } else if (ch == '+') {
+        ++pos_;
+        minCount = 1;
+        maxCount = -1;
+        quant = true;
+      } else if (ch == '?') {
+        ++pos_;
+        minCount = 0;
+        maxCount = 1;
+        quant = true;
+      } else if (ch == '{') {
+        const std::size_t save = pos_;
+        ++pos_;
+        int m = 0;
+        bool digits = false;
+        while (pos_ < pattern_.size() && std::isdigit(
+                   static_cast<unsigned char>(pattern_[pos_]))) {
+          m = m * 10 + (pattern_[pos_] - '0');
+          ++pos_;
+          digits = true;
+        }
+        int n = m;
+        if (pos_ < pattern_.size() && pattern_[pos_] == ',') {
+          ++pos_;
+          if (pos_ < pattern_.size() &&
+              std::isdigit(static_cast<unsigned char>(pattern_[pos_]))) {
+            n = 0;
+            while (pos_ < pattern_.size() && std::isdigit(
+                       static_cast<unsigned char>(pattern_[pos_]))) {
+              n = n * 10 + (pattern_[pos_] - '0');
+              ++pos_;
+            }
+          } else {
+            n = -1;
+          }
+        }
+        if (pos_ < pattern_.size() && pattern_[pos_] == '}') {
+          ++pos_;
+          minCount = m;
+          maxCount = n;
+          quant = true;
+        } else {
+          pos_ = save;
+        }
+      }
+      if (!quant) break;
+      // 懒惰量词对高亮无意义，消费掉 '?' 但按贪婪匹配。
+      if (pos_ < pattern_.size() && pattern_[pos_] == '?') ++pos_;
+      auto rep = std::make_shared<Node>();
+      rep->type = Node::Type::Repeat;
+      rep->min = minCount;
+      rep->max = maxCount;
+      rep->kids.push_back(node);
+      node = rep;
+    }
+    return node;
+  }
+
+  std::shared_ptr<Node> parseAtom() {
+    if (pos_ >= pattern_.size()) return std::make_shared<Node>();
+    const char ch = pattern_[pos_++];
+    if (ch == '(') {
+      if (pos_ < pattern_.size() && pattern_[pos_] == '?') {
+        ++pos_;
+        if (pos_ < pattern_.size() && pattern_[pos_] == ':') ++pos_;
+      }
+      std::shared_ptr<Node> inner = parseAlt();
+      if (pos_ >= pattern_.size() || pattern_[pos_] != ')') {
+        failed_ = true;
+        return inner;
+      }
+      ++pos_;
+      return inner;
+    }
+    if (ch == '[') return parseClass();
+    if (ch == '.') {
+      auto node = std::make_shared<Node>();
+      node->type = Node::Type::Any;
+      return node;
+    }
+    if (ch == '^') {
+      auto node = std::make_shared<Node>();
+      node->type = Node::Type::Bol;
+      return node;
+    }
+    if (ch == '$') {
+      auto node = std::make_shared<Node>();
+      node->type = Node::Type::Eol;
+      return node;
+    }
+    if (ch == '\\') return parseEscape();
+    auto node = std::make_shared<Node>();
+    node->type = Node::Type::Char;
+    node->ch = static_cast<unsigned char>(ch);
+    return node;
+  }
+
+  int addClass(const CharClass& cls) {
+    classes_.push_back(cls);
+    return static_cast<int>(classes_.size()) - 1;
+  }
+
+  std::shared_ptr<Node> classNode(const CharClass& cls) {
+    auto node = std::make_shared<Node>();
+    node->type = Node::Type::Class;
+    node->cls = addClass(cls);
+    return node;
+  }
+
+  std::shared_ptr<Node> parseEscape() {
+    if (pos_ >= pattern_.size()) {
+      failed_ = true;
+      return std::make_shared<Node>();
+    }
+    const char ch = pattern_[pos_++];
+    auto assertion = [&](Node::Type type) {
+      auto node = std::make_shared<Node>();
+      node->type = type;
+      return node;
+    };
+    if (ch == 'b') return assertion(Node::Type::WordB);
+    if (ch == 'B') return assertion(Node::Type::NotWordB);
+    CharClass cls;
+    if (ch == 'd') {
+      cls.ranges.push_back({static_cast<unsigned char>('0'),
+                            static_cast<unsigned char>('9')});
+      return classNode(cls);
+    }
+    if (ch == 'D') {
+      cls.negate = true;
+      cls.ranges.push_back({static_cast<unsigned char>('0'),
+                            static_cast<unsigned char>('9')});
+      return classNode(cls);
+    }
+    if (ch == 'w') {
+      cls.ranges.push_back({static_cast<unsigned char>('a'),
+                            static_cast<unsigned char>('z')});
+      cls.ranges.push_back({static_cast<unsigned char>('A'),
+                            static_cast<unsigned char>('Z')});
+      cls.ranges.push_back({static_cast<unsigned char>('0'),
+                            static_cast<unsigned char>('9')});
+      cls.ranges.push_back({static_cast<unsigned char>('_'),
+                            static_cast<unsigned char>('_')});
+      return classNode(cls);
+    }
+    if (ch == 'W') {
+      cls.negate = true;
+      cls.ranges.push_back({static_cast<unsigned char>('a'),
+                            static_cast<unsigned char>('z')});
+      cls.ranges.push_back({static_cast<unsigned char>('A'),
+                            static_cast<unsigned char>('Z')});
+      cls.ranges.push_back({static_cast<unsigned char>('0'),
+                            static_cast<unsigned char>('9')});
+      cls.ranges.push_back({static_cast<unsigned char>('_'),
+                            static_cast<unsigned char>('_')});
+      return classNode(cls);
+    }
+    if (ch == 's' || ch == 'S') {
+      cls.negate = (ch == 'S');
+      cls.ranges.push_back({static_cast<unsigned char>(' '),
+                            static_cast<unsigned char>(' ')});
+      cls.ranges.push_back({static_cast<unsigned char>('\t'),
+                            static_cast<unsigned char>('\t')});
+      cls.ranges.push_back({static_cast<unsigned char>('\r'),
+                            static_cast<unsigned char>('\r')});
+      cls.ranges.push_back({static_cast<unsigned char>('\n'),
+                            static_cast<unsigned char>('\n')});
+      return classNode(cls);
+    }
+    auto node = std::make_shared<Node>();
+    node->type = Node::Type::Char;
+    if (ch == 'n') {
+      node->ch = '\n';
+    } else if (ch == 't') {
+      node->ch = '\t';
+    } else if (ch == 'r') {
+      node->ch = '\r';
+    } else {
+      node->ch = static_cast<unsigned char>(ch);
+    }
+    return node;
+  }
+
+  std::shared_ptr<Node> parseClass() {
+    CharClass cls;
+    if (pos_ < pattern_.size() && pattern_[pos_] == '^') {
+      cls.negate = true;
+      ++pos_;
+    }
+    bool first = true;
+    while (pos_ < pattern_.size()) {
+      char ch = pattern_[pos_++];
+      if (ch == ']' && !first) return classNode(cls);
+      first = false;
+      auto addEscape = [&](char esc) {
+        if (esc == 'd') {
+          cls.ranges.push_back({static_cast<unsigned char>('0'),
+                                static_cast<unsigned char>('9')});
+        } else if (esc == 'w') {
+          cls.ranges.push_back({static_cast<unsigned char>('a'),
+                                static_cast<unsigned char>('z')});
+          cls.ranges.push_back({static_cast<unsigned char>('A'),
+                                static_cast<unsigned char>('Z')});
+          cls.ranges.push_back({static_cast<unsigned char>('0'),
+                                static_cast<unsigned char>('9')});
+          cls.ranges.push_back({static_cast<unsigned char>('_'),
+                                static_cast<unsigned char>('_')});
+        } else if (esc == 's') {
+          cls.ranges.push_back({static_cast<unsigned char>(' '),
+                                static_cast<unsigned char>(' ')});
+          cls.ranges.push_back({static_cast<unsigned char>('\t'),
+                                static_cast<unsigned char>('\t')});
+        } else {
+          unsigned char c = static_cast<unsigned char>(esc);
+          if (esc == 'n') c = '\n';
+          if (esc == 't') c = '\t';
+          if (esc == 'r') c = '\r';
+          cls.ranges.push_back({c, c});
+        }
+      };
+      if (ch == '\\' && pos_ < pattern_.size()) {
+        addEscape(pattern_[pos_++]);
+        continue;
+      }
+      unsigned char lo = static_cast<unsigned char>(ch);
+      if (pos_ + 1 < pattern_.size() && pattern_[pos_] == '-') {
+        char hiCh = pattern_[pos_ + 1];
+        if (hiCh != ']') {
+          pos_ += 2;
+          cls.ranges.push_back({lo, static_cast<unsigned char>(hiCh)});
+          continue;
+        }
+      }
+      cls.ranges.push_back({lo, lo});
+    }
+    failed_ = true;
+    return classNode(cls);
+  }
+};
+
+// ── 极简 JSON 解析（只服务语言配置文件）──
+struct JsonValue {
+  enum class Type { Null, Bool, Number, String, Array, Object };
+  Type type = Type::Null;
+  bool boolean = false;
+  double number = 0.0;
+  std::string str;
+  std::vector<JsonValue> items;
+  std::vector<std::pair<std::string, JsonValue>> fields;
+
+  const JsonValue* get(const std::string& key) const {
+    if (type != Type::Object) return nullptr;
+    for (const auto& entry : fields) {
+      if (entry.first == key) return &entry.second;
+    }
+    return nullptr;
+  }
+};
+
+class JsonReader {
+ public:
+  explicit JsonReader(const std::string& text) : text_(text) {}
+
+  bool parse(JsonValue* out) {
+    skipSpace();
+    if (!parseValue(out)) return false;
+    skipSpace();
+    return pos_ == text_.size();
+  }
+
+ private:
+  const std::string& text_;
+  std::size_t pos_ = 0;
+
+  void skipSpace() {
+    while (pos_ < text_.size() &&
+           std::isspace(static_cast<unsigned char>(text_[pos_]))) {
+      ++pos_;
+    }
+  }
+
+  bool parseValue(JsonValue* out) {
+    skipSpace();
+    if (pos_ >= text_.size()) return false;
+    const char ch = text_[pos_];
+    if (ch == '{') return parseObject(out);
+    if (ch == '[') return parseArray(out);
+    if (ch == '"') {
+      out->type = JsonValue::Type::String;
+      return parseString(&out->str);
+    }
+    if (ch == 't' && text_.compare(pos_, 4, "true") == 0) {
+      pos_ += 4;
+      out->type = JsonValue::Type::Bool;
+      out->boolean = true;
+      return true;
+    }
+    if (ch == 'f' && text_.compare(pos_, 5, "false") == 0) {
+      pos_ += 5;
+      out->type = JsonValue::Type::Bool;
+      out->boolean = false;
+      return true;
+    }
+    if (ch == 'n' && text_.compare(pos_, 4, "null") == 0) {
+      pos_ += 4;
+      out->type = JsonValue::Type::Null;
+      return true;
+    }
+    if (ch == '-' || std::isdigit(static_cast<unsigned char>(ch))) {
+      const std::size_t begin = pos_;
+      while (pos_ < text_.size() &&
+             (std::isdigit(static_cast<unsigned char>(text_[pos_])) ||
+              text_[pos_] == '-' || text_[pos_] == '+' || text_[pos_] == '.' ||
+              text_[pos_] == 'e' || text_[pos_] == 'E')) {
+        ++pos_;
+      }
+      out->type = JsonValue::Type::Number;
+      out->number = std::atof(text_.substr(begin, pos_ - begin).c_str());
+      return true;
+    }
+    return false;
+  }
+
+  bool parseString(std::string* out) {
+    if (pos_ >= text_.size() || text_[pos_] != '"') return false;
+    ++pos_;
+    out->clear();
+    while (pos_ < text_.size()) {
+      char ch = text_[pos_++];
+      if (ch == '"') return true;
+      if (ch != '\\') {
+        out->push_back(ch);
+        continue;
+      }
+      if (pos_ >= text_.size()) return false;
+      char esc = text_[pos_++];
+      switch (esc) {
+        case '"': out->push_back('"'); break;
+        case '\\': out->push_back('\\'); break;
+        case '/': out->push_back('/'); break;
+        case 'b': out->push_back('\b'); break;
+        case 'f': out->push_back('\f'); break;
+        case 'n': out->push_back('\n'); break;
+        case 'r': out->push_back('\r'); break;
+        case 't': out->push_back('\t'); break;
+        case 'u': {
+          if (pos_ + 4 > text_.size()) return false;
+          int code = 0;
+          for (int i = 0; i < 4; ++i) {
+            const int h = hexValue(text_[pos_ + i]);
+            if (h < 0) return false;
+            code = (code << 4) | h;
+          }
+          pos_ += 4;
+          if (code < 0x80) {
+            out->push_back(static_cast<char>(code));
+          } else if (code < 0x800) {
+            out->push_back(static_cast<char>(0xC0 | (code >> 6)));
+            out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
+          } else {
+            out->push_back(static_cast<char>(0xE0 | (code >> 12)));
+            out->push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+            out->push_back(static_cast<char>(0x80 | (code & 0x3F)));
+          }
+          break;
+        }
+        default:
+          out->push_back(esc);
+          break;
+      }
+    }
+    return false;
+  }
+
+  bool parseArray(JsonValue* out) {
+    ++pos_;
+    out->type = JsonValue::Type::Array;
+    out->items.clear();
+    skipSpace();
+    if (pos_ < text_.size() && text_[pos_] == ']') {
+      ++pos_;
+      return true;
+    }
+    while (pos_ < text_.size()) {
+      JsonValue item;
+      if (!parseValue(&item)) return false;
+      out->items.push_back(std::move(item));
+      skipSpace();
+      if (pos_ < text_.size() && text_[pos_] == ',') {
+        ++pos_;
+        continue;
+      }
+      if (pos_ < text_.size() && text_[pos_] == ']') {
+        ++pos_;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  bool parseObject(JsonValue* out) {
+    ++pos_;
+    out->type = JsonValue::Type::Object;
+    out->fields.clear();
+    skipSpace();
+    if (pos_ < text_.size() && text_[pos_] == '}') {
+      ++pos_;
+      return true;
+    }
+    while (pos_ < text_.size()) {
+      skipSpace();
+      std::string key;
+      if (!parseString(&key)) return false;
+      skipSpace();
+      if (pos_ >= text_.size() || text_[pos_] != ':') return false;
+      ++pos_;
+      JsonValue value;
+      if (!parseValue(&value)) return false;
+      out->fields.push_back(std::make_pair(std::move(key), std::move(value)));
+      skipSpace();
+      if (pos_ < text_.size() && text_[pos_] == ',') {
+        ++pos_;
+        continue;
+      }
+      if (pos_ < text_.size() && text_[pos_] == '}') {
+        ++pos_;
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+};
+
+Color parseConfigColor(const std::string& raw) {
+  std::string text = raw;
+  if (!text.empty() && text[0] == '#') text.erase(0, 1);
+  if (text.size() == 6) {
+    const unsigned long long value = std::strtoull(text.c_str(), nullptr, 16);
+    return 0xFF000000ULL | static_cast<Color>(value & 0xFFFFFFULL);
+  }
+  if (text.size() == 8) {
+    const unsigned long long value = std::strtoull(text.c_str(), nullptr, 16);
+    return static_cast<Color>(value & 0xFFFFFFFFULL);
+  }
+  return kNoColor;
+}
+
+std::string regexEscape(const std::string& raw) {
+  static const std::string special = "\\.^$|?*+()[]{}";
+  std::string out;
+  for (char ch : raw) {
+    if (special.find(ch) != std::string::npos) out.push_back('\\');
+    out.push_back(ch);
+  }
+  return out;
+}
+
+struct HighlightRule {
+  std::string type;
+  TokenKind kind = TokenKind::plain;
+  Color color = kNoColor;
+  MiniRegex regex;
+  MiniRegex endRegex;
+  bool multiline = false;
+  bool valid = false;
+};
+
 struct LanguageSpec {
   std::string id;
   std::string base;
@@ -350,11 +1185,191 @@ struct LanguageSpec {
   std::vector<std::pair<std::string, std::string>> blockComments;
   std::string operators = "+-*/%=!<>&|^~?";
   std::array<Color, kTokenKindCount> colors{};
+  std::vector<HighlightRule> rules;
   std::unordered_set<std::string> keywordSet;
   std::unordered_set<std::string> typeSet;
   std::unordered_set<std::string> builtinSet;
   std::unordered_set<std::string> constantSet;
 };
+
+bool parseLanguageConfig(const std::string& id, const std::string& json,
+                         LanguageSpec* spec) {
+  if (spec == nullptr) return false;
+  JsonValue root;
+  JsonReader reader(json);
+  if (!reader.parse(&root) || root.type != JsonValue::Type::Object) {
+    return false;
+  }
+  spec->id = id;
+  spec->kind = LangKind::generic;
+  spec->rules.clear();
+  if (const JsonValue* idValue = root.get("id")) {
+    if (idValue->type == JsonValue::Type::String &&
+        !idValue->str.empty()) {
+      const std::string parsedId = normalizeLanguageId(idValue->str);
+      if (!parsedId.empty()) spec->id = parsedId;
+    }
+  }
+  if (const JsonValue* v = root.get("ignore_case")) {
+    spec->caseInsensitive = (v->type == JsonValue::Type::Bool && v->boolean);
+  }
+  auto readWords = [&](const char* key, std::vector<std::string>* out) {
+    const JsonValue* v = root.get(key);
+    if (v == nullptr || v->type != JsonValue::Type::Array) return;
+    out->clear();
+    for (const JsonValue& item : v->items) {
+      if (item.type == JsonValue::Type::String) out->push_back(item.str);
+    }
+  };
+  readWords("keywords", &spec->keywords);
+  readWords("types", &spec->types);
+  readWords("builtins", &spec->builtins);
+  readWords("constants", &spec->constants);
+  readWords("line_comments", &spec->lineComments);
+  readWords("strings", &spec->strings);
+  if (const JsonValue* v = root.get("block_comments")) {
+    if (v->type == JsonValue::Type::Array) {
+      spec->blockComments.clear();
+      for (const JsonValue& item : v->items) {
+        if (item.type == JsonValue::Type::Array && item.items.size() >= 2 &&
+            item.items[0].type == JsonValue::Type::String &&
+            item.items[1].type == JsonValue::Type::String) {
+          spec->blockComments.push_back(
+              std::make_pair(item.items[0].str, item.items[1].str));
+        }
+      }
+    }
+  }
+  if (const JsonValue* v = root.get("operators")) {
+    if (v->type == JsonValue::Type::String) spec->operators = v->str;
+  }
+  const JsonValue* rules = root.get("rules");
+  if (rules != nullptr && rules->type == JsonValue::Type::Array) {
+    for (const JsonValue& item : rules->items) {
+      if (item.type != JsonValue::Type::Object) continue;
+      const JsonValue* regexValue = item.get("regex");
+      if (regexValue == nullptr ||
+          regexValue->type != JsonValue::Type::String) {
+        continue;
+      }
+      HighlightRule rule;
+      if (const JsonValue* typeValue = item.get("type")) {
+        if (typeValue->type == JsonValue::Type::String) {
+          rule.type = typeValue->str;
+          if (!tokenKindFromName(rule.type, &rule.kind)) {
+            if (rule.type == "selector") {
+              rule.kind = TokenKind::tag;
+            } else {
+              rule.kind = TokenKind::plain;
+            }
+          }
+        }
+      }
+      if (const JsonValue* colorValue = item.get("color")) {
+        if (colorValue->type == JsonValue::Type::String) {
+          rule.color = parseConfigColor(colorValue->str);
+        }
+      }
+      if (rule.color == kNoColor) {
+        rule.color = defaultTokenColor(rule.kind);
+      }
+      if (!rule.regex.compile(regexValue->str, spec->caseInsensitive)) {
+        continue;
+      }
+      rule.valid = true;
+      if (const JsonValue* endValue = item.get("end")) {
+        if (endValue->type == JsonValue::Type::String &&
+            !endValue->str.empty()) {
+          if (rule.endRegex.compile(endValue->str, spec->caseInsensitive)) {
+            rule.multiline = true;
+          }
+        }
+      }
+      if (rule.kind != TokenKind::plain && rule.color != kNoColor &&
+          spec->colors[tokenIndex(rule.kind)] == kNoColor) {
+        spec->colors[tokenIndex(rule.kind)] = rule.color;
+      }
+      spec->rules.push_back(std::move(rule));
+    }
+  }
+  return true;
+}
+
+void buildRulesFromFields(LanguageSpec& spec) {
+  spec.rules.clear();
+  auto addRule = [&](const std::string& type, const std::string& pattern,
+                     const std::string& endPattern, TokenKind kind) {
+    HighlightRule rule;
+    rule.type = type;
+    rule.kind = kind;
+    rule.color = kNoColor;
+    if (!rule.regex.compile(pattern, spec.caseInsensitive)) return;
+    rule.valid = true;
+    if (!endPattern.empty()) {
+      if (!rule.endRegex.compile(endPattern, spec.caseInsensitive)) return;
+      rule.multiline = true;
+    }
+    spec.rules.push_back(std::move(rule));
+  };
+  auto addWords = [&](const std::vector<std::string>& words,
+                      const std::string& type, TokenKind kind) {
+    if (words.empty()) return;
+    std::string pattern = "\\b(?:";
+    for (std::size_t i = 0; i < words.size(); ++i) {
+      if (i > 0) pattern += "|";
+      pattern += regexEscape(words[i]);
+    }
+    pattern += ")\\b";
+    addRule(type, pattern, "", kind);
+  };
+  if (!spec.lineComments.empty()) {
+    std::string pattern = "(?:";
+    for (std::size_t i = 0; i < spec.lineComments.size(); ++i) {
+      if (i > 0) pattern += "|";
+      pattern += regexEscape(spec.lineComments[i]) + ".*$";
+    }
+    pattern += ")";
+    addRule("comment", pattern, "", TokenKind::comment);
+  }
+  for (const auto& pair : spec.blockComments) {
+    addRule("comment", regexEscape(pair.first), regexEscape(pair.second),
+            TokenKind::comment);
+  }
+  for (const std::string& delim : spec.strings) {
+    if (delim.empty()) continue;
+    const std::string d = regexEscape(delim);
+    if (delim.size() >= 3) {
+      addRule("string", d, d, TokenKind::string);
+    } else if (delim.size() == 1) {
+      addRule("string", d + "(?:\\\\.|[^" + d + "\\\\])*" + d, "",
+              TokenKind::string);
+    }
+  }
+  addRule("number",
+          "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?"
+          "(?:[eE][+-]?\\d+)?)\\b",
+          "", TokenKind::number);
+  addWords(spec.keywords, "keyword", TokenKind::keyword);
+  addWords(spec.types, "type", TokenKind::type);
+  addWords(spec.builtins, "builtin", TokenKind::builtin);
+  addWords(spec.constants, "constant", TokenKind::constant);
+  if (!spec.operators.empty()) {
+    std::string cls;
+    for (char ch : spec.operators) {
+      if (std::string("\\-]^").find(ch) != std::string::npos) cls.push_back('\\');
+      cls.push_back(ch);
+    }
+    addRule("operator", "[" + cls + "]+", "", TokenKind::op);
+  }
+}
+
+const std::vector<std::pair<const char*, const char*>>& embeddedLangConfigs() {
+  static const std::vector<std::pair<const char*, const char*>> configs = {
+#include "code_editor_languages.inc"
+  };
+  return configs;
+}
+
 
 void fillWordSet(const std::vector<std::string>& words, bool caseInsensitive,
                  std::unordered_set<std::string>* out) {
@@ -384,784 +1399,13 @@ void finalizeSpec(LanguageSpec& spec) {
             });
 }
 
-bool containsWord(const std::unordered_set<std::string>& set,
-                  const std::string& word, bool caseInsensitive) {
-  if (caseInsensitive) return set.count(lowerAscii(word)) > 0;
-  return set.count(word) > 0;
-}
-
-LanguageSpec makeLanguage(LangKind kind = LangKind::generic) {
-  LanguageSpec spec;
-  spec.kind = kind;
-  return spec;
-}
-
-void putLanguage(std::unordered_map<std::string, LanguageSpec>& out,
-                 std::vector<std::string>& order, LanguageSpec spec) {
-  if (spec.id.empty()) spec.id = "plaintext";
-  finalizeSpec(spec);
-  if (order.end() == std::find(order.begin(), order.end(), spec.id)) {
-    order.push_back(spec.id);
-  }
-  out[spec.id] = std::move(spec);
-}
-
-void buildBuiltinLanguages(std::unordered_map<std::string, LanguageSpec>& out,
-                           std::vector<std::string>& order,
-                           LanguageSpec* fallback) {
-  auto appendWords = [](std::vector<std::string>& dst, const char* words) {
-    const std::vector<std::string> more = splitWords(words);
-    dst.insert(dst.end(), more.begin(), more.end());
-  };
-  LanguageSpec plain = makeLanguage(LangKind::plain);
-  plain.id = "plaintext";
-  putLanguage(out, order, plain);
-  *fallback = makeLanguage();
-
-  LanguageSpec python = makeLanguage();
-  python.id = "python";
-  python.keywords = splitWords(
-      "and as assert async await break class continue def del elif else except "
-      "finally for from global if import in is lambda nonlocal not or pass raise "
-      "return try while with yield match case");
-  python.types = splitWords(
-      "int float str bool list dict set tuple bytes object type range Any "
-      "Optional List Dict Tuple Set Callable Union Iterable Iterator Generator "
-      "Sequence Mapping MutableMapping TextIO BinaryIO");
-  python.builtins = splitWords(
-      "print len range open enumerate zip map filter sum min max abs all any "
-      "sorted reversed isinstance issubclass super getattr setattr hasattr "
-      "input repr iter next id hash round pow divmod bin hex oct ord chr format "
-      "vars dir globals locals exec eval compile");
-  python.constants = splitWords("True False None NotImplemented Ellipsis");
-  python.lineComments = {"#"};
-  python.strings = {"\"\"\"", "'''", "\"", "'"};
-  python.operators = "+-*/%=!<>&|^~@";
-  python.atDecorator = true;
-  putLanguage(out, order, python);
-
-  LanguageSpec html = makeLanguage(LangKind::markup);
-  html.id = "html";
-  html.blockComments = {{"<!--", "-->"}};
-  html.strings = {"\"", "'"};
-  putLanguage(out, order, html);
-
-  LanguageSpec xml = makeLanguage(LangKind::markup);
-  xml.id = "xml";
-  xml.blockComments = {{"<!--", "-->"}};
-  xml.strings = {"\"", "'"};
-  putLanguage(out, order, xml);
-
-  LanguageSpec css = makeLanguage(LangKind::css);
-  css.id = "css";
-  css.blockComments = {{"/*", "*/"}};
-  css.strings = {"\"", "'"};
-  css.keywords = splitWords(
-      "@media @import @charset @keyframes @font-face @supports @layer "
-      "@container @page @namespace");
-  css.constants = splitWords(
-      "inherit initial unset revert none auto block inline flex grid hidden "
-      "visible absolute relative fixed sticky solid dashed dotted transparent "
-      "currentColor");
-  putLanguage(out, order, css);
-
-  LanguageSpec js = makeLanguage();
-  js.id = "javascript";
-  js.keywords = splitWords(
-      "as async await break case catch class const continue debugger default "
-      "delete do else export extends finally for from function get if import in "
-      "instanceof let new of return set static super switch this throw try "
-      "typeof var void while with yield");
-  js.types = splitWords(
-      "Array ArrayBuffer BigInt Boolean Date Error Function Map Number Object "
-      "Promise Proxy RegExp Set String Symbol WeakMap WeakSet URL");
-  js.builtins = splitWords(
-      "console window document Math JSON Date Object Array String Number Boolean "
-      "Promise Set Map parseInt parseFloat isNaN isFinite setTimeout "
-      "setInterval clearTimeout clearInterval fetch require module exports "
-      "process Buffer");
-  js.constants = splitWords("true false null undefined NaN Infinity");
-  js.lineComments = {"//"};
-  js.blockComments = {{"/*", "*/"}};
-  js.strings = {"`", "\"", "'"};
-  js.multilineBacktick = true;
-  putLanguage(out, order, js);
-
-  LanguageSpec ts = js;
-  ts.id = "typescript";
-  ts.base = "javascript";
-  appendWords(ts.keywords,
-              "interface type enum implements declare namespace abstract "
-              "readonly public private protected as is keyof infer asserts "
-              "override satisfies");
-  appendWords(ts.types,
-              "Record Partial Required Readonly Pick Omit Exclude Extract "
-              "NonNullable ReturnType Parameters Awaited unknown never any void "
-              "string number boolean symbol bigint object");
-  ts.constants.push_back("never");
-  putLanguage(out, order, ts);
-
-  LanguageSpec json = makeLanguage(LangKind::json);
-  json.id = "json";
-  json.strings = {"\""};
-  json.constants = splitWords("true false null");
-  json.lineComments = {"//"};
-  json.blockComments = {{"/*", "*/"}};
-  putLanguage(out, order, json);
-  LanguageSpec c = makeLanguage();
-  c.id = "c";
-  c.preprocessor = true;
-  c.keywords = splitWords(
-      "auto break case const continue default do else enum extern for goto if "
-      "inline register restrict return sizeof static struct switch typedef union "
-      "volatile while _Alignas _Alignof _Atomic _Generic _Noreturn "
-      "_Static_assert _Thread_local");
-  c.types = splitWords(
-      "void char short int long float double signed unsigned bool size_t "
-      "ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t "
-      "uint64_t FILE");
-  c.constants = splitWords("NULL true false");
-  c.lineComments = {"//"};
-  c.blockComments = {{"/*", "*/"}};
-  c.strings = {"\"", "'"};
-  putLanguage(out, order, c);
-
-  LanguageSpec cpp = c;
-  cpp.id = "cpp";
-  cpp.base = "c";
-  appendWords(cpp.keywords,
-              "alignas alignof and and_eq asm bitand bitor catch class compl "
-              "concept consteval constexpr constinit const_cast co_await "
-              "co_return co_yield decltype delete dynamic_cast explicit export "
-              "friend mutable namespace new noexcept not not_eq operator or "
-              "or_eq private protected public reinterpret_cast requires "
-              "static_assert static_cast template this thread_local throw try "
-              "typeid typename using virtual wchar_t xor xor_eq override final");
-  appendWords(cpp.types,
-              "string vector map unordered_map set unordered_set pair unique_ptr "
-              "shared_ptr weak_ptr optional variant string_view span size_t "
-              "nullptr_t ostream istream");
-  cpp.constants.push_back("nullptr");
-  putLanguage(out, order, cpp);
-
-  LanguageSpec java = makeLanguage();
-  java.id = "java";
-  java.keywords = splitWords(
-      "abstract assert break case catch class const continue default do else "
-      "enum extends final finally for goto if implements import instanceof "
-      "interface native new package private protected public return static "
-      "strictfp super switch synchronized this throw throws transient try var "
-      "void volatile while record sealed permits yield");
-  java.types = splitWords(
-      "boolean byte char double float int long short String Object Integer Long "
-      "Double Float Boolean Character Byte Short List Map Set ArrayList HashMap "
-      "HashSet Optional Stream");
-  java.constants = splitWords("true false null");
-  java.lineComments = {"//"};
-  java.blockComments = {{"/*", "*/"}};
-  java.strings = {"\"\"\"", "\"", "'"};
-  putLanguage(out, order, java);
-
-  LanguageSpec csharp = makeLanguage();
-  csharp.id = "csharp";
-  csharp.preprocessor = true;
-  csharp.keywords = splitWords(
-      "abstract as base bool break byte case catch char checked class const "
-      "continue decimal default delegate do double else enum event explicit "
-      "extern finally fixed float for foreach goto if implicit in int interface "
-      "internal is lock long namespace new null object operator out override "
-      "params private protected public readonly ref return sbyte sealed short "
-      "sizeof stackalloc static string struct switch this throw true try typeof "
-      "uint ulong unchecked unsafe ushort using virtual void volatile while async "
-      "await var record init with yield partial");
-  csharp.types = splitWords(
-      "String Int32 Int64 Double Boolean Object List Dictionary IEnumerable Task "
-      "DateTime Guid Stream Span Memory");
-  csharp.constants = splitWords("true false null");
-  csharp.lineComments = {"//"};
-  csharp.blockComments = {{"/*", "*/"}};
-  csharp.strings = {"\"", "'"};
-  putLanguage(out, order, csharp);
-
-  LanguageSpec go = makeLanguage();
-  go.id = "go";
-  go.keywords = splitWords(
-      "break default func interface select case defer go map struct chan else "
-      "goto package switch const fallthrough if range type continue for import "
-      "return var");
-  go.types = splitWords(
-      "bool byte complex64 complex128 error float32 float64 int int8 int16 int32 "
-      "int64 rune string uint uint8 uint16 uint32 uint64 uintptr any");
-  go.builtins = splitWords(
-      "append cap close complex copy delete imag len make new panic print "
-      "println real recover");
-  go.constants = splitWords("true false iota nil");
-  go.lineComments = {"//"};
-  go.blockComments = {{"/*", "*/"}};
-  go.strings = {"`", "\"", "'"};
-  go.multilineBacktick = true;
-  putLanguage(out, order, go);
-
-  LanguageSpec rust = makeLanguage();
-  rust.id = "rust";
-  rust.keywords = splitWords(
-      "as async await break const continue crate dyn else enum extern fn for if "
-      "impl in let loop match mod move mut pub ref return self Self static struct "
-      "super trait type unsafe use where while");
-  rust.types = splitWords(
-      "bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 "
-      "String Vec Option Result Box Rc Arc HashMap HashSet Cow Path PathBuf "
-      "OsString");
-  rust.builtins = splitWords(
-      "Some None Ok Err vec println format panic assert macro_rules");
-  rust.constants = splitWords("true false");
-  rust.lineComments = {"//"};
-  rust.blockComments = {{"/*", "*/"}};
-  rust.strings = {"\"", "'"};
-  putLanguage(out, order, rust);
-  LanguageSpec kotlin = makeLanguage();
-  kotlin.id = "kotlin";
-  kotlin.keywords = splitWords(
-      "as break class continue do else for fun if in interface is object package "
-      "return super this throw try typealias val var when while by catch "
-      "constructor delegate dynamic field file finally get import init param "
-      "property receiver set setparam where actual abstract annotation companion "
-      "const crossinline data enum expect external final infix inline inner "
-      "internal lateinit noinline open operator out override private protected "
-      "public reified sealed suspend tailrec vararg");
-  kotlin.types = splitWords(
-      "Int Long Short Byte Float Double Boolean Char String Any Unit Nothing "
-      "List Map Set MutableList Array");
-  kotlin.constants = splitWords("true false null");
-  kotlin.lineComments = {"//"};
-  kotlin.blockComments = {{"/*", "*/"}};
-  kotlin.strings = {"\"\"\"", "\"", "'"};
-  putLanguage(out, order, kotlin);
-
-  LanguageSpec ruby = makeLanguage();
-  ruby.id = "ruby";
-  ruby.keywords = splitWords(
-      "alias and begin break case class def defined do else elsif end ensure for "
-      "if in module next not or redo rescue retry return self super then undef "
-      "unless until when while yield require require_relative attr_reader "
-      "attr_writer attr_accessor");
-  ruby.builtins = splitWords(
-      "puts print p gets raise loop lambda proc rand sleep");
-  ruby.constants = splitWords("true false nil");
-  ruby.lineComments = {"#"};
-  ruby.strings = {"\"", "'"};
-  ruby.dollarVariable = true;
-  putLanguage(out, order, ruby);
-
-  LanguageSpec php = makeLanguage();
-  php.id = "php";
-  php.keywords = splitWords(
-      "abstract and array as break callable case catch class clone const continue "
-      "declare default do echo else elseif empty enddeclare endfor endforeach "
-      "endif endswitch endwhile enum extends final finally fn for foreach "
-      "function global goto if implements include include_once instanceof "
-      "insteadof interface isset list match namespace new or print private "
-      "protected public readonly require require_once return static switch throw "
-      "trait try unset use var while xor yield");
-  php.types = splitWords(
-      "int float string bool array object mixed void never iterable callable "
-      "self parent static");
-  php.builtins = splitWords(
-      "strlen count array_map array_filter implode explode json_encode "
-      "json_decode str_replace preg_match sprintf printf var_dump");
-  php.constants = splitWords("true false null TRUE FALSE NULL");
-  php.lineComments = {"//", "#"};
-  php.blockComments = {{"/*", "*/"}};
-  php.strings = {"\"", "'"};
-  php.dollarVariable = true;
-  putLanguage(out, order, php);
-
-  LanguageSpec markdown = makeLanguage(LangKind::markdown);
-  markdown.id = "markdown";
-  markdown.strings = {"`"};
-  putLanguage(out, order, markdown);
-
-  LanguageSpec sql = makeLanguage();
-  sql.id = "sql";
-  sql.caseInsensitive = true;
-  sql.sqlDoubledQuote = true;
-  sql.keywords = splitWords(
-      "SELECT FROM WHERE INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER "
-      "DROP INDEX VIEW JOIN LEFT RIGHT INNER OUTER FULL ON AS AND OR NOT IS IN "
-      "LIKE BETWEEN GROUP BY ORDER HAVING LIMIT OFFSET UNION ALL DISTINCT CASE "
-      "WHEN THEN ELSE END EXISTS PRIMARY KEY FOREIGN REFERENCES UNIQUE DEFAULT "
-      "CONSTRAINT CHECK IF BEGIN COMMIT ROLLBACK TRANSACTION PROCEDURE FUNCTION "
-      "TRIGGER RETURN DECLARE");
-  sql.types = splitWords(
-      "INT INTEGER BIGINT SMALLINT VARCHAR CHAR TEXT DATE DATETIME TIMESTAMP "
-      "DECIMAL NUMERIC FLOAT DOUBLE BOOLEAN BLOB JSON");
-  sql.builtins = splitWords(
-      "COUNT SUM AVG MIN MAX COALESCE IFNULL NOW CURRENT_DATE CURRENT_TIME "
-      "CURRENT_TIMESTAMP CAST CONVERT LOWER UPPER LENGTH SUBSTRING TRIM ROUND");
-  sql.constants = splitWords("TRUE FALSE NULL");
-  sql.lineComments = {"--"};
-  sql.blockComments = {{"/*", "*/"}};
-  sql.strings = {"'", "\"", "`"};
-  putLanguage(out, order, sql);
-
-  LanguageSpec shell = makeLanguage();
-  shell.id = "shell";
-  shell.hashNeedsSpace = true;
-  shell.dollarVariable = true;
-  shell.keywords = splitWords(
-      "if then else elif fi for while until do done case esac function in select "
-      "time coproc return exit export local readonly declare typeset unset shift "
-      "source alias unalias break continue eval exec trap set");
-  shell.builtins = splitWords(
-      "echo printf read cd pwd test grep sed awk find xargs sort uniq head tail "
-      "cat cut tr wc chmod chown mkdir rm cp mv ln touch ls env");
-  shell.constants = splitWords("true false");
-  shell.lineComments = {"#"};
-  shell.strings = {"\"", "'", "`"};
-  putLanguage(out, order, shell);
-
-  LanguageSpec batch = makeLanguage();
-  batch.id = "batch";
-  batch.caseInsensitive = true;
-  batch.lineComments = {"REM", "::"};
-  batch.keywords = splitWords(
-      "if else for in do goto call set echo exit endlocal setlocal shift pause "
-      "start title cd copy del move mkdir rmdir ren type find findstr");
-  batch.strings = {"\""};
-  putLanguage(out, order, batch);
-
-  LanguageSpec powershell = makeLanguage();
-  powershell.id = "powershell";
-  powershell.caseInsensitive = true;
-  powershell.dollarVariable = true;
-  powershell.keywords = splitWords(
-      "if else elseif switch foreach for while do until break continue return "
-      "function param begin process end try catch finally throw trap class enum "
-      "using namespace filter workflow parallel sequence in");
-  powershell.builtins = splitWords(
-      "Write-Host Write-Output Get-ChildItem Get-Content Set-Content Get-Item "
-      "Set-Item Remove-Item New-Item Copy-Item Move-Item Get-Command "
-      "Get-Process Start-Process Stop-Process Select-Object Where-Object "
-      "ForEach-Object Sort-Object Measure-Object ConvertTo-Json ConvertFrom-Json "
-      "Invoke-WebRequest");
-  powershell.constants = splitWords("$true $false $null");
-  powershell.lineComments = {"#"};
-  powershell.blockComments = {{"<#", "#>"}};
-  powershell.strings = {"\"", "'"};
-  putLanguage(out, order, powershell);
-
-  LanguageSpec yaml = makeLanguage(LangKind::config);
-  yaml.id = "yaml";
-  yaml.hashNeedsSpace = true;
-  yaml.constants = splitWords("true false null yes no on off");
-  yaml.lineComments = {"#"};
-  yaml.strings = {"\"", "'"};
-  putLanguage(out, order, yaml);
-
-  LanguageSpec toml = makeLanguage(LangKind::config);
-  toml.id = "toml";
-  toml.hashNeedsSpace = true;
-  toml.constants = splitWords("true false");
-  toml.lineComments = {"#"};
-  toml.strings = {"\"\"\"", "'''", "\"", "'"};
-  putLanguage(out, order, toml);
-
-  LanguageSpec ini = makeLanguage(LangKind::config);
-  ini.id = "ini";
-  ini.hashNeedsSpace = true;
-  ini.constants = splitWords("true false yes no");
-  ini.lineComments = {";", "#"};
-  ini.strings = {"\"", "'"};
-  putLanguage(out, order, ini);
-
-  LanguageSpec swift = makeLanguage();
-  swift.id = "swift";
-  swift.atDecorator = true;
-  swift.keywords = splitWords(
-      "associatedtype class deinit enum extension fileprivate func import init "
-      "inout internal let open operator private precedencegroup protocol public "
-      "rethrows static struct subscript typealias var break case catch continue "
-      "default defer do else fallthrough for guard if in repeat return throw "
-      "switch where while as await async is nil super self Self throws try some "
-      "any actor consuming borrowing sending nonisolated isolated package");
-  swift.types = splitWords(
-      "Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double "
-      "Bool String Character Array Dictionary Set Optional Result Void Any "
-      "AnyObject Never Error");
-  swift.builtins = splitWords(
-      "print abs min max map filter reduce zip stride sqrt pow assert fatalError");
-  swift.constants = splitWords("true false nil");
-  swift.lineComments = {"//"};
-  swift.blockComments = {{"/*", "*/"}};
-  swift.strings = {"\"\"\"", "\""};
-  putLanguage(out, order, swift);
-
-  LanguageSpec dart = makeLanguage();
-  dart.id = "dart";
-  dart.atDecorator = true;
-  dart.keywords = splitWords(
-      "abstract as assert async await base break case catch class const continue "
-      "covariant default deferred do dynamic else enum export extends extension "
-      "external factory false final finally for Function get hide if implements "
-      "import in interface is late library mixin new null on operator part "
-      "required rethrow return sealed set show static super switch sync this "
-      "throw true try typedef var void when while with yield");
-  dart.types = splitWords(
-      "int double num String bool List Map Set Iterable Future Stream Duration "
-      "DateTime Object dynamic void");
-  dart.builtins = splitWords("print assert identical");
-  dart.constants = splitWords("true false null");
-  dart.lineComments = {"//"};
-  dart.blockComments = {{"/*", "*/"}};
-  dart.strings = {"\"\"\"", "'''", "\"", "'"};
-  putLanguage(out, order, dart);
-
-  LanguageSpec scala = makeLanguage();
-  scala.id = "scala";
-  scala.atDecorator = true;
-  scala.keywords = splitWords(
-      "abstract case catch class def do else extends false final finally for "
-      "forSome if implicit import lazy match new null object override package "
-      "private protected return sealed super this throw trait try true type val "
-      "var while with yield given using enum export extension then derives "
-      "transparent inline opaque open");
-  scala.types = splitWords(
-      "Int Long Short Byte Double Float Boolean Char String Unit Any AnyRef "
-      "AnyVal Nothing Null Option Some None List Seq Set Map Vector Array Either "
-      "Try Future");
-  scala.builtins = splitWords(
-      "println print require assert Seq List Map Set Vector apply range");
-  scala.constants = splitWords("true false null");
-  scala.lineComments = {"//"};
-  scala.blockComments = {{"/*", "*/"}};
-  scala.strings = {"\"\"\"", "\"", "'"};
-  putLanguage(out, order, scala);
-
-  LanguageSpec groovy = makeLanguage();
-  groovy.id = "groovy";
-  groovy.atDecorator = true;
-  groovy.keywords = splitWords(
-      "abstract as assert break case catch class const continue def default do "
-      "else enum extends final finally for goto if implements import in "
-      "instanceof interface native new package private protected public return "
-      "static strictfp super switch synchronized this throw throws trait "
-      "transient try var void volatile while");
-  groovy.types = splitWords(
-      "Object String Integer Long Double Float Boolean BigDecimal BigInteger "
-      "List Map Set Closure GString Range");
-  groovy.builtins = splitWords("println print assert each collect findAll inject");
-  groovy.constants = splitWords("true false null");
-  groovy.lineComments = {"//"};
-  groovy.blockComments = {{"/*", "*/"}};
-  groovy.strings = {"\"\"\"", "'''", "\"", "'"};
-  putLanguage(out, order, groovy);
-
-  LanguageSpec lua = makeLanguage();
-  lua.id = "lua";
-  lua.keywords = splitWords(
-      "and break do else elseif end false for function goto if in local nil not "
-      "or repeat return then true until while");
-  lua.types = splitWords(
-      "table string number boolean function thread userdata nil");
-  lua.builtins = splitWords(
-      "print pairs ipairs pcall xpcall require tonumber tostring type "
-      "setmetatable getmetatable rawget rawset rawlen select next error assert "
-      "table math io os coroutine");
-  lua.constants = splitWords("true false nil");
-  lua.lineComments = {"--"};
-  lua.blockComments = {{"--[[", "]]"}};
-  lua.strings = {"\"", "'"};
-  putLanguage(out, order, lua);
-
-  LanguageSpec perl = makeLanguage();
-  perl.id = "perl";
-  perl.dollarVariable = true;
-  perl.keywords = splitWords(
-      "my our local sub if elsif else unless while until for foreach do last next "
-      "redo goto return package use no require BEGIN END eval die warn");
-  perl.types = splitWords("SCALAR ARRAY HASH CODE GLOB REF");
-  perl.builtins = splitWords(
-      "print printf say open close read write chomp chop length substr index "
-      "split join sort reverse push pop shift unshift keys values each exists "
-      "delete map grep defined undef ref scalar bless");
-  perl.constants = splitWords("undef");
-  perl.lineComments = {"#"};
-  perl.strings = {"\"", "'"};
-  putLanguage(out, order, perl);
-
-  LanguageSpec r = makeLanguage();
-  r.id = "r";
-  r.keywords = splitWords(
-      "if else repeat while function for in next break return");
-  r.types = splitWords(
-      "numeric character logical integer complex list data.frame matrix vector "
-      "factor");
-  r.builtins = splitWords(
-      "c length sum mean median sd var min max print cat paste paste0 apply "
-      "lapply sapply vapply seq rep library require data.frame read.csv "
-      "write.csv ggplot2");
-  r.constants = splitWords("TRUE FALSE NULL NA NaN Inf");
-  r.lineComments = {"#"};
-  r.strings = {"\"", "'", "`"};
-  putLanguage(out, order, r);
-
-  LanguageSpec matlab = makeLanguage();
-  matlab.id = "matlab";
-  matlab.keywords = splitWords(
-      "break case catch classdef continue else elseif end for function global if "
-      "otherwise parfor persistent return spmd switch try while");
-  matlab.types = splitWords(
-      "double single logical char string cell struct table datetime duration");
-  matlab.builtins = splitWords(
-      "disp fprintf sprintf zeros ones eye rand randn size length numel ndims "
-      "reshape linspace plot figure hold grid axis xlabel ylabel title legend");
-  matlab.constants = splitWords("true false Inf NaN pi eps i j");
-  matlab.lineComments = {"%"};
-  matlab.blockComments = {{"%{", "%}"}};
-  matlab.strings = {"\"", "'"};
-  putLanguage(out, order, matlab);
-
-  LanguageSpec haskell = makeLanguage();
-  haskell.id = "haskell";
-  haskell.keywords = splitWords(
-      "as case class data default deriving do else forall foreign hiding if "
-      "import in infix infixl infixr instance let module newtype of qualified "
-      "then type where");
-  haskell.types = splitWords(
-      "Int Integer Float Double Bool Char String Maybe Either IO List Map Set "
-      "Word");
-  haskell.builtins = splitWords(
-      "map filter foldl foldr zip unzip head tail length null sum product print "
-      "putStrLn getLine show read");
-  haskell.constants = splitWords("True False Nothing Just");
-  haskell.lineComments = {"--"};
-  haskell.blockComments = {{"{-", "-}"}};
-  haskell.strings = {"\"", "'"};
-  putLanguage(out, order, haskell);
-
-  LanguageSpec elixir = makeLanguage();
-  elixir.id = "elixir";
-  elixir.atDecorator = true;
-  elixir.keywords = splitWords(
-      "def defp defmodule defprotocol defimpl defstruct defmacro defmacrop "
-      "defguard do end fn if unless case cond with for receive after try rescue "
-      "catch else when in and or not true false nil");
-  elixir.types = splitWords(
-      "IO Enum String List Map Kernel Atom BitString Float Function Integer PID "
-      "Port Reference Tuple");
-  elixir.builtins = splitWords(
-      "inspect puts gets write map filter reduce each length upcase downcase "
-      "split first last get put merge spawn send self");
-  elixir.constants = splitWords("true false nil");
-  elixir.lineComments = {"#"};
-  elixir.strings = {"\"\"\"", "\"", "'"};
-  putLanguage(out, order, elixir);
-
-  LanguageSpec erlang = makeLanguage();
-  erlang.id = "erlang";
-  erlang.keywords = splitWords(
-      "after and andalso band begin bnot bor bsl bsr bxor case catch cond div "
-      "end fun if let not of or orelse receive rem try when xor");
-  erlang.types = splitWords(
-      "atom binary boolean float function integer list map maybe number pid port "
-      "record reference tuple");
-  erlang.builtins = splitWords(
-      "spawn spawn_link self send exit throw error process_flag register "
-      "whereis");
-  erlang.constants = splitWords("true false undefined ok error");
-  erlang.lineComments = {"%"};
-  erlang.strings = {"\"", "'"};
-  putLanguage(out, order, erlang);
-
-  LanguageSpec zig = makeLanguage();
-  zig.id = "zig";
-  zig.atDecorator = true;
-  zig.keywords = splitWords(
-      "addrspace align allowzero and anyframe anytype asm async await break "
-      "callconv catch comptime const continue defer else enum errdefer error "
-      "export extern fn for if inline noalias noinline nosuspend opaque or "
-      "orelse packed pub resume return linksection struct suspend switch test "
-      "threadlocal try union unreachable usingnamespace var volatile while");
-  zig.types = splitWords(
-      "i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 isize usize f16 f32 f64 f80 f128 "
-      "bool void noreturn type anyerror anyopaque comptime_int comptime_float");
-  zig.builtins = splitWords(
-      "import sizeOf alignOf ptrCast intCast as field typeInfo This "
-      "compileError embedFile");
-  zig.constants = splitWords("true false null undefined");
-  zig.lineComments = {"//"};
-  zig.strings = {"\"", "'"};
-  putLanguage(out, order, zig);
-
-  LanguageSpec objectivec = makeLanguage();
-  objectivec.id = "objectivec";
-  objectivec.preprocessor = true;
-  objectivec.atDecorator = true;
-  objectivec.keywords = splitWords(
-      "auto break case char const continue default do double else enum extern "
-      "float for goto if inline int long register restrict return short signed "
-      "sizeof static struct switch typedef union unsigned void volatile while id "
-      "Class SEL IMP BOOL interface implementation end property synthesize "
-      "dynamic protocol optional required readonly readwrite nonatomic atomic "
-      "strong weak copy assign retain");
-  objectivec.types = splitWords(
-      "NSObject NSString NSArray NSDictionary NSNumber NSData NSDate NSError "
-      "UIView UIViewController NSInteger NSUInteger CGFloat");
-  objectivec.builtins = splitWords(
-      "NSLog alloc init new copy mutableCopy description class "
-      "respondToSelector performSelector");
-  objectivec.constants = splitWords("YES NO nil Nil NULL");
-  objectivec.lineComments = {"//"};
-  objectivec.blockComments = {{"/*", "*/"}};
-  objectivec.strings = {"\"", "'"};
-  putLanguage(out, order, objectivec);
-
-  LanguageSpec dockerfile = makeLanguage();
-  dockerfile.id = "dockerfile";
-  dockerfile.caseInsensitive = true;
-  dockerfile.hashNeedsSpace = true;
-  dockerfile.keywords = splitWords(
-      "FROM RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER "
-      "WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL");
-  dockerfile.builtins = splitWords(
-      "apt-get apk yum pip npm yarn go cargo make cmake curl wget git bash sh");
-  dockerfile.constants = splitWords("AS");
-  dockerfile.lineComments = {"#"};
-  dockerfile.strings = {"\"", "'"};
-  putLanguage(out, order, dockerfile);
-
-  LanguageSpec makefile = makeLanguage();
-  makefile.id = "makefile";
-  makefile.keywords = splitWords(
-      "define endef ifeq ifneq ifdef ifndef else endif include -include "
-      "sinclude export unexport override vpath");
-  makefile.builtins = splitWords("all clean install test build");
-  makefile.lineComments = {"#"};
-  makefile.strings = {"\"", "'"};
-  putLanguage(out, order, makefile);
-
-  LanguageSpec cmake = makeLanguage();
-  cmake.id = "cmake";
-  cmake.caseInsensitive = true;
-  cmake.keywords = splitWords(
-      "cmake_minimum_required project add_executable add_library "
-      "add_subdirectory target_link_libraries target_include_directories "
-      "target_compile_definitions target_compile_options target_compile_features "
-      "set unset option if elseif else endif foreach endforeach while endwhile "
-      "function endfunction macro endmacro return include find_package "
-      "find_library find_path find_program install configure_file message list "
-      "string file math");
-  cmake.builtins = splitWords(
-      "CMAKE_CXX_STANDARD CMAKE_BUILD_TYPE CMAKE_SOURCE_DIR CMAKE_BINARY_DIR "
-      "PROJECT_SOURCE_DIR PROJECT_BINARY_DIR");
-  cmake.constants = splitWords("ON OFF TRUE FALSE YES NO");
-  cmake.lineComments = {"#"};
-  cmake.strings = {"\"", "'"};
-  putLanguage(out, order, cmake);
-
-  LanguageSpec graphql = makeLanguage();
-  graphql.id = "graphql";
-  graphql.keywords = splitWords(
-      "query mutation subscription fragment on type interface union enum input "
-      "scalar schema directive extend implements repeatable");
-  graphql.types = splitWords("Int Float String Boolean ID");
-  graphql.builtins = splitWords("skip include deprecated");
-  graphql.constants = splitWords("true false null");
-  graphql.lineComments = {"#"};
-  graphql.strings = {"\"\"\"", "\""};
-  putLanguage(out, order, graphql);
-
-  LanguageSpec protobuf = makeLanguage();
-  protobuf.id = "protobuf";
-  protobuf.keywords = splitWords(
-      "syntax package import option optional required repeated reserved to max "
-      "returns rpc service message enum oneof map extend extensions weak public");
-  protobuf.types = splitWords(
-      "double float int32 int64 uint32 uint64 sint32 sint64 fixed32 fixed64 "
-      "sfixed32 sfixed64 bool string bytes");
-  protobuf.constants = splitWords("true false");
-  protobuf.lineComments = {"//"};
-  protobuf.blockComments = {{"/*", "*/"}};
-  protobuf.strings = {"\"", "'"};
-  putLanguage(out, order, protobuf);
-
-  LanguageSpec nginx = makeLanguage();
-  nginx.id = "nginx";
-  nginx.hashNeedsSpace = true;
-  nginx.keywords = splitWords(
-      "http server location upstream events worker_processes worker_connections "
-      "listen server_name root index proxy_pass return rewrite try_files "
-      "error_page access_log error_log add_header expires ssl_certificate "
-      "ssl_certificate_key fastcgi_pass include map");
-  nginx.builtins = splitWords("if set geo split_clients limit_req_zone");
-  nginx.constants = splitWords("on off");
-  nginx.lineComments = {"#"};
-  nginx.strings = {"\"", "'"};
-  putLanguage(out, order, nginx);
-
-  LanguageSpec assembly = makeLanguage();
-  assembly.id = "assembly";
-  assembly.caseInsensitive = true;
-  assembly.keywords = splitWords(
-      "mov lea push pop add sub mul imul div idiv inc dec cmp test and or xor not "
-      "shl shr sar jmp je jne jz jnz jg jge jl jle ja jae jb jbe call ret leave "
-      "enter nop int syscall hlt loop rep");
-  assembly.types = splitWords(
-      "rax rbx rcx rdx rsi rdi rbp rsp r8 r9 r10 r11 r12 r13 r14 r15 eax ebx "
-      "ecx edx esi edi ebp esp r0 r1 x0");
-  assembly.builtins = splitWords("section global extern db dw dd dq equ");
-  assembly.lineComments = {";", "#"};
-  assembly.blockComments = {{"/*", "*/"}};
-  assembly.strings = {"\"", "'"};
-  putLanguage(out, order, assembly);
-
-  LanguageSpec solidity = makeLanguage();
-  solidity.id = "solidity";
-  solidity.keywords = splitWords(
-      "pragma import contract interface library is abstract function modifier "
-      "event error struct enum mapping memory storage calldata public private "
-      "internal external pure view payable virtual override returns return if "
-      "else for while do break continue new delete emit revert require assert "
-      "try catch unchecked immutable constant constructor fallback receive using");
-  solidity.types = splitWords(
-      "address bool string bytes bytes32 uint uint8 uint16 uint32 uint64 uint128 "
-      "uint256 int int8 int16 int32 int64 int128 int256");
-  solidity.builtins = splitWords(
-      "msg sender value data block timestamp number keccak256 abi "
-      "encodeWithSelector now");
-  solidity.constants = splitWords("true false");
-  solidity.lineComments = {"//"};
-  solidity.blockComments = {{"/*", "*/"}};
-  solidity.strings = {"\"", "'"};
-  putLanguage(out, order, solidity);
-
-  LanguageSpec julia = makeLanguage();
-  julia.id = "julia";
-  julia.atDecorator = true;
-  julia.keywords = splitWords(
-      "abstract type mutable struct primitive where function macro quote begin "
-      "end if elseif else for while in let local global const return break "
-      "continue try catch finally throw module baremodule using import export as "
-      "do isa");
-  julia.types = splitWords(
-      "Int Int64 Int32 Float64 Float32 Bool Char String Vector Matrix Array Dict "
-      "Set Tuple Any Nothing");
-  julia.builtins = splitWords(
-      "println print push pop map filter reduce sum length size zeros ones range "
-      "collect");
-  julia.constants = splitWords("true false nothing missing");
-  julia.lineComments = {"#"};
-  julia.blockComments = {{"#=", "=#"}};
-  julia.strings = {"\"\"\"", "\"", "'"};
-  putLanguage(out, order, julia);
-}
-
 struct Token {
   std::size_t rawStart = 0;
   std::size_t rawEnd = 0;
   std::size_t dispStart = 0;
   std::size_t dispEnd = 0;
   TokenKind kind = TokenKind::plain;
+  Color color = kNoColor;
 };
 
 struct TokenState {
@@ -1201,6 +1445,7 @@ struct LineSlot {
 
 struct Palette {
   std::array<Color, kTokenKindCount> tokens{};
+  std::array<bool, kTokenKindCount> overridden{};
   Color lineNumber = 0xFF237893;
   Color activeLineNumber = 0xFF0B216F;
   Color gutter = 0xFFFFFFFF;
@@ -1226,6 +1471,7 @@ Palette makePalette(const Value& overrides) {
     TokenKind kind = TokenKind::plain;
     if (tokenKindFromName(key, &kind)) {
       palette.tokens[tokenIndex(kind)] = color;
+      palette.overridden[tokenIndex(kind)] = true;
     } else if (key == "line_number") {
       palette.lineNumber = color;
     } else if (key == "active_line_number") {
@@ -1257,10 +1503,11 @@ namespace ui {
 struct CodeEditor::Impl {
   enum class Drag { none, select, vThumb, hThumb };
   CodeEditor* owner = nullptr;
-  std::unordered_map<std::string, LanguageSpec> builtins;
+  mutable std::unordered_map<std::string, LanguageSpec> builtins;
   std::unordered_map<std::string, LanguageSpec> custom;
   std::vector<std::string> builtinOrder;
-  LanguageSpec fallback;
+  mutable std::unordered_map<std::string, std::string> embeddedJson;
+  mutable LanguageSpec fallback;
   // 行索引只存每行起始字节偏移（8 字节/行），不复制行文本，也不为每行
   // 建映射表/高亮 token。真正的内容与布局只在 LineSlot 池里按需生成。
   mutable std::vector<std::size_t> lineStarts;
@@ -1318,20 +1565,11 @@ struct CodeEditor::Impl {
   void markTextDirty();
   std::size_t dispIndex(const Line& line, std::size_t bytePos) const;
   void pushToken(Line& line, std::size_t dStart, std::size_t dEnd,
-                 TokenKind kind) const;
-  bool scanString(const std::string& text, std::size_t contentStart,
-                  const std::string& delim, const LanguageSpec& spec,
-                  std::size_t* endPos, bool* closed) const;
-  bool isLineCommentAt(const std::string& text, std::size_t pos,
-                       const std::string& marker,
-                       const LanguageSpec& spec) const;
+                 TokenKind kind, Color color = kNoColor) const;
+  void tokenizeRegex(Line& line, TokenState& state,
+                     const LanguageSpec& spec) const;
   void tokenizeLine(Line& line, TokenState& state, const LanguageSpec& spec,
                     bool enabled) const;
-  void tokenizeGeneric(Line& line, TokenState& state,
-                       const LanguageSpec& spec) const;
-  void tokenizeMarkup(Line& line, TokenState& state,
-                      const LanguageSpec& spec) const;
-  void tokenizeMarkdown(Line& line, const LanguageSpec& spec) const;
   const LanguageSpec& specFor(const std::string& lang) const;
   bool selectionRange(std::size_t* begin, std::size_t* end) const;
   std::size_t clampOffset(std::size_t value) const;
@@ -1374,7 +1612,19 @@ struct CodeEditor::Impl {
 };
 
 CodeEditor::Impl::Impl(CodeEditor* editor) : owner(editor) {
-  buildBuiltinLanguages(builtins, builtinOrder, &fallback);
+  for (const auto& entry : embeddedLangConfigs()) {
+    const std::string id = normalizeLanguageId(entry.first);
+    if (id.empty()) continue;
+    embeddedJson[id] = entry.second;
+    if (std::find(builtinOrder.begin(), builtinOrder.end(), id) ==
+        builtinOrder.end()) {
+      builtinOrder.push_back(id);
+    }
+  }
+  fallback = LanguageSpec();
+  fallback.id = "plaintext";
+  fallback.kind = LangKind::plain;
+  finalizeSpec(fallback);
 }
 
 int CodeEditor::Impl::px(int design) const {
@@ -1712,6 +1962,17 @@ const LanguageSpec& CodeEditor::Impl::specFor(const std::string& lang) const {
   if (customIt != custom.end()) return customIt->second;
   auto builtinIt = builtins.find(id);
   if (builtinIt != builtins.end()) return builtinIt->second;
+  auto embedded = embeddedJson.find(id);
+  if (embedded != embeddedJson.end()) {
+    LanguageSpec parsed;
+    parsed.id = id;
+    if (parseLanguageConfig(id, embedded->second, &parsed)) {
+      finalizeSpec(parsed);
+      auto inserted = builtins.emplace(id, std::move(parsed));
+      return inserted.first->second;
+    }
+  }
+  fallback.id = id.empty() ? "plaintext" : id;
   return fallback;
 }
 
@@ -1767,7 +2028,8 @@ std::size_t CodeEditor::Impl::dispIndex(const Line& line,
 }
 
 void CodeEditor::Impl::pushToken(Line& line, std::size_t dStart,
-                                 std::size_t dEnd, TokenKind kind) const {
+                                 std::size_t dEnd, TokenKind kind,
+                                 Color color) const {
   if (dEnd <= dStart) return;
   std::size_t sCp = dispIndex(line, dStart);
   std::size_t eCp = dispIndex(line, dEnd);
@@ -1780,7 +2042,8 @@ void CodeEditor::Impl::pushToken(Line& line, std::size_t dStart,
   if (rawE < rawS) rawE = rawS;
   if (!line.tokens.empty()) {
     Token& last = line.tokens.back();
-    if (last.kind == kind && last.dispEnd == sCp && last.rawEnd == rawS) {
+    if (last.kind == kind && last.color == color &&
+        last.dispEnd == sCp && last.rawEnd == rawS) {
       last.dispEnd = eCp;
       last.rawEnd = rawE;
       return;
@@ -1792,660 +2055,93 @@ void CodeEditor::Impl::pushToken(Line& line, std::size_t dStart,
   token.dispStart = sCp;
   token.dispEnd = eCp;
   token.kind = kind;
+  token.color = color;
   line.tokens.push_back(token);
-}
-
-bool CodeEditor::Impl::scanString(const std::string& text,
-                                  std::size_t contentStart,
-                                  const std::string& delim,
-                                  const LanguageSpec& spec, std::size_t* endPos,
-                                  bool* closed) const {
-  std::size_t at = contentStart;
-  while (at < text.size()) {
-    if (spec.sqlDoubledQuote && delim == "'" && at + 1 < text.size() &&
-        text[at] == '\'' && text[at + 1] == '\'') {
-      at += 2;
-      continue;
-    }
-    if (at + delim.size() <= text.size() &&
-        text.compare(at, delim.size(), delim) == 0) {
-      *endPos = at + delim.size();
-      *closed = true;
-      return true;
-    }
-    if (text[at] == '\\' && at + 1 < text.size()) {
-      at = utf8Next(text, at + 1);
-      continue;
-    }
-    at = utf8Next(text, at);
-  }
-  *endPos = text.size();
-  *closed = false;
-  return false;
-}
-
-bool CodeEditor::Impl::isLineCommentAt(const std::string& text,
-                                       std::size_t pos,
-                                       const std::string& marker,
-                                       const LanguageSpec& spec) const {
-  if (!matchAt(text, pos, marker, spec.caseInsensitive)) return false;
-  if (marker == "#" && spec.hashNeedsSpace && pos > 0 &&
-      !isSpaceByte(text[pos - 1])) {
-    return false;
-  }
-  if (!marker.empty() && std::isalnum(static_cast<unsigned char>(marker[0]))) {
-    if (pos > 0 && isWordChar(static_cast<unsigned char>(text[pos - 1]))) {
-      return false;
-    }
-    const std::size_t after = pos + marker.size();
-    if (after < text.size() &&
-        isWordChar(static_cast<unsigned char>(text[after]))) {
-      return false;
-    }
-  }
-  return true;
 }
 
 void CodeEditor::Impl::tokenizeLine(Line& line, TokenState& state,
                                     const LanguageSpec& spec,
                                     bool enabled) const {
-  if (!enabled || spec.kind == LangKind::plain) {
+  if (!enabled || spec.rules.empty()) {
     pushToken(line, 0, line.display.size(), TokenKind::plain);
     return;
   }
-  if (spec.kind == LangKind::markup) {
-    tokenizeMarkup(line, state, spec);
-    return;
-  }
-  if (spec.kind == LangKind::markdown) {
-    tokenizeMarkdown(line, spec);
-    return;
-  }
-  tokenizeGeneric(line, state, spec);
+  tokenizeRegex(line, state, spec);
 }
 
-void CodeEditor::Impl::tokenizeGeneric(Line& line, TokenState& state,
-                                       const LanguageSpec& spec) const {
+void CodeEditor::Impl::tokenizeRegex(Line& line, TokenState& state,
+                                     const LanguageSpec& spec) const {
   const std::string& s = line.display;
   const std::size_t n = s.size();
   if (n == 0) return;
   std::size_t pos = 0;
 
-  if (state.mode == 1) {
-    if (spec.blockComments.empty()) {
-      state = TokenState{};
-    } else {
-      const int idx = std::min(
-          state.blockIndex, static_cast<int>(spec.blockComments.size()) - 1);
-      const std::string& close = spec.blockComments[idx].second;
-      const std::size_t found = close.empty() ? std::string::npos
-                                              : s.find(close, 0);
-      if (found == std::string::npos) {
-        pushToken(line, 0, n, TokenKind::comment);
-        return;
-      }
-      const std::size_t end = found + close.size();
-      pushToken(line, 0, end, TokenKind::comment);
-      pos = end;
-      state = TokenState{};
-    }
-  } else if (state.mode == 2) {
-    std::size_t endPos = 0;
-    bool closed = false;
-    scanString(s, 0, state.stringEnd, spec, &endPos, &closed);
-    pushToken(line, 0, endPos, TokenKind::string);
-    if (!closed) return;
-    pos = endPos;
-    state = TokenState{};
-  }
-
-  if (spec.kind == LangKind::config) {
-    const std::size_t p = nextNonspace(s, 0);
-    if (p < n && (s[p] == '#' || s[p] == ';')) {
-      pushToken(line, 0, n, TokenKind::comment);
-      return;
-    }
-    if (p + 3 <= n && s.compare(p, 3, "---") == 0) {
-      pushToken(line, 0, n, TokenKind::keyword);
-      return;
-    }
-    if (p < n && s[p] == '[') {
-      const std::size_t close = s.find(']', p + 1);
-      if (close != std::string::npos) {
-        if (p > 0) pushToken(line, 0, p, TokenKind::plain);
-        pushToken(line, p, close + 1, TokenKind::keyword);
-        pos = close + 1;
-      }
-    }
-  }
-
-  if (spec.preprocessor) {
-    const std::size_t p = nextNonspace(s, 0);
-    if (p < n && s[p] == '#') {
-      pushToken(line, 0, n, TokenKind::preprocessor);
-      return;
-    }
-  }
-
-  std::size_t keyDelimPos = n;
-  if (spec.kind == LangKind::config) {
-    bool inQuote = false;
-    char quote = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-      const char ch = s[i];
-      if (inQuote) {
-        if (ch == '\\' && i + 1 < n) {
-          ++i;
-        } else if (ch == quote) {
-          inQuote = false;
-        }
-      } else if (ch == '"' || ch == '\'') {
-        inQuote = true;
-        quote = ch;
-      } else if (ch == ':' || ch == '=') {
-        keyDelimPos = i;
-        break;
-      }
-    }
-  }
-
-  while (pos < n) {
-    const char ch = s[pos];
-    if (isSpaceByte(ch)) {
-      std::size_t p = pos;
-      while (p < n && isSpaceByte(s[p])) ++p;
-      pushToken(line, pos, p, TokenKind::plain);
-      pos = p;
-      continue;
-    }
-
-    bool blockMatched = false;
-    for (std::size_t i = 0; i < spec.blockComments.size(); ++i) {
-      const auto& pair = spec.blockComments[i];
-      if (!matchAt(s, pos, pair.first, false)) continue;
-      const std::size_t found = s.find(pair.second, pos + pair.first.size());
-      if (found == std::string::npos) {
-        pushToken(line, pos, n, TokenKind::comment);
-        state.mode = 1;
-        state.blockIndex = static_cast<int>(i);
-        return;
-      }
-      const std::size_t end = found + pair.second.size();
-      pushToken(line, pos, end, TokenKind::comment);
-      pos = end;
-      blockMatched = true;
-      break;
-    }
-    if (blockMatched) continue;
-
-    bool lineMatched = false;
-    for (const std::string& marker : spec.lineComments) {
-      if (!isLineCommentAt(s, pos, marker, spec)) continue;
-      pushToken(line, pos, n, TokenKind::comment);
-      pos = n;
-      lineMatched = true;
-      break;
-    }
-    if (lineMatched) continue;
-
-    if (spec.kind == LangKind::css) {
-      if (ch == '@' && pos + 1 < n &&
-          isWordStart(static_cast<unsigned char>(s[pos + 1]))) {
-        std::size_t p = pos + 1;
-        while (p < n) {
-          int cp = 0;
-          std::size_t len = 0;
-          decodeUtf8(s, p, &cp, &len);
-          if (isWordChar(cp) || cp == '-') {
-            p += len;
-          } else {
-            break;
-          }
-        }
-        pushToken(line, pos, p, TokenKind::keyword);
-        pos = p;
-        continue;
-      }
-      if (ch == '#' && pos + 1 < n && hexValue(s[pos + 1]) >= 0) {
-        std::size_t p = pos + 1;
-        while (p < n && p < pos + 9 && hexValue(s[p]) >= 0) ++p;
-        if (p - pos - 1 >= 3) {
-          pushToken(line, pos, p, TokenKind::number);
-          pos = p;
-          continue;
-        }
-      }
-    }
-
-    bool stringMatched = false;
-    for (const std::string& delim : spec.strings) {
-      if (!matchAt(s, pos, delim, false)) continue;
-      std::size_t endPos = 0;
-      bool closed = false;
-      scanString(s, pos + delim.size(), delim, spec, &endPos, &closed);
-      TokenKind kind = TokenKind::string;
-      if (spec.kind == LangKind::json) {
-        const std::size_t after = nextNonspace(s, endPos);
-        if (after < n && s[after] == ':') kind = TokenKind::property;
-      } else if (spec.kind == LangKind::config && pos < keyDelimPos &&
-                 endPos <= keyDelimPos) {
-        kind = TokenKind::property;
-      }
-      pushToken(line, pos, endPos, kind);
-      if (!closed && (delim.size() >= 3 ||
-                      (delim == "`" && spec.multilineBacktick))) {
-        state.mode = 2;
-        state.stringEnd = delim;
-        pos = n;
+  // 延续上一行未闭合的多行规则（块注释/三引号字符串等）。
+  if (state.mode > 0) {
+    const int index = state.mode - 1;
+    if (index >= 0 && index < static_cast<int>(spec.rules.size()) &&
+        spec.rules[static_cast<std::size_t>(index)].multiline &&
+        spec.rules[static_cast<std::size_t>(index)].valid) {
+      const HighlightRule& rule = spec.rules[static_cast<std::size_t>(index)];
+      std::size_t es = 0;
+      std::size_t ee = 0;
+      if (rule.endRegex.find(s, 0, &es, &ee)) {
+        pushToken(line, 0, ee, rule.kind, rule.color);
+        state.mode = 0;
+        pos = ee;
       } else {
-        pos = endPos;
-      }
-      stringMatched = true;
-      break;
-    }
-    if (stringMatched) continue;
-
-    if (std::isdigit(static_cast<unsigned char>(ch)) ||
-        (ch == '.' && pos + 1 < n &&
-         std::isdigit(static_cast<unsigned char>(s[pos + 1])))) {
-      std::size_t p = pos;
-      bool prefixed = false;
-      if (s[p] == '0' && p + 1 < n) {
-        const char lower = static_cast<char>(
-            std::tolower(static_cast<unsigned char>(s[p + 1])));
-        if (lower == 'x' || lower == 'b' || lower == 'o') {
-          p += 2;
-          while (p < n && (std::isalnum(static_cast<unsigned char>(s[p])) ||
-                           s[p] == '_')) {
-            ++p;
-          }
-          prefixed = true;
-        }
-      }
-      if (!prefixed) {
-        while (p < n && (std::isdigit(static_cast<unsigned char>(s[p])) ||
-                         s[p] == '_')) {
-          ++p;
-        }
-        if (p + 1 < n && s[p] == '.' &&
-            std::isdigit(static_cast<unsigned char>(s[p + 1]))) {
-          ++p;
-          while (p < n && (std::isdigit(static_cast<unsigned char>(s[p])) ||
-                           s[p] == '_')) {
-            ++p;
-          }
-        }
-        if (p < n && (s[p] == 'e' || s[p] == 'E')) {
-          std::size_t q = p + 1;
-          if (q < n && (s[q] == '+' || s[q] == '-')) ++q;
-          if (q < n && std::isdigit(static_cast<unsigned char>(s[q]))) {
-            p = q;
-            while (p < n &&
-                   (std::isdigit(static_cast<unsigned char>(s[p])) ||
-                    s[p] == '_')) {
-              ++p;
-            }
-          }
-        } else {
-          while (p < n &&
-                 std::isalpha(static_cast<unsigned char>(s[p]))) {
-            ++p;
-          }
-        }
-      }
-      if (spec.kind == LangKind::css && p < n && s[p] == '%') ++p;
-      pushToken(line, pos, p, TokenKind::number);
-      pos = p;
-      continue;
-    }
-
-    if (spec.dollarVariable && ch == '$' && pos + 1 < n &&
-        isWordStart(static_cast<unsigned char>(s[pos + 1]))) {
-      std::size_t p = pos + 1;
-      while (p < n) {
-        int cp = 0;
-        std::size_t len = 0;
-        decodeUtf8(s, p, &cp, &len);
-        if (isWordChar(cp)) {
-          p += len;
-        } else {
-          break;
-        }
-      }
-      pushToken(line, pos, p, TokenKind::variable);
-      pos = p;
-      continue;
-    }
-
-    if (spec.atDecorator && ch == '@' && pos + 1 < n &&
-        isWordStart(static_cast<unsigned char>(s[pos + 1]))) {
-      std::size_t p = pos + 1;
-      while (p < n) {
-        int cp = 0;
-        std::size_t len = 0;
-        decodeUtf8(s, p, &cp, &len);
-        if (isWordChar(cp)) {
-          p += len;
-        } else {
-          break;
-        }
-      }
-      pushToken(line, pos, p, TokenKind::decorator);
-      pos = p;
-      continue;
-    }
-
-    int cp = 0;
-    std::size_t len = 0;
-    decodeUtf8(s, pos, &cp, &len);
-    if (len == 0) break;
-    if (isWordStart(cp)) {
-      std::size_t p = pos;
-      while (p < n) {
-        int innerCp = 0;
-        std::size_t innerLen = 0;
-        decodeUtf8(s, p, &innerCp, &innerLen);
-        if (innerLen == 0) break;
-        if (isWordChar(innerCp) ||
-            ((spec.kind == LangKind::css ||
-              spec.kind == LangKind::config) &&
-             innerCp == '-')) {
-          p += innerLen;
-        } else {
-          break;
-        }
-      }
-      const std::string word = s.substr(pos, p - pos);
-      const std::size_t after = nextNonspace(s, p);
-      const std::size_t beforePos = prevNonspace(s, pos);
-      const char before = beforePos > 0 ? s[beforePos - 1] : '\0';
-      TokenKind kind = TokenKind::plain;
-      const bool ci = spec.caseInsensitive;
-      if (containsWord(spec.keywordSet, word, ci)) {
-        kind = TokenKind::keyword;
-      } else if (containsWord(spec.constantSet, word, ci)) {
-        kind = TokenKind::constant;
-      } else if (containsWord(spec.typeSet, word, ci)) {
-        kind = TokenKind::type;
-      } else if (containsWord(spec.builtinSet, word, ci)) {
-        kind = TokenKind::builtin;
-      } else if (spec.kind == LangKind::css && after < n &&
-                 s[after] == ':') {
-        kind = (before == '.' || before == ':' || before == '#')
-                   ? TokenKind::plain
-                   : TokenKind::property;
-      } else if (spec.kind == LangKind::config && keyDelimPos < n &&
-                 pos < keyDelimPos) {
-        kind = TokenKind::property;
-      } else if (after < n && s[after] == '(') {
-        kind = TokenKind::function;
-      } else if (before == '.') {
-        kind = TokenKind::property;
-      } else if (word.size() > 1 &&
-                 std::isupper(static_cast<unsigned char>(word[0])) &&
-                 std::islower(static_cast<unsigned char>(word[1]))) {
-        kind = TokenKind::type;
-      }
-      pushToken(line, pos, p, kind);
-      pos = p;
-      continue;
-    }
-
-    if (spec.operators.find(ch) != std::string::npos) {
-      std::size_t p = pos + 1;
-      while (p < n && spec.operators.find(s[p]) != std::string::npos) ++p;
-      pushToken(line, pos, p, TokenKind::op);
-      pos = p;
-      continue;
-    }
-
-    if (std::string("()[]{},;:.").find(ch) != std::string::npos) {
-      pushToken(line, pos, pos + 1, TokenKind::punctuation);
-      ++pos;
-      continue;
-    }
-
-    pushToken(line, pos, pos + len, TokenKind::plain);
-    pos += len;
-  }
-}
-
-void CodeEditor::Impl::tokenizeMarkup(Line& line, TokenState& state,
-                                      const LanguageSpec& spec) const {
-  const std::string& s = line.display;
-  const std::size_t n = s.size();
-  if (n == 0) return;
-  std::size_t pos = 0;
-
-  auto findBlockOpen = [&](std::size_t from, int* index) -> std::size_t {
-    for (std::size_t i = 0; i < spec.blockComments.size(); ++i) {
-      const std::string& open = spec.blockComments[i].first;
-      const std::size_t found = open.empty() ? std::string::npos
-                                             : s.find(open, from);
-      if (found != std::string::npos) {
-        *index = static_cast<int>(i);
-        return found;
-      }
-    }
-    return std::string::npos;
-  };
-
-  if (state.mode == 1) {
-    if (spec.blockComments.empty()) {
-      state = TokenState{};
-    } else {
-      const int idx = std::min(
-          state.blockIndex, static_cast<int>(spec.blockComments.size()) - 1);
-      const std::string& close = spec.blockComments[idx].second;
-      const std::size_t found = close.empty() ? std::string::npos
-                                              : s.find(close, 0);
-      if (found == std::string::npos) {
-        pushToken(line, 0, n, TokenKind::comment);
+        pushToken(line, 0, n, rule.kind, rule.color);
         return;
       }
-      const std::size_t end = found + close.size();
-      pushToken(line, 0, end, TokenKind::comment);
-      pos = end;
-      state = TokenState{};
+    } else {
+      state.mode = 0;
     }
   }
-
-  auto isNameChar = [](char ch) {
-    const unsigned char byte = static_cast<unsigned char>(ch);
-    return std::isalnum(byte) != 0 || ch == '-' || ch == '_' || ch == ':' ||
-           ch == '.';
-  };
 
   while (pos < n) {
-    int blockIndex = -1;
-    const std::size_t blockAt = findBlockOpen(pos, &blockIndex);
-    if (blockAt != std::string::npos && blockAt == pos) {
-      const auto& pair = spec.blockComments[static_cast<std::size_t>(blockIndex)];
-      const std::size_t found =
-          s.find(pair.second, pos + pair.first.size());
-      if (found == std::string::npos) {
-        pushToken(line, pos, n, TokenKind::comment);
-        state.mode = 1;
-        state.blockIndex = blockIndex;
-        return;
-      }
-      const std::size_t end = found + pair.second.size();
-      pushToken(line, pos, end, TokenKind::comment);
-      pos = end;
-      continue;
-    }
-
-    if (blockAt != std::string::npos && blockAt < n &&
-        (s[pos] != '<' || blockAt < s.find('>', pos))) {
-      pushToken(line, pos, blockAt, TokenKind::plain);
-      pos = blockAt;
-      continue;
-    }
-
-    if (s[pos] != '<') {
-      std::size_t next = s.find('<', pos);
-      if (blockAt != std::string::npos &&
-          (next == std::string::npos || blockAt < next)) {
-        next = blockAt;
-      }
-      if (next == std::string::npos) next = n;
-      pushToken(line, pos, next, TokenKind::plain);
-      pos = next;
-      continue;
-    }
-
-    const std::size_t tagStart = pos;
-    std::size_t p = pos + 1;
-    if (p < n && (s[p] == '/' || s[p] == '!' || s[p] == '?')) ++p;
-    while (p < n && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
-    const std::size_t nameStart = p;
-    while (p < n && isNameChar(s[p])) ++p;
-    if (p > nameStart) {
-      pushToken(line, tagStart, nameStart, TokenKind::punctuation);
-      pushToken(line, nameStart, p, TokenKind::tag);
-    } else if (p < n && s[p] == '>') {
-      pushToken(line, tagStart, p + 1, TokenKind::punctuation);
-      pos = p + 1;
-      continue;
-    } else {
-      pushToken(line, tagStart, p, TokenKind::tag);
-    }
-    pos = p;
-
-    while (pos < n) {
-      const char ch = s[pos];
-      if (ch == '>') {
-        pushToken(line, pos, pos + 1, TokenKind::punctuation);
-        ++pos;
-        break;
-      }
-      if (std::isspace(static_cast<unsigned char>(ch))) {
-        std::size_t p2 = pos;
-        while (p2 < n && std::isspace(static_cast<unsigned char>(s[p2]))) {
-          ++p2;
+    std::size_t bestStart = n;
+    std::size_t bestEnd = 0;
+    int bestRule = -1;
+    bool openMultiline = false;
+    for (std::size_t i = 0; i < spec.rules.size(); ++i) {
+      const HighlightRule& rule = spec.rules[i];
+      if (!rule.valid) continue;
+      std::size_t ms = 0;
+      std::size_t me = 0;
+      if (!rule.regex.find(s, pos, &ms, &me)) continue;
+      if (ms > bestStart) continue;
+      if (ms == bestStart && bestRule >= 0) continue;
+      std::size_t end = me;
+      bool open = false;
+      if (rule.multiline) {
+        std::size_t es = 0;
+        std::size_t ee = 0;
+        if (rule.endRegex.find(s, me, &es, &ee)) {
+          end = ee;
+        } else {
+          end = n;
+          open = true;
         }
-        pushToken(line, pos, p2, TokenKind::plain);
-        pos = p2;
-        continue;
       }
-      if (ch == '/' || ch == '>') {
-        pushToken(line, pos, pos + 1, TokenKind::punctuation);
-        ++pos;
-        continue;
-      }
-      if (ch == '=') {
-        std::size_t p2 = pos + 1;
-        while (p2 < n && s[p2] == '=') ++p2;
-        pushToken(line, pos, p2, TokenKind::op);
-        pos = p2;
-        continue;
-      }
-      if (ch == '"' || ch == '\'') {
-        const std::string delim(1, ch);
-        std::size_t endPos = 0;
-        bool closed = false;
-        scanString(s, pos + 1, delim, spec, &endPos, &closed);
-        pushToken(line, pos, endPos, TokenKind::string);
-        pos = endPos;
-        if (!closed) return;
-        continue;
-      }
-      if (ch == '<') {
-        break;
-      }
-      if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_' ||
-          ch == ':') {
-        std::size_t p2 = pos + 1;
-        while (p2 < n && isNameChar(s[p2])) ++p2;
-        pushToken(line, pos, p2, TokenKind::attribute);
-        pos = p2;
-        continue;
-      }
-      pushToken(line, pos, pos + 1, TokenKind::punctuation);
-      ++pos;
+      if (end <= ms) continue;
+      bestStart = ms;
+      bestEnd = end;
+      bestRule = static_cast<int>(i);
+      openMultiline = open;
     }
-  }
-}
-
-void CodeEditor::Impl::tokenizeMarkdown(Line& line,
-                                        const LanguageSpec& spec) const {
-  (void)spec;
-  const std::string& s = line.display;
-  const std::size_t n = s.size();
-  if (n == 0) return;
-
-  std::size_t lead = 0;
-  while (lead < n && lead < 3 && s[lead] == ' ') ++lead;
-  if (lead < n && s[lead] == '#') {
-    std::size_t marks = lead;
-    while (marks < n && s[marks] == '#') ++marks;
-    if (marks - lead <= 6 &&
-        (marks == n || std::isspace(static_cast<unsigned char>(s[marks])))) {
-      if (lead > 0) pushToken(line, 0, lead, TokenKind::plain);
-      pushToken(line, lead, marks, TokenKind::keyword);
-      if (marks < n) pushToken(line, marks, n, TokenKind::property);
+    if (bestRule < 0) break;
+    if (bestStart > pos) {
+      pushToken(line, pos, bestStart, TokenKind::plain);
+    }
+    const HighlightRule& rule =
+        spec.rules[static_cast<std::size_t>(bestRule)];
+    pushToken(line, bestStart, bestEnd, rule.kind, rule.color);
+    pos = bestEnd;
+    if (openMultiline) {
+      state.mode = bestRule + 1;
       return;
     }
-  }
-
-  const std::size_t first = nextNonspace(s, 0);
-  if (first < n && s[first] == '>') {
-    pushToken(line, 0, first + 1, TokenKind::comment);
-    if (first + 1 < n) pushToken(line, first + 1, n, TokenKind::comment);
-    return;
-  }
-  if (first + 2 < n && s.compare(first, 3, "```") == 0) {
-    pushToken(line, 0, n, TokenKind::comment);
-    return;
-  }
-  if (first + 2 < n && s.compare(first, 3, "~~~") == 0) {
-    pushToken(line, 0, n, TokenKind::comment);
-    return;
-  }
-  if (first < n && (s[first] == '-' || s[first] == '*' || s[first] == '+') &&
-      first + 1 < n && std::isspace(static_cast<unsigned char>(s[first + 1]))) {
-    if (first > 0) pushToken(line, 0, first, TokenKind::plain);
-    pushToken(line, first, first + 1, TokenKind::keyword);
-  } else if (first < n && std::isdigit(static_cast<unsigned char>(s[first]))) {
-    std::size_t p = first;
-    while (p < n && std::isdigit(static_cast<unsigned char>(s[p]))) ++p;
-    if (p < n && (s[p] == '.' || s[p] == ')') && p + 1 < n &&
-        std::isspace(static_cast<unsigned char>(s[p + 1]))) {
-      if (first > 0) pushToken(line, 0, first, TokenKind::plain);
-      pushToken(line, first, p + 1, TokenKind::keyword);
-    }
-  }
-
-  std::size_t pos = 0;
-  while (pos < n) {
-    if (s[pos] == '`') {
-      std::size_t close = s.find('`', pos + 1);
-      std::size_t end = close == std::string::npos ? n : close + 1;
-      pushToken(line, pos, end, TokenKind::string);
-      pos = end;
-      continue;
-    }
-    if ((s[pos] == '*' && pos + 1 < n && s[pos + 1] == '*') ||
-        (s[pos] == '_' && pos + 1 < n && s[pos + 1] == '_')) {
-      pushToken(line, pos, pos + 2, TokenKind::punctuation);
-      pos += 2;
-      continue;
-    }
-    if (s[pos] == '[') {
-      const std::size_t close = s.find(']', pos + 1);
-      if (close != std::string::npos) {
-        pushToken(line, pos, close + 1, TokenKind::string);
-        pos = close + 1;
-        continue;
-      }
-    }
-    std::size_t next = pos + 1;
-    while (next < n && s[next] != '`' && s[next] != '*' && s[next] != '_' &&
-           s[next] != '[') {
-      ++next;
-    }
-    pushToken(line, pos, next, TokenKind::plain);
-    pos = next;
+    if (pos <= bestStart) pos = bestStart + 1;
   }
 }
 
@@ -3008,7 +2704,9 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
   Palette palette = makePalette(owner->highlightColors);
   const LanguageSpec& spec = specFor(owner->language);
   for (std::size_t i = 0; i < kTokenKindCount; ++i) {
-    if (spec.colors[i] != kNoColor) palette.tokens[i] = spec.colors[i];
+    if (!palette.overridden[i] && spec.colors[i] != kNoColor) {
+      palette.tokens[i] = spec.colors[i];
+    }
   }
 
   // 分词只做可视行。跨行状态（块注释/多行字符串）从最近检查点起算；
@@ -3179,7 +2877,12 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
             drawRange(cursor, a, palette.tokens[tokenIndex(TokenKind::plain)]);
           }
           if (b > a) {
-            drawRange(a, b, palette.tokens[tokenIndex(token.kind)]);
+            const std::size_t kindIndex = tokenIndex(token.kind);
+            Color ink = palette.tokens[kindIndex];
+            if (!palette.overridden[kindIndex] && token.color != kNoColor) {
+              ink = token.color;
+            }
+            drawRange(a, b, ink);
           }
           if (b > cursor) cursor = b;
         }
@@ -3313,6 +3016,10 @@ bool CodeEditor::Impl::setHighlightImpl(const std::string& lang,
       spec = existingCustom->second;
     } else if (existingBuiltin != builtins.end()) {
       spec = existingBuiltin->second;
+    } else if (embeddedJson.find(id) != embeddedJson.end()) {
+      spec = specFor(id);
+      spec.id = id;
+      spec.base.clear();
     } else {
       spec = fallback;
       spec.id = id;
@@ -3402,6 +3109,7 @@ bool CodeEditor::Impl::setHighlightImpl(const std::string& lang,
     }
   }
   finalizeSpec(spec);
+  buildRulesFromFields(spec);
   custom[id] = std::move(spec);
   markTokensDirty();
   owner->invalidateSelf();
@@ -3410,21 +3118,7 @@ bool CodeEditor::Impl::setHighlightImpl(const std::string& lang,
 
 Value CodeEditor::Impl::getHighlightImpl(const std::string& lang) const {
   const std::string id = normalizeLanguageId(lang);
-  const LanguageSpec* found = nullptr;
-  auto customIt = custom.find(id);
-  if (customIt != custom.end()) {
-    found = &customIt->second;
-  } else {
-    auto builtinIt = builtins.find(id);
-    if (builtinIt != builtins.end()) found = &builtinIt->second;
-  }
-  LanguageSpec temp;
-  if (found == nullptr) {
-    temp = fallback;
-    temp.id = id.empty() ? "plaintext" : id;
-    found = &temp;
-  }
-  const LanguageSpec& spec = *found;
+  const LanguageSpec& spec = specFor(id);
   auto wordsValue = [](const std::vector<std::string>& words) {
     Value::List out;
     out.reserve(words.size());
@@ -4119,6 +3813,27 @@ Value CodeEditor::getHighlight(const std::string& lang) const {
 
 bool CodeEditor::resetHighlight(const std::string& lang) {
   return impl_->resetHighlightImpl(lang);
+}
+
+bool CodeEditor::loadLanguageFile(const std::string& path) {
+  std::string json;
+  if (!native::readTextFile(path, &json)) return false;
+  std::string id = path;
+  const std::size_t slash = id.find_last_of("/\\");
+  if (slash != std::string::npos) id = id.substr(slash + 1);
+  const std::size_t dot = id.find_last_of('.');
+  if (dot != std::string::npos) id = id.substr(0, dot);
+  id = normalizeLanguageId(id);
+  if (id.empty()) return false;
+  LanguageSpec spec;
+  if (!parseLanguageConfig(id, json, &spec)) return false;
+  if (spec.id.empty()) spec.id = id;
+  spec.base.clear();
+  finalizeSpec(spec);
+  impl_->custom[spec.id] = std::move(spec);
+  impl_->markTokensDirty();
+  invalidateSelf();
+  return true;
 }
 
 Value CodeEditor::highlightSpans() const { return impl_->highlightSpansImpl(); }

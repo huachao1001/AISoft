@@ -57,6 +57,7 @@ LOCAL_OK = {
     # 它们不是热路径（每次 open 调一次，不是每行数据调一次）。
     'src/libs/fs/src/io.cpp::openForRead': 'readAll 内部调，每次 open 一次',
     'src/libs/fs/src/io.cpp::openForWrite': 'writeAll 内部调，每次 open 一次',
+    'src/libs/fs/src/io.cpp::readRange': 'fs.read_range 每次调用读一段，不在逐行循环里',
     'src/libs/fs/src/io.cpp::openExclusive': 'x 模式专用，每次 open 一次',
     'src/libs/fs/src/io.cpp::readAll': '只有 fs.open 的加载路径用',
     'src/libs/fs/src/io.cpp::writeAll': '只有 fs.open 的三种写入模式用',
@@ -182,6 +183,8 @@ LOCAL_OK = {
         'ui.load 调一次（整份布局只读一次，结果被脚本持有）',
     'src/libs/ui/src/platform/native_win32.cpp::readSelfImage':
         '进程一次（`resource.cpp` 里缓存住整个映像）',
+    'src/libs/ui/src/platform/native_win32.cpp::readTextFile':
+        'load_language 调一次（读一份语言配置 JSON）',
     'src/libs/ui/src/platform/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',
     'src/libs/ui/src/platform/native_win32.cpp::runLoop': '每次 show() 一次',
     'src/libs/ui/src/platform/native_win32.cpp::closeWindow': '每次 close() 一次',

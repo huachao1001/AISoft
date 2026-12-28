@@ -14,7 +14,9 @@
 import os.path
 
 import src.main as main_module
-from src.kernelapi import Kernel
+from src.core.kernelapi import Kernel
+from src.system.startup import perform_pending
+from src.ui.shared import dialog_open
 
 
 def check(label, got, want):
@@ -45,9 +47,9 @@ def run_case(action, paths, explicit):
 
     # 与 main() 同一条路：先建隐藏窗口，再跑动作。
     app.win.create_hidden()
-    wants_main = main_module.perform_pending(app)
+    wants_main = perform_pending(app)
     visible = app.win.is_visible
-    dialog = main_module.dialog_open(app)
+    dialog = dialog_open(app)
 
     # 收尾，别把窗口留在那儿
     if dialog:
@@ -84,7 +86,7 @@ def main():
         return
     kernel.close()
 
-    import src.launch as launch
+    import src.core.launch as launch
 
     print("── 打开一个包：要主界面 ──")
     wants, visible, dialog = run_case("", [archive], False)

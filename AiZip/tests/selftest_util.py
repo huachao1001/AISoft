@@ -1,6 +1,6 @@
 """util 模块的自检：格式化与包内路径折叠。"""
 
-import src.util as util
+import src.core.util as util
 
 
 def check(label, got, want):

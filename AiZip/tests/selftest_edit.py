@@ -12,12 +12,12 @@
 
 import os.path
 
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 import src.main as main_module
-import src.mirror as mirror_module
-import src.launch as launch
+import src.archive.mirror as mirror_module
+import src.core.launch as launch
 
 
 def write_text(path, text):

@@ -740,6 +740,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_button.cpp
   src/libs/ui/src/script/fn/fn_input.cpp
   src/libs/ui/src/script/fn/fn_code_editor.cpp
+  src/libs/ui/src/script/fn/fn_rich_text.cpp
   src/libs/ui/src/script/fn/fn_password_box.cpp
   src/libs/ui/src/script/fn/fn_checkbox.cpp
   src/libs/ui/src/script/fn/fn_radio.cpp
@@ -953,6 +954,25 @@ if(MSVC)
 endif()
 set_target_properties(aipy_pylib_image PROPERTIES OUTPUT_NAME "image_pylib")
 
+# ── CodeEditor 语言配置：构建期把 JSON 配置嵌入 C++ ──
+#
+# 语言高亮规则是数据，不写在 C++ 里。每种语言一个
+# `src/libs/ui/languages/<id>.json`，配置改动后重新配置/构建即可生效；
+# 产物仍是单文件，不依赖运行期目录。
+file(GLOB AIPY_UI_LANGUAGE_FILES CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/ui/languages/*.json")
+list(SORT AIPY_UI_LANGUAGE_FILES)
+set(AIPY_UI_LANGUAGE_INC
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/code_editor_languages.inc")
+file(WRITE "${AIPY_UI_LANGUAGE_INC}"
+     "// 由 CMake 从 src/libs/ui/languages/*.json 生成，勿手改。\n")
+foreach(_lang_file IN LISTS AIPY_UI_LANGUAGE_FILES)
+  get_filename_component(_lang_id "${_lang_file}" NAME_WE)
+  file(READ "${_lang_file}" _lang_json)
+  file(APPEND "${AIPY_UI_LANGUAGE_INC}"
+       "{\"${_lang_id}\", R\"AIPY_LANG(${_lang_json})AIPY_LANG\"},\n")
+endforeach()
+
 target_include_directories(aipy_pylib_system
   PUBLIC src/libs/fs/include src/libs/json/include
          src/libs/archive/include
@@ -964,7 +984,7 @@ target_include_directories(aipy_pylib_system
   # ui 的源码分成 core/ widgets/ platform/ … 之后，内部头用
   # `#include "core/view_kit.h"` 这种从 src 起算的写法——一条相对路径
   # 在 `widgets/` 与 `platform/` 里必须指向同一个文件。
-  PRIVATE src/libs/ui/src)
+  PRIVATE src/libs/ui/src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(aipy_pylib_system PRIVATE aipy)
 
 if(MSVC)

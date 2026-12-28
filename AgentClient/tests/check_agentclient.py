@@ -18,6 +18,17 @@ import time
 
 from PIL import Image
 
+# 验收进程必须自己声明 Per-Monitor DPI 感知：否则在 150% 缩放的显示器上
+# GetClientRect / ClientToScreen 会返回虚拟化坐标，而真实 exe 窗口是物理坐标，
+# 命中测试与点击都会错位。
+try:
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+except Exception:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -191,6 +202,7 @@ gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.DeleteDC.argtypes = [wintypes.HDC]
 
 SCALE = 1.0
+OFFSCREEN = True
 
 
 def s(value):
@@ -295,7 +307,8 @@ def find_window(pid, timeout=10.0):
 
 
 def focus_window(hwnd):
-    user32.SetForegroundWindow(hwnd)
+    if not OFFSCREEN:
+        user32.SetForegroundWindow(hwnd)
     wait_update(0.15)
 
 
@@ -960,97 +973,94 @@ emit({"jsonrpc": "2.0", "id": init.get("id", 1),
 initialized = read_msg()
 if initialized is None:
     sys.exit(0)
-thread_req = read_msg()
-if thread_req is None:
-    sys.exit(0)
-thread_method = thread_req.get("method", "")
-thread_params = thread_req.get("params", {})
-if not isinstance(thread_params, dict):
-    thread_params = {}
-thread_id = str(thread_params.get("threadId", "") or "fake-new-thread")
-emit({"jsonrpc": "2.0", "method": "thread/started",
-      "params": {"thread": {"id": thread_id}}})
-emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
-      "result": {"thread": {"id": thread_id}}})
-turn_req = read_msg()
-if turn_req is None:
-    sys.exit(0)
-turn_params = turn_req.get("params", {})
-if not isinstance(turn_params, dict):
-    turn_params = {}
-prompt = ""
-inputs = turn_params.get("input", [])
-if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
-    prompt = str(inputs[0].get("text", ""))
-mode = "slow" if "FAKE_SLOW_STOP" in prompt else "ok"
-entry = {
-    "pid": os.getpid(),
-    "mode": mode,
-    "cwd": os.getcwd(),
-    "codex_home": os.environ.get("CODEX_HOME", ""),
-    "args": args,
-    "overrides": overrides,
-    "thread_method": thread_method,
-    "thread_params": thread_params,
-    "turn_params": turn_params,
-    "prompt": prompt.strip(),
-}
-log_entry(entry)
-emit({"jsonrpc": "2.0", "method": "turn/started",
-      "params": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
-emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
-      "result": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
-if mode == "slow":
-    stopped = []
-    def watch():
+log_entry({"event": "connected", "pid": os.getpid(),
+           "cwd": os.getcwd(), "args": args, "overrides": overrides})
+thread_method = ""
+thread_params = {}
+turn_seq = 0
+while True:
+    req = read_msg()
+    if req is None:
+        break
+    method = req.get("method", "")
+    rid = req.get("id", None)
+    params = req.get("params", {})
+    if not isinstance(params, dict):
+        params = {}
+    if method == "thread/start" or method == "thread/resume":
+        thread_method = method
+        thread_params = params
+        thread_id = str(params.get("threadId", "") or "fake-new-thread")
+        emit({"jsonrpc": "2.0", "method": "thread/started",
+              "params": {"thread": {"id": thread_id}}})
+        emit({"jsonrpc": "2.0", "id": rid,
+              "result": {"thread": {"id": thread_id}}})
+        continue
+    if method != "turn/start":
+        continue
+    turn_seq = turn_seq + 1
+    turn_id = "turn-" + str(turn_seq)
+    turn_params = params
+    prompt = ""
+    inputs = turn_params.get("input", [])
+    if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
+        prompt = str(inputs[0].get("text", ""))
+    mode = "slow" if "FAKE_SLOW_STOP" in prompt else "ok"
+    entry = {
+        "pid": os.getpid(),
+        "mode": mode,
+        "cwd": os.getcwd(),
+        "codex_home": os.environ.get("CODEX_HOME", ""),
+        "args": args,
+        "overrides": overrides,
+        "thread_method": thread_method,
+        "thread_params": thread_params,
+        "turn_params": turn_params,
+        "prompt": prompt.strip(),
+    }
+    log_entry(entry)
+    emit({"jsonrpc": "2.0", "method": "turn/started",
+          "params": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+    emit({"jsonrpc": "2.0", "id": rid,
+          "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+    if mode == "slow":
         while True:
             msg = read_msg()
             if msg is None:
-                return
+                sys.exit(0)
             if msg.get("method") == "turn/interrupt":
-                stopped.append(True)
                 emit({"jsonrpc": "2.0", "method": "turn/completed",
-                      "params": {"turn": {"id": "turn-1",
+                      "params": {"turn": {"id": turn_id,
                                           "status": "interrupted",
                                           "items": []}}})
-                return
-    thread = threading.Thread(target=watch)
-    thread.daemon = True
-    thread.start()
-    deadline = time.time() + 60
-    while len(stopped) == 0 and time.time() < deadline:
-        time.sleep(0.05)
-    sys.exit(0)
-answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
-first = answer
-rest = ""
-if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
-    cut = len(answer) // 2
-    first = answer[:cut]
-    rest = answer[cut:]
-emit({"jsonrpc": "2.0", "method": "item/started",
-      "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
-emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-      "params": {"itemId": "i1", "delta": first}})
-if rest != "":
-    time.sleep(0.9)
-    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-          "params": {"itemId": "i1", "delta": rest}})
-emit({"jsonrpc": "2.0", "method": "item/completed",
-      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
-if answer != "OK":
+                break
+        continue
+    answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
+    first = answer
+    rest = ""
+    if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
+        cut = len(answer) // 2
+        first = answer[:cut]
+        rest = answer[cut:]
     emit({"jsonrpc": "2.0", "method": "item/started",
-          "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+          "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
     emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-          "params": {"itemId": "i2", "delta": "world"}})
+          "params": {"itemId": "i1", "delta": first}})
+    if rest != "":
+        time.sleep(0.9)
+        emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+              "params": {"itemId": "i1", "delta": rest}})
     emit({"jsonrpc": "2.0", "method": "item/completed",
-          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
-emit({"jsonrpc": "2.0", "method": "turn/completed",
-      "params": {"turn": {"id": "turn-1", "status": "completed", "items": []}}})
-while True:
-    msg = read_msg()
-    if msg is None:
-        break
+          "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
+    if answer != "OK":
+        emit({"jsonrpc": "2.0", "method": "item/started",
+              "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+        emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+              "params": {"itemId": "i2", "delta": "world"}})
+        emit({"jsonrpc": "2.0", "method": "item/completed",
+              "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+    emit({"jsonrpc": "2.0", "method": "turn/completed",
+          "params": {"turn": {"id": turn_id, "status": "completed", "items": []}}})
 sys.exit(0)
 ''')
     codex_cmd = os.path.join(fakebin, "codex.cmd")
@@ -1129,6 +1139,15 @@ def wait_fake(fixture, prompt_marker, timeout=10.0):
                 return entry
         return None
     return wait_for(find, "fake codex: " + prompt_marker, timeout=timeout)
+
+
+def wait_connected(fixture, timeout=10.0):
+    def find():
+        for entry in fake_entries(fixture):
+            if entry.get("event") == "connected":
+                return entry
+        return None
+    return wait_for(find, "AgentClient 启动建立常驻 Codex 连接", timeout=timeout)
 
 
 def runs_are_clean(fixture):
@@ -1221,20 +1240,21 @@ def check_window_features(hwnd):
     check(send_hit_test_screen(hwnd, wr[2] - 1, wr[3] - 1) == HTBOTTOMRIGHT,
           "右下角命中 HTBOTTOMRIGHT")
 
-    initial = window_rect(hwnd)
-    user32.SetWindowPos(hwnd, 0, initial[0], 0, 0, 0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
-    wait_update(0.25)
-    top_wr = window_rect(hwnd)
-    check(top_wr[1] == 0, "窗口可贴紧屏幕顶部")
-    check(send_hit_test_screen(hwnd, mid_x, 0) == HTTOP,
-          "贴紧顶部时最外沿仍命中 HTTOP")
-    check(own_window_at_screen(hwnd, mid_x, 0),
-          "贴紧顶部时 WindowFromPoint 命中自身，可接收鼠标")
-    user32.SetWindowPos(hwnd, 0, initial[0], initial[1],
-                        initial[2] - initial[0], initial[3] - initial[1],
-                        SWP_NOZORDER | SWP_NOACTIVATE)
-    wait_update(0.25)
+    if not OFFSCREEN:
+        initial = window_rect(hwnd)
+        user32.SetWindowPos(hwnd, 0, initial[0], 0, 0, 0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+        wait_update(0.25)
+        top_wr = window_rect(hwnd)
+        check(top_wr[1] == 0, "窗口可贴紧屏幕顶部")
+        check(send_hit_test_screen(hwnd, mid_x, 0) == HTTOP,
+              "贴紧顶部时最外沿仍命中 HTTOP")
+        check(own_window_at_screen(hwnd, mid_x, 0),
+              "贴紧顶部时 WindowFromPoint 命中自身，可接收鼠标")
+        user32.SetWindowPos(hwnd, 0, initial[0], initial[1],
+                            initial[2] - initial[0], initial[3] - initial[1],
+                            SWP_NOZORDER | SWP_NOACTIVATE)
+        wait_update(0.25)
 
 
 def check_initial_chat(hwnd):
@@ -1393,6 +1413,10 @@ def check_chat_interactions(hwnd):
 
 def check_model_page(hwnd, fixture):
     focus_window(hwnd)
+    startup_conn = wait_connected(fixture, timeout=10.0)
+    check(startup_conn.get("args", [])[-2:] == ["app-server", "--stdio"] and
+          process_alive(startup_conn.get("pid", -1)),
+          "AgentClient 启动即建立常驻 Codex app-server 连接")
     store_path = model_store_path(fixture)
     store = wait_for(lambda: read_json(store_path),
                      "启动时自动导入 opencode 配置")
@@ -1656,15 +1680,17 @@ def check_codex_chat(hwnd, fixture):
     slow_entry = wait_fake(fixture, "FAKE_SLOW_STOP_NOW", timeout=12.0)
     check(slow_entry.get("mode") == "slow",
           "慢速 fake Codex 已进入运行中状态")
+    check(slow_entry.get("pid") == new_entry.get("pid"),
+          "连续聊天复用同一个常驻 Codex 进程（PID 不变）")
     wait_update(0.35)
     running = capture_client(hwnd)[0]
     check(color_near(running, sp(1012, 726), (217, 83, 79), 18),
           "Codex 运行中发送按钮切换为红色停止按钮")
     click_design(hwnd, 1032, 725)
     wait_runs_clean(fixture)
-    wait_for(lambda: not process_alive(slow_entry.get("pid", -1)),
-             "停止操作杀死 Codex 子进程", timeout=10.0)
-    wait_update(0.45)
+    wait_update(0.35)
+    check(process_alive(slow_entry.get("pid", -1)),
+          "停止当前回合后常驻 Codex 进程仍保持连接")
     stopped = capture_client(hwnd)[0]
     check(color_near(stopped, sp(1012, 726), (237, 237, 237), 12),
           "停止后按钮恢复禁用灰，运行状态复位")
@@ -1975,6 +2001,7 @@ def main():
         out_path = os.path.join(fixture["root"], "agentclient.stdout.log")
         err_path = os.path.join(fixture["root"], "agentclient.stderr.log")
         env = os.environ.copy()
+        env["AIPY_UI_OFFSCREEN"] = "1"
         env["AGENTCLIENT_CODEX_HOME"] = fixture["codex_home"]
         env["AGENTCLIENT_TEMP_DIR"] = fixture["temp_dir"]
         env["AGENTCLIENT_DATA_DIR"] = fixture["data_dir"]

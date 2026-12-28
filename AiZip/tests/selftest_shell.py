@@ -1,4 +1,4 @@
-﻿"""shell 集成注册的往返验证：装 → 读回状态 → 卸 → 确认干净。
+"""shell 集成注册的往返验证：装 → 读回状态 → 卸 → 确认干净。
 
 ── 为什么必须自己卸掉 ──
 这份脚本会真的写 HKCU\\Software\\Classes。跑完不卸会让用户的右键菜单里
@@ -20,7 +20,7 @@ import os.fileassoc
 import os.shellmenu
 import sys
 
-import src.shellsetup as shellsetup
+import src.system.shellsetup as shellsetup
 
 
 def check(label, got, want):
@@ -79,7 +79,7 @@ def main():
     print("── 卸载用的命令行开关 ──")
     # `--uninstall` 是安装器 `[uninstall]` 调到的入口，它必须被 parse_args
     # 认出来，而且不能被当成文件路径。
-    import src.launch as launch
+    import src.core.launch as launch
     action, paths, explicit = launch.parse_args(["AiZip.exe", "--uninstall"])
     check("--uninstall parsed", action, launch.ACTION_UNINSTALL)
     check("--uninstall explicit", explicit, True)

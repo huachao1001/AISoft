@@ -1,0 +1,180 @@
+{
+  "id": "csharp",
+  "name": "Csharp",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "preprocessor",
+      "regex": "^[ \\t]*#[ \\t]*[A-Za-z_]\\w*",
+      "color": "#AF00DB"
+    },
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:abstract|as|base|bool|break|byte|case|catch|char|checked|class|const|continue|decimal|default|delegate|do|double|else|enum|event|explicit|extern|finally|fixed|float|for|foreach|goto|if|implicit|in|int|interface|internal|is|lock|long|namespace|new|null|object|operator|out|override|params|private|protected|public|readonly|ref|return|sbyte|sealed|short|sizeof|stackalloc|static|string|struct|switch|this|throw|true|try|typeof|uint|ulong|unchecked|unsafe|ushort|using|virtual|void|volatile|while|async|await|var|record|init|with|yield|partial)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:String|Int32|Int64|Double|Boolean|Object|List|Dictionary|IEnumerable|Task|DateTime|Guid|Stream|Span|Memory)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|null)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "abstract",
+    "as",
+    "base",
+    "bool",
+    "break",
+    "byte",
+    "case",
+    "catch",
+    "char",
+    "checked",
+    "class",
+    "const",
+    "continue",
+    "decimal",
+    "default",
+    "delegate",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "event",
+    "explicit",
+    "extern",
+    "finally",
+    "fixed",
+    "float",
+    "for",
+    "foreach",
+    "goto",
+    "if",
+    "implicit",
+    "in",
+    "int",
+    "interface",
+    "internal",
+    "is",
+    "lock",
+    "long",
+    "namespace",
+    "new",
+    "null",
+    "object",
+    "operator",
+    "out",
+    "override",
+    "params",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "ref",
+    "return",
+    "sbyte",
+    "sealed",
+    "short",
+    "sizeof",
+    "stackalloc",
+    "static",
+    "string",
+    "struct",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "uint",
+    "ulong",
+    "unchecked",
+    "unsafe",
+    "ushort",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "while",
+    "async",
+    "await",
+    "var",
+    "record",
+    "init",
+    "with",
+    "yield",
+    "partial"
+  ],
+  "types": [
+    "String",
+    "Int32",
+    "Int64",
+    "Double",
+    "Boolean",
+    "Object",
+    "List",
+    "Dictionary",
+    "IEnumerable",
+    "Task",
+    "DateTime",
+    "Guid",
+    "Stream",
+    "Span",
+    "Memory"
+  ],
+  "constants": [
+    "true",
+    "false",
+    "null"
+  ],
+  "line_comments": [
+    "//"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "block_comments": [
+    [
+      "/*",
+      "*/"
+    ]
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

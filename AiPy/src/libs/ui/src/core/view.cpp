@@ -693,6 +693,14 @@ void View::dispatchMouseMove(int windowX, int windowY) {
   if (inside && onMouseMove) onMouseMove(pointEvent(windowX, windowY));
 }
 
+bool View::treeHasArmedDrag() const {
+  if (hasArmedDrag()) return true;
+  for (const ViewPtr& child : children_) {
+    if (child->treeHasArmedDrag()) return true;
+  }
+  return false;
+}
+
 void View::dispatchMouseLeave() {
   if (hovered) {
     hovered = false;

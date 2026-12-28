@@ -1,0 +1,51 @@
+{
+  "id": "markdown",
+  "name": "Markdown",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "^[ \\t]*(?:```|~~~).*$",
+      "color": "#008000"
+    },
+    {
+      "type": "keyword",
+      "regex": "^[ \\t]{0,3}#{1,6}(?:\\s|$)",
+      "color": "#0000FF"
+    },
+    {
+      "type": "property",
+      "regex": "^[ \\t]*>[ \\t]?",
+      "color": "#008000"
+    },
+    {
+      "type": "keyword",
+      "regex": "^[ \\t]*(?:[-*+]|\\d+[.)])(?:\\s|$)",
+      "color": "#0000FF"
+    },
+    {
+      "type": "string",
+      "regex": "`[^`]+`",
+      "color": "#A31515"
+    },
+    {
+      "type": "constant",
+      "regex": "\\*\\*[^*]+\\*\\*|__[^_]+__",
+      "color": "#0070C1"
+    },
+    {
+      "type": "property",
+      "regex": "\\*[^*\\s][^*]*\\*|_[^_\\s][^_]*_",
+      "color": "#0451A5"
+    },
+    {
+      "type": "string",
+      "regex": "!?\\[[^\\]]*\\]\\([^)]*\\)",
+      "color": "#A31515"
+    }
+  ],
+  "strings": [
+    "`"
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

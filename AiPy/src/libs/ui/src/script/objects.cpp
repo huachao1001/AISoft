@@ -115,6 +115,7 @@ ItemSource wrapItem(const Value& fn);
 RowFactory wrapRowFactory(const Value& fn);
 RowBinder wrapRowBinder(const Value& fn);
 RowRecycler wrapRowRecycler(const Value& fn);
+DragPathSource wrapDragPathSource(const Value& fn);
 
 // 把适配器实例的五个方法铺到列表的回调上。定义在文件下半部分（要用
 // `attachAdapter` 里的 wrap*），声明在这里是为了属性表能引用它。
@@ -231,6 +232,12 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* crumb = dynamic_cast<Breadcrumb*>(view.get());
     if (crumb == nullptr) return false;
     crumb->onSearch = handler;
+  } else if (name == "on_drag_start") {
+    // 按住列表行拖出控件：回调返回要交给系统的磁盘路径列表（空列表表示
+    // 这次不拖）。只有 RecyclerView 有「行」这个概念。
+    auto* list = dynamic_cast<RecyclerView*>(view.get());
+    if (list == nullptr) return false;
+    list->onDragStart = wrapDragPathSource(fn);
   } else if (name == "on_activate") {
     // 「双击 / 回车打开」——与 on_select 分开：选择是移动光标，激活是执行。
     // 合成一个回调时，脚本没法让「点一下只高亮，双击才打开」。
@@ -747,6 +754,8 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_back"),
     AIPY_UI_HANDLER_PROP("on_search"),
     AIPY_UI_HANDLER_PROP("on_activate"),
+    // 列表行拖出（包内条目拖到资源管理器自动解压）：回调返回路径列表。
+    AIPY_UI_HANDLER_PROP("on_drag_start"),
     // 树专属：一行第一次被展开时通知一次（懒加载子项）。
     AIPY_UI_HANDLER_PROP("on_expand"),
     // 列表的数据源与回收（RecyclerView 的 onBindViewHolder / onViewRecycled）。
@@ -1028,6 +1037,12 @@ Value editorResetHighlight(const Value& self, const Value* args, int count) {
   return Value(editor->resetHighlight(args[0].toString()));
 }
 
+Value editorLoadLanguage(const Value& self, const Value* args, int count) {
+  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  if (editor == nullptr || count < 1) return Value(false);
+  return Value(editor->loadLanguageFile(args[0].toString()));
+}
+
 const MethodEntry kViewMethods[] = {
     {"add", &viewAdd},
     {"remove", &viewRemove},
@@ -1066,6 +1081,7 @@ const MethodEntry kViewMethods[] = {
     {"set_highlight", &editorSetHighlight},
     {"get_highlight", &editorGetHighlight},
     {"reset_highlight", &editorResetHighlight},
+    {"load_language", &editorLoadLanguage},
     // 看图控件专属：像素读数与两个动作。`zoom` / `rotation` / `fit` 走属性表
     // （它们有「值」的语义，脚本会读回来判断状态），这三个是纯动作/查询。
     {"mouse_pixel", &photoMousePixel},
@@ -1998,6 +2014,27 @@ RowRecycler wrapRowRecycler(const Value& fn) {
   if (!isCallable(fn)) return RowRecycler();
   return [fn](const ViewPtr& view, int index) {
     callScript(fn, {wrapView(view), Value(static_cast<long long>(index))});
+  };
+}
+
+// 拖拽起点：`(row) → 路径列表`。返回单个字符串也收（只拖一项时更顺手），
+// 空值/空列表表示不拖。路径必须是磁盘上真实存在的绝对路径——OLE 的
+// CF_HDROP 只认这个。
+DragPathSource wrapDragPathSource(const Value& fn) {
+  if (!isCallable(fn)) return DragPathSource();
+  return [fn](int row) {
+    const Value produced = callScript(fn, {Value(static_cast<long long>(row))});
+    std::vector<std::string> paths;
+    if (produced.type() == Value::Type::kList) {
+      for (const Value& item : produced.asList()) {
+        const std::string path = item.toString();
+        if (!path.empty()) paths.push_back(path);
+      }
+    } else if (produced.type() == Value::Type::kString) {
+      const std::string path = produced.toString();
+      if (!path.empty()) paths.push_back(path);
+    }
+    return paths;
   };
 }
 

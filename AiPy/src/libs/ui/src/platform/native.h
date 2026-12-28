@@ -151,6 +151,10 @@ int64_t monotonicMillis();
 // 打什么。`height` 用来告诉输入法「这一行别挡住」。
 void setImeCaret(void* handle, int x, int y, int height);
 
+// 发起一次系统文件拖拽（OLE `DoDragDrop` + `CF_HDROP`），阻塞到用户松手。
+// paths 是 UTF-8 绝对路径（必须已经在磁盘上）。返回是否正常发起并结束。
+bool startFileDrag(void* windowHandle, const std::vector<std::string>& paths);
+
 // ── 剪贴板 ──
 //
 // 文本是 UTF-8（脚本与 VM 里唯一的编码），平台层自己转成系统要的 UTF-16。
@@ -265,6 +269,8 @@ void destroyPlatformIcon(void* icon);
 // 内存（几百 KB）并暴露「资源区在文件哪个偏移」这种格式细节给脚本层。
 // 一次读、缓存住，是这里该做的事。
 bool readSelfImage(std::vector<std::uint8_t>* out);
+// 读取磁盘文本文件（UTF-8），供语言配置等外部数据使用。
+bool readTextFile(const std::string& path, std::string* out);
 
 }  // namespace native
 }  // namespace ui

@@ -40,10 +40,13 @@
 - 模型配置页支持从本机 `opencode.json` 自动导入 Provider/模型、手动增删改
   LLM Provider 与模型、设为当前模型、测试连接，并持久化到
   `%APPDATA%\AgentClient\models.json`
-- 聊天输入接入真实 Codex `app-server --stdio`（JSON-RPC 协议）：已有会话走
-  `thread/resume` 并继承该 thread 原有 `modelProvider`，新会话走 `thread/start`；
-  使用项目根目录作为 cwd，通过 `-c` 覆盖注入当前模型/Provider/Base URL/Token，
-  不修改本机 `config.toml`、不生成临时 profile；运行结束/停止/退出时清理 `runs`
+- 聊天输入接入真实 Codex `app-server --stdio`（JSON-RPC 协议）：应用启动即建立
+  常驻连接，连续消息复用同一个子进程；模型/Provider 或项目目录变化时自动重连；
+  已有会话走 `thread/resume` 并继承该 thread 原有 `modelProvider`，新会话走
+  `thread/start`；使用项目根目录作为 cwd，通过 `-c` 覆盖注入当前模型/Provider/
+  Base URL/Token，不修改本机 `config.toml`、不生成临时 profile；停止回合发送
+  `turn/interrupt` 而不结束常驻进程，模型连接测试仍使用一次性临时进程；退出时
+  终止常驻连接并清理 `runs`
 - 应用 logo 与 `agentclient.ico` 统一为主题蓝 `#2E7CF6`；仅保留用户头像位图，
   未使用的 AI 头像资源已删除
 - 所有功能图标使用 SVG 矢量图；右上角最小化/最大化/关闭与设置按钮使用
@@ -124,6 +127,10 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 - 选择当前模型后，聊天运行通过 `codex -c ... app-server --stdio` 的 `-c` 覆盖
   注入 Provider 名称、Base URL、wire API、Bearer Token 与模型；不改本机配置、
   不写临时 profile，`runs/` 目录在运行结束/停止/退出后清理
+- 聊天连接在 AgentClient 启动时建立并保持常驻：连续消息复用同一子进程，只按
+  会话切换 `thread/resume` / `thread/start`；模型、Provider、Base URL/Token 或
+  项目目录变化时重建连接；停止当前回合通过 `turn/interrupt` 中断而不杀死进程；
+  模型连接测试使用独立的短生命周期进程，避免打断聊天连接；退出时终止常驻连接
 - 已有 Codex 会话通过 `thread/resume` 恢复上下文，`modelProvider` 必须沿用该
   thread 原有的 provider（`session_meta.model_provider`），否则 Codex app-server
   会返回 `-32600 Cannot change this thread's model provider on resume`；模型本身

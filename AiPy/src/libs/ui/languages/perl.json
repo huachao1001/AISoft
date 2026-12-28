@@ -1,0 +1,134 @@
+{
+  "id": "perl",
+  "name": "Perl",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:my|our|local|sub|if|elsif|else|unless|while|until|for|foreach|do|last|next|redo|goto|return|package|use|no|require|BEGIN|END|eval|die|warn)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:SCALAR|ARRAY|HASH|CODE|GLOB|REF)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:print|printf|say|open|close|read|write|chomp|chop|length|substr|index|split|join|sort|reverse|push|pop|shift|unshift|keys|values|each|exists|delete|map|grep|defined|undef|ref|scalar|bless)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:undef)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "my",
+    "our",
+    "local",
+    "sub",
+    "if",
+    "elsif",
+    "else",
+    "unless",
+    "while",
+    "until",
+    "for",
+    "foreach",
+    "do",
+    "last",
+    "next",
+    "redo",
+    "goto",
+    "return",
+    "package",
+    "use",
+    "no",
+    "require",
+    "BEGIN",
+    "END",
+    "eval",
+    "die",
+    "warn"
+  ],
+  "types": [
+    "SCALAR",
+    "ARRAY",
+    "HASH",
+    "CODE",
+    "GLOB",
+    "REF"
+  ],
+  "builtins": [
+    "print",
+    "printf",
+    "say",
+    "open",
+    "close",
+    "read",
+    "write",
+    "chomp",
+    "chop",
+    "length",
+    "substr",
+    "index",
+    "split",
+    "join",
+    "sort",
+    "reverse",
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "keys",
+    "values",
+    "each",
+    "exists",
+    "delete",
+    "map",
+    "grep",
+    "defined",
+    "undef",
+    "ref",
+    "scalar",
+    "bless"
+  ],
+  "constants": [
+    "undef"
+  ],
+  "line_comments": [
+    "#"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

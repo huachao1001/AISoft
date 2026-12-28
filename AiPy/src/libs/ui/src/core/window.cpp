@@ -177,6 +177,10 @@ bool Window::wantsPointer(int windowX, int windowY) {
   return content_->wantsPointer(windowX, windowY);
 }
 
+bool Window::hasArmedDrag() const {
+  return content_ && content_->treeHasArmedDrag();
+}
+
 // ── 浮层 ──
 
 void Window::setOverlay(View* overlay) {

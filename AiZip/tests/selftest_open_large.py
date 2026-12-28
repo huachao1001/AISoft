@@ -12,7 +12,8 @@
 import os.path
 
 import src.main as main_module
-from src.kernelapi import Kernel
+from src.core.kernelapi import Kernel
+from src.ui.shared import LARGE_FILE_BYTES
 
 
 def write_bytes(path, count):
@@ -43,7 +44,7 @@ def build_fixture(root):
         os.makedirs(src)
     write_bytes(os.path.join(src, "small.txt"), 1024)
     # 刚好越过 1MB。
-    write_bytes(os.path.join(src, "big.txt"), main_module.LARGE_FILE_BYTES + 1024)
+    write_bytes(os.path.join(src, "big.txt"), LARGE_FILE_BYTES + 1024)
 
     kernel = Kernel("")
     archive = os.path.join(root, "sizes.7z")
@@ -155,7 +156,7 @@ def main():
     # 解压是同步跑的，`process_messages` 是进度条唯一能动的通道。漏掉它时
     # 进度框是一张卡死的图片：功能「存在」但不报错、完全没用。这条断言
     # 必须落在**产品那个 `update`** 上——换成桩自己调一下就只是验桩。
-    import src.dialogs as dialogs
+    import src.ui.dialogs as dialogs
     real_progress = dialogs.ProgressDialog(app)
     real_progress.action = "正在打开"
     pump = PumpSpy()

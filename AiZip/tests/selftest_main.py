@@ -7,8 +7,8 @@
 import os.path
 import ui
 
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 import src.main as main_module
 
@@ -241,7 +241,7 @@ def main():
     check("file activate stays at root", app.current_dir, "")
     # 解压按**包内原始路径**落盘（含剥掉的那个公共顶层目录），所以磁盘
     # 路径要带 `top_prefix`——少拼这一段的症状正是「解压后找不到文件」。
-    import src.mirror as mirror_module
+    import src.archive.mirror as mirror_module
     preview = mirror_module.preview_dir_for(app.archive_path)
     disk = os.path.join(preview,
                         (app.top_prefix + "notes.txt").replace("/", "\\"))

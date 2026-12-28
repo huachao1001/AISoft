@@ -15,7 +15,9 @@
 import os.path
 
 import src.main as main_module
-from src.kernelapi import Kernel
+import src.ui.shared as shared
+from src.core.kernelapi import Kernel
+from src.system.startup import perform_pending
 
 # 夹具是被造出来的压缩包副本，改名就能验「不看后缀」。
 RENAMED = ("pack_noext", "pack_wrong.txt", "pack.dat", "pack.png")
@@ -79,7 +81,7 @@ def dialog_visible(app):
     """有弹窗挂着吗。独立窗口与 overlay 两种都要算。"""
     if app.dialog_host.visible:
         return True
-    return main_module.DIALOG_WINDOW["win"] is not None
+    return shared.DIALOG_WINDOW["win"] is not None
 
 
 def run_once(app, path):
@@ -90,7 +92,7 @@ def run_once(app, path):
     app.pending_action = ""
     app.pending_paths = [path]
     app.pending_explicit = False
-    main_module.perform_pending(app)
+    perform_pending(app)
     opened = app.archive is not None
     shown = dialog_visible(app)
     if shown:

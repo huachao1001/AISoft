@@ -6,7 +6,7 @@
 此处」对某个常见格式不出现，用户只会觉得「这个程序有时不认我的文件」。
 """
 
-import src.launch as launch
+import src.core.launch as launch
 
 
 def check(label, got, want):

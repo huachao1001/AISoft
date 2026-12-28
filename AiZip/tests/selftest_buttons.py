@@ -16,8 +16,8 @@ import os.path
 import ui
 
 import src.main as main_module
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 
 def write_text(path, text):

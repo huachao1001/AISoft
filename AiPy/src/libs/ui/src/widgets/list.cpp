@@ -14,9 +14,11 @@
 // 使用者得在「列表的行」与「列表的项」之间来回翻译。轴向是属性，词表不变。
 #include "aipy/ui/ui.h"
 #include "core/view_kit.h"
+#include "platform/native.h"
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace aipy {
 namespace ui {
@@ -574,12 +576,22 @@ bool RecyclerView::dispatchMouseDown(int windowX, int windowY) {
   const int row = rowAt(windowX, windowY);
   pressedRow_ = row;
   pressed = true;
+  // 记下起点：后面若移动超过阈值就转成往外拖，否则仍按普通点击处理。
+  if (row >= 0 && onDragStart) {
+    dragArmed_ = true;
+    dragRow_ = row;
+    dragStartX_ = windowX;
+    dragStartY_ = windowY;
+  }
   onRowPressed(row, windowX, windowY);
   invalidate();
   return true;
 }
 
 bool RecyclerView::dispatchMouseUp(int windowX, int windowY) {
+  // 一次按下以抬起结束，无论有没有转成拖拽都要撤掉待命状态。
+  dragArmed_ = false;
+  dragRow_ = -1;
   // 松开时先问「是不是在结束一次滚动条拖动」。
   const bool wasDragging = scrollBarMouseUp();
   bool handled = View::dispatchMouseUp(windowX, windowY);
@@ -663,6 +675,37 @@ bool RecyclerView::dispatchKey(const std::string& key) {
 // ── 悬停 ──
 
 void RecyclerView::dispatchMouseMove(int windowX, int windowY) {
+  // 按下某行后移动够远：转成往外拖。
+  //
+  // 阈值与系统拖动判定同一量级（约 4 个设计像素），点一下不会误触发。
+  // 交给系统之后本次按下即告结束——拖拽期间鼠标由系统接管，我们收不到
+  // 后续事件，所以待命状态必须清掉，免得松手时又走一遍抬起逻辑。
+  if (dragArmed_) {
+    const int threshold = (std::max)(2, scale(4));
+    const int dx = windowX - dragStartX_;
+    const int dy = windowY - dragStartY_;
+    if (dx * dx + dy * dy >= threshold * threshold) {
+      const int row = dragRow_;
+      dragArmed_ = false;
+      dragRow_ = -1;
+      pressedRow_ = -1;
+      pressed = false;
+      // 拖之前先让这一行成为选中项：脚本回调读 `selected` 时不能还是旧的。
+      const int item = binderIndex(row);
+      if (selected != item) {
+        selected = item;
+        ensureSelectedVisible();
+        if (onSelect) onSelect(Value(static_cast<long long>(selected)));
+      }
+      std::vector<std::string> paths;
+      if (onDragStart) paths = onDragStart(row);
+      if (!paths.empty() && window() != nullptr) {
+        native::startFileDrag(window()->nativeHandle(), paths);
+      }
+      invalidate();
+      return;
+    }
+  }
   // 交给 `ScrollView`：滚动条的显隐、滑块加粗、拖拽都在那一层（见那里的
   // 注释——子类若调 `View::` 会整条跳过，症状是「列表有滚动条、树没有」）。
   ScrollView::dispatchMouseMove(windowX, windowY);
@@ -685,6 +728,14 @@ void RecyclerView::dispatchMouseLeave() {
   ScrollView::dispatchMouseLeave();
   if (hoverRow_ >= 0) {
     hoverRow_ = -1;
+    invalidate();
+  }
+}
+
+void RecyclerView::cancelGesture() {
+  if (dragArmed_) {
+    dragArmed_ = false;
+    dragRow_ = -1;
     invalidate();
   }
 }

@@ -1,0 +1,136 @@
+{
+  "id": "lua",
+  "name": "Lua",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\-\\-.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "\\-\\-\\[\\[",
+      "end": "\\]\\]",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:and|break|do|else|elseif|end|false|for|function|goto|if|in|local|nil|not|or|repeat|return|then|true|until|while)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:table|string|number|boolean|function|thread|userdata|nil)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:print|pairs|ipairs|pcall|xpcall|require|tonumber|tostring|type|setmetatable|getmetatable|rawget|rawset|rawlen|select|next|error|assert|table|math|io|os|coroutine)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|nil)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "and",
+    "break",
+    "do",
+    "else",
+    "elseif",
+    "end",
+    "false",
+    "for",
+    "function",
+    "goto",
+    "if",
+    "in",
+    "local",
+    "nil",
+    "not",
+    "or",
+    "repeat",
+    "return",
+    "then",
+    "true",
+    "until",
+    "while"
+  ],
+  "types": [
+    "table",
+    "string",
+    "number",
+    "boolean",
+    "function",
+    "thread",
+    "userdata",
+    "nil"
+  ],
+  "builtins": [
+    "print",
+    "pairs",
+    "ipairs",
+    "pcall",
+    "xpcall",
+    "require",
+    "tonumber",
+    "tostring",
+    "type",
+    "setmetatable",
+    "getmetatable",
+    "rawget",
+    "rawset",
+    "rawlen",
+    "select",
+    "next",
+    "error",
+    "assert",
+    "table",
+    "math",
+    "io",
+    "os",
+    "coroutine"
+  ],
+  "constants": [
+    "true",
+    "false",
+    "nil"
+  ],
+  "line_comments": [
+    "--"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "block_comments": [
+    [
+      "--[[",
+      "]]"
+    ]
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

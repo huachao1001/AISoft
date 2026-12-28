@@ -568,6 +568,12 @@ using RowBinder =
     std::function<void(const ViewPtr& view, int index, const Value& item)>;
 using RowRecycler = std::function<void(const ViewPtr& view, int index)>;
 
+// 拖拽起点回调：参数是被按下的行号，返回要交给系统的磁盘路径列表。
+// 空列表表示这次不拖（例如选中的是加密包但用户没给密码）。
+// 与 `Handler` 分开是因为它必须带返回值——`void(const Value&)` 表达不了
+// 「拖出去的是什么」。
+using DragPathSource = std::function<std::vector<std::string>(int row)>;
+
 // ── Painter：脚本自定义绘制的入口 ──
 //
 // 包一层而不是把绘制方法挂到 View 上：两条属性表会撞名字（都有 width），
@@ -729,6 +735,15 @@ class View : public std::enable_shared_from_this<View> {
   // `dispatchMouseDown` 数次数：双击的判据（时间 + 距离）是系统的专业，
   // 自己数会在不同 DPI 与鼠标速度下与系统不一致。
   virtual bool dispatchDoubleClick(int windowX, int windowY);
+  // 本视图是否处于「按下、等移动过阈值才开始拖出」的状态。
+  //
+  // 窗口层在指针移出客户区时仍要把这次 move 送进来：用户快速一甩把文件拖出
+  // 窗口时，第一次 move 很可能已经落在客户区外；不送进来阈值就永远判不到，
+  // 表现就是「拖不出去」。
+  virtual bool hasArmedDrag() const { return false; }
+  // 整棵子树里有没有等待拖出的视图。窗口层在指针移出客户区时问它。
+  bool treeHasArmedDrag() const;
+
   // 指针离开本视图。virtual 是给滚动容器的：滚动条要延时隐藏（见 ScrollView）。
   virtual void dispatchMouseLeave();
   // 指针离开窗口时打断进行中的手势（输入框的拖选、滑块的拖动）。
@@ -2193,6 +2208,10 @@ class RecyclerView : public ScrollView {
   bool dispatchDoubleClick(int windowX, int windowY) override;
   void dispatchMouseMove(int windowX, int windowY) override;
   void dispatchMouseLeave() override;
+  // 指针离开窗口/被抢走捕获时清掉「按下等拖出」的待命状态，否则下一次
+  // 移动会莫名其妙开始拖出上一次按下的那一行。
+  void cancelGesture() override;
+  bool hasArmedDrag() const override { return dragArmed_; }
   bool dispatchKey(const std::string& key) override;
   // 子视图（项视图）的位置含滚动量，所以滚动时必须重排，不能只重画。
   void onScrollChanged() override;
@@ -2237,6 +2256,11 @@ class RecyclerView : public ScrollView {
   int rowGap = 0;
   Handler onSelect;
   Handler onActivate;
+  // 按住某一行并拖出控件：参数是被按下的行号（与 `onRowPressed` 同一套
+  // 下标）。回调返回磁盘路径列表；库随后交给系统 OLE 拖拽。
+  //
+  // 只在确实移动超过阈值后才触发，点一下不会误拖。
+  DragPathSource onDragStart;
   // 一行**第一次**被展开时调一次：`(items 下标)`。
   //
   // 为什么需要它：树的 `items` 只是「缩进 + 名字」，库不知道 `C:\Users\me`
@@ -2386,6 +2410,11 @@ class RecyclerView : public ScrollView {
   // 选中项移动一格（键盘用）。
   void moveSelection(int next);
   int pressedRow_ = -1;
+  // 按下某行后记下起点，移动超过阈值才转成往外拖。
+  bool dragArmed_ = false;
+  int dragRow_ = -1;
+  int dragStartX_ = 0;
+  int dragStartY_ = 0;
   // 指针所在项（悬停药丸用）。空池子里没有意义，所以只在有项时更新。
   int hoverRow_ = -1;
   // 这一帧真正铺了选中色的可见行号（-1 = 没有）。见 `selectedRowPainted()`。
@@ -2998,6 +3027,8 @@ class CodeEditor : public View {
   bool setHighlight(const std::string& lang, const Value& rules);
   Value getHighlight(const std::string& lang) const;
   bool resetHighlight(const std::string& lang);
+  // 从 JSON 配置文件加载/覆盖一种语言（正则规则 + 颜色）。
+  bool loadLanguageFile(const std::string& path);
   // 诊断用：当前高亮片段列表，每项 [start, end, kind]（原文 UTF-8 字节下标）。
   Value highlightSpans() const;
   // 内置与自定义语言名列表。
@@ -3232,6 +3263,8 @@ class Window : public std::enable_shared_from_this<Window> {
   Hit hitTest(int windowX, int windowY);
   ViewPtr hitView(int windowX, int windowY);
   bool wantsPointer(int windowX, int windowY);
+  // 子树里有没有等待移动阈值才开始拖出的视图（平台层移出客户区时问）。
+  bool hasArmedDrag() const;
   void mouseDown(int windowX, int windowY, bool shift = false);
   void mouseUp(int windowX, int windowY);
   void mouseMove(int windowX, int windowY);

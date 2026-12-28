@@ -10,11 +10,12 @@ import os.path
 
 import ui
 
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 import src.main as main_module
-import src.dialogs as dialogs
+import src.ui.dialogs as dialogs
+import src.ui.shared as shared
 
 
 def write_text(path, text):
@@ -114,7 +115,7 @@ def main():
     # 默认已经改成独立窗口，而这里要断言的恰恰是「遮罩只盖内容区、卡片在
     # 内容区居中」——那些只有 overlay 才成立。独立窗口那条路由
     # check_modal_window_mode 单独验。
-    main_module.DIALOG_AS_WINDOW["on"] = False
+    shared.DIALOG_AS_WINDOW["on"] = False
 
     print("── 压缩对话框 ──")
     app.ensure_dialogs()
@@ -284,8 +285,8 @@ def check_compress_cancel(app, root, src):
     if os.path.exists(target):
         os.remove(target)
 
-    main_module.DIALOG_AS_WINDOW["on"] = True
-    original = main_module.DIALOG_WINDOW["win"]
+    shared.DIALOG_AS_WINDOW["on"] = True
+    original = shared.DIALOG_WINDOW["win"]
     spec = {}
     spec["target"] = target
     spec["sources"] = [big]
@@ -307,20 +308,20 @@ def check_compress_cancel(app, root, src):
         check("cancel status text", status_text, "已取消压缩")
         check("cancel removed unfinished file", os.path.exists(target), False)
         # 取消提示框里不能出现「失败」两个字——那是用户报错的原句。
-        opened = main_module.DIALOG_WINDOW["win"]
+        opened = shared.DIALOG_WINDOW["win"]
         if opened is not None:
             text = app.message_dialog.message.text
             print("     message:", text)
             check("cancel message has no failure word",
                   text.find("失败") < 0, True)
             app.message_dialog.on_ok(None)
-        check("cancel dialog closed", main_module.dialog_open(app), False)
+        check("cancel dialog closed", shared.dialog_open(app), False)
     finally:
         CANCEL_PROBE["armed"] = False
         CANCEL_PROBE["app"] = None
-        main_module.DIALOG_WINDOW["win"] = original
-        main_module.DIALOG_WINDOW["app"] = None
-        main_module.DIALOG_WINDOW["on_close"] = None
+        shared.DIALOG_WINDOW["win"] = original
+        shared.DIALOG_WINDOW["app"] = None
+        shared.DIALOG_WINDOW["on_close"] = None
         app.hide_dialog()
 
 
@@ -337,7 +338,7 @@ def arm_cancel_click(event):
     app = CANCEL_PROBE["app"]
     if app is None or not CANCEL_PROBE["armed"]:
         return
-    win = main_module.DIALOG_WINDOW["win"]
+    win = shared.DIALOG_WINDOW["win"]
     if win is None or CANCEL_PROBE["clicked"]:
         app.win.after(60, arm_cancel_click)
         return
@@ -413,22 +414,22 @@ def check_modal_window_mode(app):
     前三条都不会让测试红，只会让人以为卡死；最后一条是随机的访问违例。
     """
     print("── 独立窗口模式 ──")
-    main_module.DIALOG_AS_WINDOW["on"] = True
-    original = main_module.DIALOG_WINDOW["win"]
+    shared.DIALOG_AS_WINDOW["on"] = True
+    original = shared.DIALOG_WINDOW["win"]
     try:
         app.input_dialog.open("独立窗口", "", False, None)
-        win = main_module.DIALOG_WINDOW["win"]
+        win = shared.DIALOG_WINDOW["win"]
         check("dialog window created", win is not None, True)
         check("mask hidden in window mode",
               app.input_dialog.root.find("mask").visible, False)
         check("main window disabled while modal", app.win.enabled, False)
-        check("dialog_open sees window mode", main_module.dialog_open(app), True)
+        check("dialog_open sees window mode", shared.dialog_open(app), True)
 
         # 模拟用户点标题栏的 ×
-        main_module.dialog_window_closing(None)
-        check("window cleared after close", main_module.DIALOG_WINDOW["win"], None)
+        shared.dialog_window_closing(None)
+        check("window cleared after close", shared.DIALOG_WINDOW["win"], None)
         check("main window enabled again", app.win.enabled, True)
-        check("dialog_open false after close", main_module.dialog_open(app), False)
+        check("dialog_open false after close", shared.dialog_open(app), False)
 
         # ── 点「确定」：在派发内部销毁窗口 ──
         # 崩溃取决于内存有没有被复用，单次通过说明不了什么，所以来回十轮。
@@ -436,7 +437,7 @@ def check_modal_window_mode(app):
         for i in range(10):
             got = {}
             app.input_dialog.open("确定", "v" + str(i), False, make_recorder(got))
-            win = main_module.DIALOG_WINDOW["win"]
+            win = shared.DIALOG_WINDOW["win"]
             if win is None:
                 survived = False
                 break
@@ -449,7 +450,7 @@ def check_modal_window_mode(app):
             if got.get("value") != "v" + str(i):
                 survived = False
                 break
-            if main_module.DIALOG_WINDOW["win"] is not None:
+            if shared.DIALOG_WINDOW["win"] is not None:
                 survived = False
                 break
         check("ten confirm cycles survived", survived, True)
@@ -460,10 +461,10 @@ def check_modal_window_mode(app):
         check("main dpi readable after cycles", app.win.dpi() > 0, True)
     finally:
         # 复位：后面的用例（以及同一进程里的下一次运行）仍按默认的 overlay 走。
-        main_module.DIALOG_AS_WINDOW["on"] = False
-        main_module.DIALOG_WINDOW["win"] = original
-        main_module.DIALOG_WINDOW["app"] = None
-        main_module.DIALOG_WINDOW["on_close"] = None
+        shared.DIALOG_AS_WINDOW["on"] = False
+        shared.DIALOG_WINDOW["win"] = original
+        shared.DIALOG_WINDOW["app"] = None
+        shared.DIALOG_WINDOW["on_close"] = None
         app.hide_dialog()
         # 遮罩在独立窗口那条路上被藏过，下一次 overlay 用例还要用它。
         mask = app.input_dialog.root.find("mask")

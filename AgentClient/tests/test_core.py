@@ -595,135 +595,130 @@ emit({"jsonrpc": "2.0", "id": init.get("id", 1),
 initialized = read_msg()
 if initialized is None:
     sys.exit(0)
-thread_req = read_msg()
-if thread_req is None:
-    sys.exit(0)
-thread_method = thread_req.get("method", "")
-thread_params = thread_req.get("params", {})
-if not isinstance(thread_params, dict):
-    thread_params = {}
-thread_id = str(thread_params.get("threadId", "") or "fake-new-thread")
-if mode == "fail":
-    thread_id = "thread-fail"
-if mode == "resume_error":
-    emit({"jsonrpc": "2.0", "method": "thread/started",
-          "params": {"thread": {"id": thread_id}}})
-    emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
-          "error": {"code": -32600, "message": "Cannot change this thread's "
-                   "model provider from `custom` to `ls-token` on resume. "
-                   "(code -32600)"}})
-    time.sleep(0.3)
-    sys.exit(0)
-emit({"jsonrpc": "2.0", "method": "thread/started",
-      "params": {"thread": {"id": thread_id}}})
-emit({"jsonrpc": "2.0", "id": thread_req.get("id", 2),
-      "result": {"thread": {"id": thread_id}}})
-turn_req = read_msg()
-if turn_req is None:
-    sys.exit(0)
-turn_params = turn_req.get("params", {})
-if not isinstance(turn_params, dict):
-    turn_params = {}
-prompt = ""
-inputs = turn_params.get("input", [])
-if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
-    prompt = str(inputs[0].get("text", ""))
-run_mode = "slow" if "FAKE_SLOW_STOP" in prompt else mode
-entry = {
-    "pid": os.getpid(),
-    "mode": run_mode,
-    "cwd": os.getcwd(),
-    "codex_home": codex_home,
-    "args": args,
-    "overrides": overrides,
-    "thread_method": thread_method,
-    "thread_params": thread_params,
-    "turn_params": turn_params,
-    "prompt": prompt.strip(),
-}
-log_entry(entry)
-if mode == "fail":
-    emit({"jsonrpc": "2.0", "method": "warning",
-          "params": {"message": "bad key sk-client-secret-123"}})
-    emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
-          "error": {"code": -32000,
-                    "message": "401 unauthorized sk-client-secret-123"}})
-    time.sleep(0.3)
-    sys.exit(2)
-emit({"jsonrpc": "2.0", "method": "turn/started",
-      "params": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
-emit({"jsonrpc": "2.0", "id": turn_req.get("id", 3),
-      "result": {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}})
-if run_mode == "slow":
-    stopped = []
-    def watch():
+thread_method = ""
+thread_params = {}
+turn_seq = 0
+while True:
+    req = read_msg()
+    if req is None:
+        break
+    method = req.get("method", "")
+    rid = req.get("id", None)
+    params = req.get("params", {})
+    if not isinstance(params, dict):
+        params = {}
+    if method == "thread/start" or method == "thread/resume":
+        thread_method = method
+        thread_params = params
+        thread_id = str(params.get("threadId", "") or "fake-new-thread")
+        if mode == "fail":
+            thread_id = "thread-fail"
+        if mode == "resume_error" and method == "thread/resume":
+            emit({"jsonrpc": "2.0", "method": "thread/started",
+                  "params": {"thread": {"id": thread_id}}})
+            emit({"jsonrpc": "2.0", "id": rid,
+                  "error": {"code": -32600,
+                            "message": "Cannot change this thread's "
+                                       "model provider from `custom` to "
+                                       "`ls-token` on resume. "
+                                       "(code -32600)"}})
+            continue
+        emit({"jsonrpc": "2.0", "method": "thread/started",
+              "params": {"thread": {"id": thread_id}}})
+        emit({"jsonrpc": "2.0", "id": rid,
+              "result": {"thread": {"id": thread_id}}})
+        continue
+    if method != "turn/start":
+        continue
+    turn_seq = turn_seq + 1
+    turn_id = "turn-" + str(turn_seq)
+    turn_params = params
+    prompt = ""
+    inputs = turn_params.get("input", [])
+    if isinstance(inputs, list) and len(inputs) > 0 and isinstance(inputs[0], dict):
+        prompt = str(inputs[0].get("text", ""))
+    run_mode = "slow" if "FAKE_SLOW_STOP" in prompt else mode
+    entry = {
+        "pid": os.getpid(),
+        "mode": run_mode,
+        "cwd": os.getcwd(),
+        "codex_home": codex_home,
+        "args": args,
+        "overrides": overrides,
+        "thread_method": thread_method,
+        "thread_params": thread_params,
+        "turn_params": turn_params,
+        "prompt": prompt.strip(),
+    }
+    log_entry(entry)
+    if mode == "fail":
+        emit({"jsonrpc": "2.0", "method": "warning",
+              "params": {"message": "bad key sk-client-secret-123"}})
+        emit({"jsonrpc": "2.0", "id": rid,
+              "error": {"code": -32000,
+                        "message": "401 unauthorized sk-client-secret-123"}})
+        continue
+    emit({"jsonrpc": "2.0", "method": "turn/started",
+          "params": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+    emit({"jsonrpc": "2.0", "id": rid,
+          "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
+    if run_mode == "slow":
         while True:
             msg = read_msg()
             if msg is None:
-                return
+                sys.exit(0)
             if msg.get("method") == "turn/interrupt":
-                stopped.append(True)
                 emit({"jsonrpc": "2.0", "method": "turn/completed",
-                      "params": {"turn": {"id": "turn-1",
+                      "params": {"turn": {"id": turn_id,
                                           "status": "interrupted",
                                           "items": []}}})
-                return
-    thread = threading.Thread(target=watch)
-    thread.daemon = True
-    thread.start()
-    deadline = time.time() + 30
-    while len(stopped) == 0 and time.time() < deadline:
-        time.sleep(0.05)
-    sys.exit(0)
-if mode == "approval":
-    emit({"jsonrpc": "2.0", "id": "srv-1",
-          "method": "execCommandApproval", "params": {}})
-    emit({"jsonrpc": "2.0", "id": 42,
-          "method": "item/commandExecution/requestApproval", "params": {}})
-    emit({"jsonrpc": "2.0", "id": "srv-3",
-          "method": "item/permissions/requestApproval", "params": {}})
-    emit({"jsonrpc": "2.0", "id": "srv-4",
-          "method": "unknown/method", "params": {}})
-    replies = []
-    for _ in range(4):
-        replies.append(read_msg())
-    log_entry({"approval_responses": replies})
-answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
-first = answer
-rest = ""
-if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
-    cut = len(answer) // 2
-    first = answer[:cut]
-    rest = answer[cut:]
-emit({"jsonrpc": "2.0", "method": "item/started",
-      "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
-emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-      "params": {"itemId": "i1", "delta": first}})
-if rest != "":
-    time.sleep(0.9)
-    emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-          "params": {"itemId": "i1", "delta": rest}})
-emit({"jsonrpc": "2.0", "method": "item/completed",
-      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
-emit({"jsonrpc": "2.0", "method": "item/completed",
-      "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
-if answer != "OK":
+                break
+        continue
+    if mode == "approval":
+        emit({"jsonrpc": "2.0", "id": "srv-1",
+              "method": "execCommandApproval", "params": {}})
+        emit({"jsonrpc": "2.0", "id": 42,
+              "method": "item/commandExecution/requestApproval", "params": {}})
+        emit({"jsonrpc": "2.0", "id": "srv-3",
+              "method": "item/permissions/requestApproval", "params": {}})
+        emit({"jsonrpc": "2.0", "id": "srv-4",
+              "method": "unknown/method", "params": {}})
+        replies = []
+        for _ in range(4):
+            replies.append(read_msg())
+        log_entry({"approval_responses": replies})
+    answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
+    first = answer
+    rest = ""
+    if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
+        cut = len(answer) // 2
+        first = answer[:cut]
+        rest = answer[cut:]
     emit({"jsonrpc": "2.0", "method": "item/started",
-          "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+          "params": {"item": {"id": "i1", "type": "agentMessage", "text": ""}}})
     emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
-          "params": {"itemId": "i2", "delta": "world"}})
+          "params": {"itemId": "i1", "delta": first}})
+    if rest != "":
+        time.sleep(0.9)
+        emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+              "params": {"itemId": "i1", "delta": rest}})
     emit({"jsonrpc": "2.0", "method": "item/completed",
-          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+          "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
     emit({"jsonrpc": "2.0", "method": "item/completed",
-          "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
-emit({"jsonrpc": "2.0", "method": "warning",
-      "params": {"message": "warn-one"}})
-emit({"jsonrpc": "2.0", "method": "turn/completed",
-      "params": {"turn": {"id": "turn-1", "status": "completed", "items": []}}})
-while True:
-    msg = read_msg()
-    if msg is None:
-        break
+          "params": {"item": {"id": "i1", "type": "agentMessage", "text": answer}}})
+    if answer != "OK":
+        emit({"jsonrpc": "2.0", "method": "item/started",
+              "params": {"item": {"id": "i2", "type": "agentMessage", "text": ""}}})
+        emit({"jsonrpc": "2.0", "method": "item/agentMessage/delta",
+              "params": {"itemId": "i2", "delta": "world"}})
+        emit({"jsonrpc": "2.0", "method": "item/completed",
+              "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+        emit({"jsonrpc": "2.0", "method": "item/completed",
+              "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
+    emit({"jsonrpc": "2.0", "method": "warning",
+          "params": {"message": "warn-one"}})
+    emit({"jsonrpc": "2.0", "method": "turn/completed",
+          "params": {"turn": {"id": turn_id, "status": "completed", "items": []}}})
 sys.exit(0)
 '''
 
@@ -751,6 +746,10 @@ class CodexClientTests(unittest.TestCase):
         self.client = codex_data.CodexClient(self.codex_home, self.temp_dir)
 
     def tearDown(self):
+        try:
+            self.client.shutdown()
+        except Exception:
+            pass
         os.environ["PATH"] = self._old_path
         if self._old_mode is None:
             os.environ.pop("FAKE_CODEX_MODE", None)
@@ -1025,10 +1024,28 @@ class CodexClientTests(unittest.TestCase):
         self.assertTrue(run["finished"])
         self.assertTrue(run["cancelled"])
         self.assertFalse(os.path.isdir(run["dir"]))
-        deadline = time.time() + 8
-        while time.time() < deadline and self._pid_alive(child_pid):
-            time.sleep(0.1)
-        self.assertFalse(self._pid_alive(child_pid))
+        # 长连接：停止回合只发 turn/interrupt，不杀死常驻 app-server。
+        time.sleep(0.2)
+        self.assertTrue(self._pid_alive(child_pid))
+        self.assertIsNotNone(self.client.conn)
+        self.assertTrue(self.client.conn.get("proc").is_alive())
+
+    def test_persistent_connection_reused_across_runs(self):
+        choice = self._choice()
+        run1 = self.client.start_run(self.cwd, "FAKE_STREAM_PROMPT one", "",
+                                     choice, "run", "")
+        run1 = self._watch_run(run1)[0]
+        self.assertTrue(run1["finished"])
+        first_pid = run1["pid"]
+        self.assertTrue(self._pid_alive(first_pid))
+        run2 = self.client.start_run(self.cwd, "FAKE_STREAM_PROMPT two", "",
+                                     choice, "run", "")
+        run2 = self._watch_run(run2)[0]
+        self.assertTrue(run2["finished"])
+        self.assertEqual(run2["pid"], first_pid)
+        entries = self._wait_log_entries(2)
+        self.assertEqual(entries[0]["pid"], entries[1]["pid"])
+        self.assertEqual(self.client.conn.get("pid"), first_pid)
 
     def test_stop_run_force(self):
         run = self.client.start_run(self.cwd, "FAKE_SLOW_STOP", "", None,

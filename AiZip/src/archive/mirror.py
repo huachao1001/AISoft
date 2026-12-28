@@ -87,6 +87,24 @@ def preview_dir_for(archive_path):
     return os.path.join(root, "preview_" + str(digest))
 
 
+def is_stage_path(path):
+    """路径是否落在程序自己的 `.stage/` 临时目录里（编辑镜像或预览落地）。
+
+    ── 为什么需要它 ──
+    用户把刚拖出去的内容又拖回窗口时，那批文件其实是预览目录里的副本，
+    不是新文件。不滤掉的话会被当成「添加」塞回包里；源与目标还可能是同
+    一个文件。整个 `.stage/` 都是本程序生成的临时内容，一律不当外部来源。
+    """
+    root = stage_root()
+    if root == "":
+        return False
+    normalized = launch.lower(path.replace("\\", "/"))
+    prefix = launch.lower(root.replace("\\", "/"))
+    while prefix.endswith("/"):
+        prefix = prefix[:len(prefix) - 1]
+    return normalized == prefix or normalized.startswith(prefix + "/")
+
+
 class Mirror:
     """一个包的编辑镜像。
 

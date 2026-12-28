@@ -155,8 +155,9 @@ constexpr GUID kClsidGZip = MakeHandlerGuid(0xEF);
 constexpr GUID kClsidTar = MakeHandlerGuid(0xEE);
 constexpr GUID kClsidIso = MakeHandlerGuid(0xE7);
 constexpr GUID kClsidWim = MakeHandlerGuid(0xE6);
+// 不包含 DMG：macOS 的安装包（.dmg）不该被 Windows 解压工具默认打开；
+// 它按内容也能命中 DmgHandler，所以必须从尝试列表里整个拿掉。
 constexpr GUID kClsidUdf = MakeHandlerGuid(0xE0);
-constexpr GUID kClsidDmg = MakeHandlerGuid(0xE4);
 constexpr GUID kClsidCpio = MakeHandlerGuid(0xED);
 constexpr GUID kClsidRpm = MakeHandlerGuid(0xEB);
 constexpr GUID kClsidAr = MakeHandlerGuid(0xEC);
@@ -177,7 +178,7 @@ constexpr GUID kAllHandlers[] = {
     kClsid7z,   kClsidZip,  kClsidRar,  kClsidRar5, kClsidTar,  kClsidGZip,
     kClsidBZip2, kClsidXz,  kClsidZstd, kClsidLzma, kClsidPpmd, kClsidCab,
     kClsidIso,  kClsidUdf,  kClsidWim,  kClsidLzh,  kClsidArj,  kClsidZ,
-    kClsidNsis, kClsidChm,  kClsidCpio, kClsidRpm,  kClsidAr,   kClsidDmg,
+    kClsidNsis, kClsidChm,  kClsidCpio, kClsidRpm,  kClsidAr,
     kClsidBase64, kClsidSplit, kClsidVhd, kClsidVhdx, kClsidQcow, kClsidVdi,
     kClsidVmdk,
 };

@@ -26,14 +26,28 @@ class ArchiveOpsMixin:
         一遍的话，一个 1GB 的包改个名字要等三次压缩。记账让这些操作都是
         瞬时的，代价集中在导出那一刻。
         """
+        import src.archive.mirror as mirror_module
+        external = []
+        for item in paths:
+            if not mirror_module.is_stage_path(item):
+                external.append(item)
+        if len(external) == 0:
+            self.set_status("这些内容本来就在压缩包里，不需要再添加")
+            return
+        paths = external
         mirror = self.ensure_mirror()
         if mirror is None:
             self.set_status("无法准备编辑环境")
             return
         # 界面给的 current_dir 是剥离后的相对路径；镜像按真实路径做。
+        # 显示根目录（current_dir 为空）也要补回公共顶层目录，否则新增条目
+        # 会落到包根、与界面看到的路径对不上（拖出时找不到它）。
         inner_dir = self.current_dir
-        if inner_dir != "":
-            inner_dir = self.top_prefix + inner_dir
+        if self.top_prefix != "":
+            if inner_dir == "":
+                inner_dir = self.top_prefix[:len(self.top_prefix) - 1]
+            else:
+                inner_dir = self.top_prefix + inner_dir
         added = mirror.add_files(paths, inner_dir)
         if added == 0:
             self.set_status("没有可添加的文件")
@@ -391,8 +405,11 @@ class ArchiveOpsMixin:
         if self.mirror is None:
             return
         self.raw_entries = self.mirror.entries
-        _, entries = util.strip_top_dir(self.raw_entries)
+        top_dir, entries = util.strip_top_dir(self.raw_entries)
         self.all_entries = entries
+        # 公共顶层目录可能因为增删而改变（例如把唯一的顶层目录删空），
+        # 不跟着更新的话后续按 `top_prefix + 路径` 查原始条目会全部错位。
+        self.top_prefix = "" if top_dir == "" else top_dir + "/"
         # 增删目录会改变树的形状，所以要跟着重建。
         self.refresh_tree()
 

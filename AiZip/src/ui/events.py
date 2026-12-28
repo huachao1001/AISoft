@@ -35,6 +35,9 @@ class EventsMixin:
         self.root.find("btnAddFolder").on_click = self.on_add_folder
         self.root.find("btnDelete").on_click = self.on_delete
         self.root.find("btnExport").on_click = self.on_export
+        # 按住列表行拖出到资源管理器：回调返回落地后的真实路径，库再交给
+        # 系统 OLE 拖放。没有这一条时拖拽什么都不会发生。
+        self.list.on_drag_start = self.on_row_drag_start
 
         # 搜索框：边输入边过滤当前目录的列表。
         #
@@ -124,8 +127,14 @@ class EventsMixin:
         「看里面的东西」。两者按同一个动作处理会让最常见的意图失败。
         """
         import src.core.launch as launch
+        import src.archive.mirror as mirror_module
         paths = []
         for item in event:
+            # 从本窗口拖出去又拖回来的内容只是预览/镜像目录里的副本，不是
+            # 新文件。放行会走「加进这个包」，等于把包内内容复制一份再塞
+            # 回去；源与目标还可能是同一个文件。
+            if mirror_module.is_stage_path(item):
+                continue
             paths.append(item)
         if len(paths) == 0:
             return

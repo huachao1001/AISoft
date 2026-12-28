@@ -1405,6 +1405,13 @@ class AgentClientBase:
         self.project_index = 0
         self.project = self.projects[0]
         self.file_model = codex_data.FileTreeModel(self.project.get("path", ""))
+        # 启动即建立常驻 Codex 连接，后续聊天复用同一进程。
+        try:
+            self.codex.start_connection(
+                model_store.current_choice(self.model_store),
+                self.project.get("path", ""))
+        except Exception:
+            pass
 
         self.current = 0 if len(self.sessions) > 0 else -1
         self.new_session = len(self.sessions) == 0
@@ -4111,6 +4118,10 @@ class AgentClientApp(AgentClientBase):
             except Exception:
                 pass
             self.model_test_run = None
+        try:
+            self.codex.shutdown()
+        except Exception:
+            pass
         try:
             self.codex.cleanup_stale()
         except Exception:

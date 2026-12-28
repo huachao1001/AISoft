@@ -1,0 +1,125 @@
+{
+  "id": "r",
+  "name": "R",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "`(?:\\\\.|[^`\\\\])*`",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:if|else|repeat|while|function|for|in|next|break|return)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:numeric|character|logical|integer|complex|list|data\\.frame|matrix|vector|factor)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:c|length|sum|mean|median|sd|var|min|max|print|cat|paste|paste0|apply|lapply|sapply|vapply|seq|rep|library|require|data\\.frame|read\\.csv|write\\.csv|ggplot2)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:TRUE|FALSE|NULL|NA|NaN|Inf)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "if",
+    "else",
+    "repeat",
+    "while",
+    "function",
+    "for",
+    "in",
+    "next",
+    "break",
+    "return"
+  ],
+  "types": [
+    "numeric",
+    "character",
+    "logical",
+    "integer",
+    "complex",
+    "list",
+    "data.frame",
+    "matrix",
+    "vector",
+    "factor"
+  ],
+  "builtins": [
+    "c",
+    "length",
+    "sum",
+    "mean",
+    "median",
+    "sd",
+    "var",
+    "min",
+    "max",
+    "print",
+    "cat",
+    "paste",
+    "paste0",
+    "apply",
+    "lapply",
+    "sapply",
+    "vapply",
+    "seq",
+    "rep",
+    "library",
+    "require",
+    "data.frame",
+    "read.csv",
+    "write.csv",
+    "ggplot2"
+  ],
+  "constants": [
+    "TRUE",
+    "FALSE",
+    "NULL",
+    "NA",
+    "NaN",
+    "Inf"
+  ],
+  "line_comments": [
+    "#"
+  ],
+  "strings": [
+    "\"",
+    "'",
+    "`"
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

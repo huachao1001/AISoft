@@ -874,6 +874,11 @@ class CodexClient:
         self.run_seq = 0
         self.listener = None
         self._runs_by_pid = {}
+        # 常驻 app-server 连接：启动时建立，聊天消息复用同一个子进程。
+        self.conn = None
+        self._conns_by_pid = {}
+        self.shutting_down = False
+        self.last_connection_error = ""
         if not os.path.isdir(self.temp_dir):
             os.makedirs(self.temp_dir)
 
@@ -924,6 +929,199 @@ class CodexClient:
         for name in entries:
             if name.startswith("agentclient-") and name.endswith(".config.toml"):
                 remove_file(os.path.join(self.codex_home, name))
+
+    def _choice_parts(self, model_choice):
+        provider = None
+        model = None
+        if model_choice is not None:
+            candidate_provider = model_choice.get("provider", None)
+            candidate_model = model_choice.get("model", None)
+            if (isinstance(candidate_provider, dict) and
+                    isinstance(candidate_model, dict)):
+                provider = candidate_provider
+                model = candidate_model
+        return provider, model
+
+    def start_connection(self, model_choice, cwd):
+        """启动（或复用）常驻 app-server 连接；应用启动时调用一次。"""
+        if self.shutting_down:
+            return None
+        if cwd is None or cwd == "" or not os.path.isdir(cwd):
+            cwd = os.path.expanduser("~")
+        provider, model = self._choice_parts(model_choice)
+        provider_id = ""
+        if provider is not None:
+            provider_id = str(provider.get("id", ""))
+        overrides = []
+        if provider is not None and model is not None and provider_id != "":
+            overrides = _config_overrides(provider_id, provider, model)
+        args = overrides + ["app-server", "--stdio"]
+        return self._ensure_connection(args, cwd)
+
+    def _spawn_connection(self, args, cwd):
+        self.last_connection_error = ""
+        proc = None
+        try:
+            proc = process.open(
+                "codex", args, cwd,
+                {"CODEX_HOME": self.codex_home},
+                self._on_process_event)
+        except Exception as exc:
+            self.last_connection_error = str(exc)
+            return None
+        if proc is None or int(proc.pid()) <= 0:
+            reason = ""
+            if proc is not None:
+                reason = str(proc.error())
+            if "找不到可执行文件" in reason:
+                reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
+            if reason == "":
+                reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
+            self.last_connection_error = reason
+            return None
+        pid = int(proc.pid())
+        conn = {
+            "proc": proc,
+            "pid": pid,
+            "args": list(args),
+            "cwd": cwd,
+            "state": "starting",
+            "run": None,
+            "pending_run": None,
+            "stderr_tail": "",
+            "started": time.time(),
+        }
+        self._conns_by_pid[pid] = conn
+        self._write_message(proc, APP_SERVER_INIT)
+        return conn
+
+    def _close_connection(self, conn):
+        if conn is None:
+            return
+        conn["state"] = "closed"
+        pid = 0
+        try:
+            pid = int(conn.get("pid", 0))
+        except Exception:
+            pid = 0
+        if pid > 0:
+            self._conns_by_pid.pop(pid, None)
+        conn["pending_run"] = None
+        conn["run"] = None
+        proc = conn.get("proc", None)
+        if proc is not None:
+            try:
+                proc.close_stdin()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if self.conn is conn:
+            self.conn = None
+
+    def _ensure_connection(self, args, cwd):
+        conn = self.conn
+        if conn is not None:
+            same = (conn.get("args", []) == args and
+                    conn.get("cwd", "") == cwd and
+                    conn.get("state", "") != "closed")
+            alive = False
+            if same:
+                proc = conn.get("proc", None)
+                if proc is not None:
+                    try:
+                        alive = proc.is_alive()
+                    except Exception:
+                        alive = False
+            if same and alive:
+                return conn
+            self._close_connection(conn)
+            self.conn = None
+        conn = self._spawn_connection(args, cwd)
+        if conn is not None:
+            self.conn = conn
+        return conn
+
+    def _start_oneshot_run(self, run):
+        try:
+            proc = process.open(
+                "codex", run.get("args", []), run.get("cwd", ""),
+                {"CODEX_HOME": self.codex_home},
+                self._on_process_event)
+        except Exception as exc:
+            proc = None
+            run["error_text"] = str(exc)
+        if proc is None or int(proc.pid()) <= 0:
+            run["finished"] = True
+            run["exit_code"] = -127
+            run["status"] = "failed"
+            run["status_text"] = "执行失败"
+            if run["error_text"] == "":
+                reason = ""
+                if proc is not None:
+                    reason = str(proc.error())
+                if "找不到可执行文件" in reason:
+                    reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
+                if reason == "":
+                    reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
+                run["error_text"] = reason
+            self.cleanup_run(run)
+            return run
+        run["proc"] = proc
+        run["pid"] = int(proc.pid())
+        self._runs_by_pid[run["pid"]] = run
+        self._send_message(run, APP_SERVER_INIT)
+        return run
+
+    def _start_persistent_run(self, run):
+        conn = self._ensure_connection(run.get("args", []), run.get("cwd", ""))
+        if conn is None:
+            run["finished"] = True
+            run["exit_code"] = -127
+            run["status"] = "failed"
+            run["status_text"] = "执行失败"
+            run["error_text"] = self.last_connection_error
+            self.cleanup_run(run)
+            return run
+        run["proc"] = conn.get("proc", None)
+        run["pid"] = int(conn.get("pid", 0))
+        run["conn"] = conn
+        conn["run"] = run
+        if conn.get("state", "") == "ready":
+            conn["pending_run"] = None
+            self._begin_thread(run)
+        else:
+            conn["pending_run"] = run
+        return run
+
+    def _begin_thread(self, run):
+        if run is None or run.get("finished", False):
+            return
+        if run.get("cancelled", False):
+            self._finish_persistent_run(run, -1)
+            return
+        run["phase"] = "thread"
+        self._send_message(run, {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": str(run.get("thread_method", "thread/start")),
+            "params": run.get("thread_params", {}),
+        })
+
+    def _on_conn_initialized(self, conn):
+        conn["state"] = "ready"
+        self._write_message(conn.get("proc", None), {
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {},
+        })
+        pending = conn.get("pending_run", None)
+        conn["pending_run"] = None
+        if pending is not None and not pending.get("finished", False):
+            conn["run"] = pending
+            self._begin_thread(pending)
 
     def start_run(self, cwd, prompt, session_id, model_choice, kind,
                   session_provider):
@@ -991,6 +1189,8 @@ class CodexClient:
             "started": time.time(),
             "pid": 0,
             "proc": None,
+            "conn": None,
+            "persistent": False,
         }
         overrides = []
         if provider is not None and model is not None and provider_id != "":
@@ -1025,35 +1225,11 @@ class CodexClient:
         }
         run["turn_params"] = turn_params
 
-        try:
-            proc = process.open(
-                "codex", cli_args, cwd,
-                {"CODEX_HOME": self.codex_home},
-                self._on_process_event)
-        except Exception as exc:
-            proc = None
-            run["error_text"] = str(exc)
-        if proc is None or int(proc.pid()) <= 0:
-            run["finished"] = True
-            run["exit_code"] = -127
-            run["status"] = "failed"
-            run["status_text"] = "执行失败"
-            if run["error_text"] == "":
-                reason = ""
-                if proc is not None:
-                    reason = str(proc.error())
-                if "找不到可执行文件" in reason:
-                    reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
-                if reason == "":
-                    reason = "找不到 codex 命令，请确认 Codex CLI 已安装并在 PATH 中"
-                run["error_text"] = reason
-            self.cleanup_run(run)
-            return run
-        run["proc"] = proc
-        run["pid"] = int(proc.pid())
-        self._runs_by_pid[run["pid"]] = run
-        self._send_message(run, APP_SERVER_INIT)
-        return run
+        # 模型连接测试用一次性短进程，避免打断聊天常驻连接。
+        if kind == "test":
+            return self._start_oneshot_run(run)
+        run["persistent"] = True
+        return self._start_persistent_run(run)
 
     def stop_run(self, run, force):
         if run is None or run.get("finished", False):
@@ -1062,6 +1238,26 @@ class CodexClient:
         if run.get("cancel_started", 0) <= 0:
             run["cancel_started"] = time.time()
         proc = run.get("proc", None)
+        if run.get("persistent", False):
+            if force:
+                conn = run.get("conn", None)
+                if conn is not None:
+                    self._close_connection(conn)
+                elif proc is not None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                self._finish_persistent_run(run, -1)
+                return
+            if run.get("turn_id", "") != "" and run.get("thread_id", "") != "":
+                self._send_interrupt(run)
+            elif run.get("phase", "") == "init":
+                # 握手还没结束，直接结束本次运行；连接继续完成握手留在池里
+                self._finish_persistent_run(run, -1)
+            # phase == "thread" 时等 thread 响应，_begin_thread 会看到 cancelled；
+            # phase == "turn" 时等 turn/start 响应拿到 turnId 后再发 interrupt。
+            return
         if force or proc is None:
             self._finish_cancelled(run)
             return
@@ -1081,6 +1277,17 @@ class CodexClient:
                 pass
         else:
             self._finish_cancelled(run)
+
+    def _send_interrupt(self, run):
+        self._send_message(run, {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "turn/interrupt",
+            "params": {
+                "threadId": str(run.get("thread_id", "")),
+                "turnId": str(run.get("turn_id", "")),
+            },
+        })
 
     def _finish_cancelled(self, run):
         if run.get("finished", False):
@@ -1418,7 +1625,10 @@ class CodexClient:
                     run["status"] = "failed"
                     run["status_text"] = "执行失败"
                     run["status_detail"] = ""
-                    self._close_process(run)
+                    if run.get("persistent", False):
+                        self._finish_persistent_run(run, -2)
+                    else:
+                        self._close_process(run)
         elif method == "warning":
             msg = str(params.get("message", ""))
             if msg != "":
@@ -1453,7 +1663,15 @@ class CodexClient:
                     run["status_text"] = "已完成"
                     run["status_detail"] = ""
             run["turn_done"] = True
-            self._close_process(run)
+            if run.get("persistent", False):
+                code = 0
+                if run.get("status", "") == "failed":
+                    code = -2
+                elif run.get("cancelled", False):
+                    code = -1
+                self._finish_persistent_run(run, code)
+            else:
+                self._close_process(run)
 
     def _apply_event(self, run, obj):
         method = obj.get("method", None)
@@ -1467,6 +1685,38 @@ class CodexClient:
         if rid_raw is None:
             return
         rid = str(rid_raw)
+        if rid == "1":
+            err = obj.get("error", None)
+            if err is not None:
+                msg = ""
+                if isinstance(err, dict):
+                    msg = str(err.get("message", ""))
+                else:
+                    msg = str(err)
+                if msg != "":
+                    run["error_text"] = msg
+                run["protocol_failed"] = True
+                run["status"] = "failed"
+                run["status_text"] = "执行失败"
+                run["status_detail"] = ""
+                self._close_process(run)
+                return
+            self._send_message(run, {
+                "jsonrpc": "2.0",
+                "method": "initialized",
+                "params": {},
+            })
+            run["phase"] = "thread"
+            self._send_message(run, {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": str(run.get("thread_method", "thread/start")),
+                "params": run.get("thread_params", {}),
+            })
+            return
+        self._apply_run_response(run, obj, rid)
+
+    def _apply_run_response(self, run, obj, rid):
         err = obj.get("error", None)
         if err is not None:
             msg = ""
@@ -1485,23 +1735,12 @@ class CodexClient:
                 run["status"] = "failed"
                 run["status_text"] = "执行失败"
                 run["status_detail"] = ""
-                self._close_process(run)
+                if run.get("persistent", False):
+                    self._finish_persistent_run(run, -2)
+                else:
+                    self._close_process(run)
             return
         result = obj.get("result", None)
-        if rid == "1":
-            self._send_message(run, {
-                "jsonrpc": "2.0",
-                "method": "initialized",
-                "params": {},
-            })
-            run["phase"] = "thread"
-            self._send_message(run, {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": str(run.get("thread_method", "thread/start")),
-                "params": run.get("thread_params", {}),
-            })
-            return
         if rid == "2":
             tid = ""
             if isinstance(result, dict):
@@ -1515,6 +1754,9 @@ class CodexClient:
                 turn_params = run.get("turn_params", {})
                 turn_params["threadId"] = tid
                 run["turn_params"] = turn_params
+            if run.get("cancelled", False) and run.get("persistent", False):
+                self._finish_persistent_run(run, -1)
+                return
             run["phase"] = "turn"
             self._send_message(run, {
                 "jsonrpc": "2.0",
@@ -1535,9 +1777,14 @@ class CodexClient:
                 run["status"] = "thinking"
                 run["status_text"] = "正在思考…"
                 run["status_detail"] = ""
+            if run.get("cancelled", False) and run.get("persistent", False):
+                if (run.get("turn_id", "") != "" and
+                        run.get("thread_id", "") != ""):
+                    self._send_interrupt(run)
+                else:
+                    self._finish_persistent_run(run, -1)
 
-    def _send_message(self, run, obj):
-        proc = run.get("proc", None)
+    def _write_message(self, proc, obj):
         if proc is None:
             return False
         message = None
@@ -1553,11 +1800,14 @@ class CodexClient:
         except Exception:
             return False
 
-    def _reply_server_request(self, run, obj):
+    def _send_message(self, run, obj):
+        return self._write_message(run.get("proc", None), obj)
+
+    def _reply_server_request(self, target, obj):
         method = str(obj.get("method", ""))
         rid = obj.get("id", None)
         if method == "execCommandApproval" or method == "applyPatchApproval":
-            self._send_message(run, {
+            self._write_message(target.get("proc", None), {
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {"decision": "denied"},
@@ -1565,7 +1815,7 @@ class CodexClient:
             return
         if (method == "item/commandExecution/requestApproval" or
                 method == "item/fileChange/requestApproval"):
-            self._send_message(run, {
+            self._write_message(target.get("proc", None), {
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {"decision": "decline"},
@@ -1574,7 +1824,7 @@ class CodexClient:
         if method == "item/permissions/requestApproval":
             # 当前 app-server 的权限审批响应是 GrantedPermissionProfile，
             # 不是 decision；空权限档等价于拒绝额外权限。
-            self._send_message(run, {
+            self._write_message(target.get("proc", None), {
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
@@ -1583,7 +1833,7 @@ class CodexClient:
                 },
             })
             return
-        self._send_message(run, {
+        self._write_message(target.get("proc", None), {
             "jsonrpc": "2.0",
             "id": rid,
             "error": {"code": -32601, "message": "Method not found"},
@@ -1598,6 +1848,12 @@ class CodexClient:
             pid = int(ev.get("pid", 0))
         except Exception:
             pid = 0
+        if pid <= 0:
+            return
+        conn = self._conns_by_pid.get(pid, None)
+        if conn is not None:
+            self._on_conn_event(conn, kind, ev)
+            return
         run = self._runs_by_pid.get(pid, None)
         if run is None:
             return
@@ -1631,6 +1887,103 @@ class CodexClient:
                 code = 0
             self._handle_process_exit(run, code)
 
+    def _on_conn_event(self, conn, kind, ev):
+        if kind == "stdout":
+            line = str(ev.get("text", "")).strip()
+            if line == "":
+                return
+            obj = None
+            try:
+                obj = json.loads(line)
+            except Exception:
+                obj = None
+            if isinstance(obj, dict):
+                self._apply_conn_event(conn, obj)
+            return
+        if kind == "stderr":
+            text = str(ev.get("text", ""))
+            if text != "":
+                tail = str(conn.get("stderr_tail", "")) + "\n" + text
+                if len(tail) > 16384:
+                    tail = tail[len(tail) - 16384:]
+                conn["stderr_tail"] = tail
+                run = conn.get("run", None)
+                if run is not None and not run.get("finished", False):
+                    rtail = str(run.get("stderr_tail", "")) + "\n" + text
+                    if len(rtail) > 16384:
+                        rtail = rtail[len(rtail) - 16384:]
+                    run["stderr_tail"] = rtail
+            return
+        if kind == "exit":
+            code = 0
+            try:
+                code = int(ev.get("code", 0))
+            except Exception:
+                code = 0
+            self._handle_conn_exit(conn, code)
+
+    def _apply_conn_event(self, conn, obj):
+        method = obj.get("method", None)
+        rid_raw = obj.get("id", None)
+        if isinstance(method, str) and method != "":
+            if rid_raw is not None:
+                self._reply_server_request(conn, obj)
+                return
+            run = conn.get("run", None)
+            if run is not None and not run.get("finished", False):
+                self._apply_notification(run, method, obj.get("params", None))
+                if not run.get("finished", False):
+                    self._notify(run)
+            return
+        if rid_raw is None:
+            return
+        rid = str(rid_raw)
+        if rid == "1":
+            err = obj.get("error", None)
+            if err is not None:
+                msg = ""
+                if isinstance(err, dict):
+                    msg = str(err.get("message", ""))
+                else:
+                    msg = str(err)
+                run = conn.get("run", None)
+                if run is not None and not run.get("finished", False):
+                    if msg != "":
+                        run["error_text"] = msg
+                    run["status"] = "failed"
+                    run["status_text"] = "执行失败"
+                    run["status_detail"] = ""
+                    self._finish_persistent_run(run, -2)
+                self._close_connection(conn)
+                return
+            self._on_conn_initialized(conn)
+            return
+        run = conn.get("run", None)
+        if run is None or run.get("finished", False):
+            return
+        self._apply_run_response(run, obj, rid)
+        if not run.get("finished", False):
+            self._notify(run)
+
+    def _handle_conn_exit(self, conn, code):
+        pid = 0
+        try:
+            pid = int(conn.get("pid", 0))
+        except Exception:
+            pid = 0
+        if pid > 0:
+            self._conns_by_pid.pop(pid, None)
+        if self.conn is conn:
+            self.conn = None
+        if conn.get("state", "") != "closed":
+            conn["state"] = "dead"
+        run = conn.get("run", None)
+        if run is not None and not run.get("finished", False):
+            run["exit_received"] = True
+            run["exit_event_code"] = code
+            run["stderr_tail"] = str(conn.get("stderr_tail", ""))
+            self._finish_persistent_run(run, code)
+
     def _close_process(self, run):
         proc = run.get("proc", None)
         if proc is None:
@@ -1662,6 +2015,21 @@ class CodexClient:
             pid = 0
         if pid > 0:
             self._runs_by_pid.pop(pid, None)
+        self._complete_run(run, code)
+
+    def _finish_persistent_run(self, run, code):
+        if run is None or run.get("finished", False):
+            return
+        conn = run.get("conn", None)
+        if conn is not None:
+            if conn.get("run", None) is run:
+                conn["run"] = None
+            if conn.get("pending_run", None) is run:
+                conn["pending_run"] = None
+        run["finished"] = True
+        self._complete_run(run, code)
+
+    def _complete_run(self, run, code):
         cancelled = run.get("cancelled", False)
         if cancelled:
             run["exit_code"] = -1
@@ -1691,6 +2059,33 @@ class CodexClient:
                     run["status_detail"] = ""
         self.cleanup_run(run)
         self._notify(run)
+
+    def shutdown(self):
+        """应用退出时终止常驻连接与仍在运行的一次性进程。"""
+        self.shutting_down = True
+        conn = self.conn
+        if conn is not None:
+            run = conn.get("run", None)
+            if run is not None and not run.get("finished", False):
+                run["cancelled"] = True
+                self._finish_persistent_run(run, -1)
+            self._close_connection(conn)
+        keys = []
+        for pid in self._runs_by_pid:
+            keys.append(pid)
+        for pid in keys:
+            run = self._runs_by_pid.get(pid, None)
+            if run is None:
+                continue
+            if not run.get("finished", False):
+                run["cancelled"] = True
+                proc = run.get("proc", None)
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                self._finalize_run(run, -1)
 
     def poll_run(self, run):
         """兼容 CPython 测试桩：排空队列事件；AiPy 中由 process 回调实时派发。"""

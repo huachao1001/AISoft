@@ -26,7 +26,7 @@ ZIP 只在名字确实是 UTF-8 时才置 flag 0x800。没置标志的名字由 
 
 import os.path
 
-from src.kernelapi import Kernel
+from src.core.kernelapi import Kernel
 
 # (夹具名, 说明)
 FIXTURES = (

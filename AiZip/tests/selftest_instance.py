@@ -11,11 +11,12 @@
 
 import os.path
 
-import src.util as util
-from src.kernelapi import Kernel
+import src.core.util as util
+from src.core.kernelapi import Kernel
 
 import src.main as main_module
-import src.launch as launch
+import src.core.launch as launch
+from src.system.startup import unique_path, drain_forwarded
 
 
 def write_text(path, text):
@@ -55,10 +56,10 @@ def main():
 
     print("── unique_path ──")
     plain = os.path.join(root, "nothere.zip")
-    check("free name", main_module.unique_path(plain), plain)
+    check("free name", unique_path(plain), plain)
     taken = os.path.join(root, "exists.zip")
     write_text(taken, "x")
-    second = main_module.unique_path(taken)
+    second = unique_path(taken)
     print("     second:", second)
     check("suffixed", second.endswith("(2).zip"), True)
 
@@ -131,7 +132,7 @@ def main():
     #
     # 判据：写进收件箱 → 调一次 drain_forwarded → 磁盘上真的出现产物。
     print("── 转发请求被执行 ──")
-    import src.instance as instance
+    import src.system.instance as instance
     forwarded_root = os.path.join(root, "forwarded")
     if not os.path.isdir(forwarded_root):
         os.makedirs(forwarded_root)
@@ -141,7 +142,7 @@ def main():
     instance.drain()
     forwarded = instance.forward(launch.ACTION_QUICK_ZIP, [forward_src], True)
     check("forward written", forwarded, True)
-    main_module.drain_forwarded(app)
+    drain_forwarded(app)
     forward_zip = os.path.join(forwarded_root, "fwd.zip")
     check("forwarded zip produced", os.path.exists(forward_zip), True)
     # 读过之后收件箱必须是空的（否则会反复执行同一个请求）。

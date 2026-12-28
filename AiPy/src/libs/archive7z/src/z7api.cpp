@@ -80,7 +80,7 @@ const wchar_t* FormatNameFromClsid(const GUID& clsId) {
       {&kClsidUdf, L"UDF"},   {&kClsidWim, L"WIM"},   {&kClsidLzh, L"LZH"},
       {&kClsidArj, L"ARJ"},   {&kClsidZ, L"Z"},       {&kClsidNsis, L"NSIS"},
       {&kClsidChm, L"CHM"},   {&kClsidCpio, L"CPIO"}, {&kClsidRpm, L"RPM"},
-      {&kClsidAr, L"AR"},     {&kClsidDmg, L"DMG"},   {&kClsidVhd, L"VHD"},
+      {&kClsidAr, L"AR"},     {&kClsidVhd, L"VHD"},
       {&kClsidVhdx, L"VHDX"}, {&kClsidVdi, L"VDI"},   {&kClsidVmdk, L"VMDK"},
       {&kClsidQcow, L"QCOW"},
   };

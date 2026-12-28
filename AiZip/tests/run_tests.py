@@ -33,6 +33,7 @@ SELFTESTS = (
     'selftest_dialogs',
     'selftest_instance',
     'selftest_edit',
+    'selftest_dragout',
     'selftest_iconcolor',
     'selftest_iconsize',
     'selftest_layout',
@@ -262,9 +263,13 @@ def find_pcc():
     from_env = os.environ.get('AIPY_PCC', '')
     if from_env and os.path.exists(from_env):
         return from_env
+    # 当前 CMake 构建目录是 `AiPy/build`；`build/demo` 是更早的输出目录，
+    # 只作兜底。放前面会拿到旧 `pcc` 与旧 `system.pylib`，症状是测试产物
+    # 在运行期报「新加的属性不存在」——看起来像代码没生效。
     for candidate in (
-            os.path.join(ROOT, '..', 'AiPy', 'build', 'demo', 'pcc.exe'),
+            os.path.join(ROOT, '..', 'AiPy', 'build', 'pcc.exe'),
             os.path.join(ROOT, '..', 'AiPy', 'dist', 'pcc.exe'),
+            os.path.join(ROOT, '..', 'AiPy', 'build', 'demo', 'pcc.exe'),
     ):
         resolved = os.path.abspath(candidate)
         if os.path.exists(resolved):

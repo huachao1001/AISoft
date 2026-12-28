@@ -1,0 +1,162 @@
+{
+  "id": "zig",
+  "name": "Zig",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "decorator",
+      "regex": "@[A-Za-z_]\\w*",
+      "color": "#795E26"
+    },
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:addrspace|align|allowzero|and|anyframe|anytype|asm|async|await|break|callconv|catch|comptime|const|continue|defer|else|enum|errdefer|error|export|extern|fn|for|if|inline|noalias|noinline|nosuspend|opaque|or|orelse|packed|pub|resume|return|linksection|struct|suspend|switch|test|threadlocal|try|union|unreachable|usingnamespace|var|volatile|while)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|isize|usize|f16|f32|f64|f80|f128|bool|void|noreturn|type|anyerror|anyopaque|comptime_int|comptime_float)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:import|sizeOf|alignOf|ptrCast|intCast|as|field|typeInfo|This|compileError|embedFile)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|null|undefined)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ],
+  "keywords": [
+    "addrspace",
+    "align",
+    "allowzero",
+    "and",
+    "anyframe",
+    "anytype",
+    "asm",
+    "async",
+    "await",
+    "break",
+    "callconv",
+    "catch",
+    "comptime",
+    "const",
+    "continue",
+    "defer",
+    "else",
+    "enum",
+    "errdefer",
+    "error",
+    "export",
+    "extern",
+    "fn",
+    "for",
+    "if",
+    "inline",
+    "noalias",
+    "noinline",
+    "nosuspend",
+    "opaque",
+    "or",
+    "orelse",
+    "packed",
+    "pub",
+    "resume",
+    "return",
+    "linksection",
+    "struct",
+    "suspend",
+    "switch",
+    "test",
+    "threadlocal",
+    "try",
+    "union",
+    "unreachable",
+    "usingnamespace",
+    "var",
+    "volatile",
+    "while"
+  ],
+  "types": [
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "isize",
+    "usize",
+    "f16",
+    "f32",
+    "f64",
+    "f80",
+    "f128",
+    "bool",
+    "void",
+    "noreturn",
+    "type",
+    "anyerror",
+    "anyopaque",
+    "comptime_int",
+    "comptime_float"
+  ],
+  "builtins": [
+    "import",
+    "sizeOf",
+    "alignOf",
+    "ptrCast",
+    "intCast",
+    "as",
+    "field",
+    "typeInfo",
+    "This",
+    "compileError",
+    "embedFile"
+  ],
+  "constants": [
+    "true",
+    "false",
+    "null",
+    "undefined"
+  ],
+  "line_comments": [
+    "//"
+  ],
+  "strings": [
+    "\"",
+    "'"
+  ],
+  "operators": "+-*/%=!<>&|^~?"
+}

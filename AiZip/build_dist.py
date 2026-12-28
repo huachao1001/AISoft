@@ -42,9 +42,13 @@ def find_pcc():
     from_env = os.environ.get('AIPY_PCC', '')
     if from_env and os.path.exists(from_env):
         return from_env
+    # 当前 CMake 构建目录是 `AiPy/build`（`pcc.exe` 就在根下）；`build/demo`
+    # 是更早的输出目录，只作为旧环境的兜底。放在它前面，否则会拿到一份
+    # 没有本次 ui 改动的旧库，打出来的产物在运行期报「属性不存在」。
     for candidate in (
-            os.path.join(ROOT, '..', 'AiPy', 'build', 'demo', 'pcc.exe'),
+            os.path.join(ROOT, '..', 'AiPy', 'build', 'pcc.exe'),
             os.path.join(ROOT, '..', 'AiPy', 'dist', 'pcc.exe'),
+            os.path.join(ROOT, '..', 'AiPy', 'build', 'demo', 'pcc.exe'),
     ):
         resolved = os.path.abspath(candidate)
         if os.path.exists(resolved):
