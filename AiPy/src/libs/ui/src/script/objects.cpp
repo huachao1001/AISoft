@@ -26,6 +26,7 @@
 
 #include <new>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -138,6 +139,11 @@ void attachAdapter(RecyclerView* list, const Value& adapter);
 Value readViewProp(const Value& self, const char* name) {
   ViewPtr view = viewOf(self);
   if (!view) return Value();
+  if (auto* split = dynamic_cast<CodeView*>(view.get())) {
+    if (std::strcmp(name, "left") == 0) return wrapView(split->leftPane());
+    if (std::strcmp(name, "right") == 0) return wrapView(split->rightPane());
+    if (std::strcmp(name, "splitter") == 0) return wrapView(split->splitter());
+  }
   return view->getProperty(name);
 }
 
@@ -206,6 +212,8 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
       photo->onChange = handler;
     } else if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
       editor->onChange = handler;
+    } else if (auto* code = dynamic_cast<MarkdownCodeView*>(view.get())) {
+      static_cast<CodeEditor&>(*code->leftPane()).onChange = handler;
     } else {
       return false;
     }
@@ -274,6 +282,11 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* field = dynamic_cast<Input*>(view.get());
     if (field == nullptr) return false;
     field->onSubmit = handler;
+  } else if (name == "on_link") {
+    auto* code = dynamic_cast<MarkdownCodeView*>(view.get());
+    auto* preview = dynamic_cast<MarkdownPreview*>(code ? code->rightPane().get() : view.get());
+    if (preview == nullptr) return false;
+    preview->onLink = handler;
   } else {
     return false;
   }
@@ -351,6 +364,8 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("text_align"),
     AIPY_UI_PROP("visible"),
     AIPY_UI_PROP("enabled"),
+    // 脚本自绘控件：手势进行中设为 True，指针移出窗口时继续接收移动/松开。
+    AIPY_UI_PROP("hold_gesture"),
     // 交互状态（只读）：`win.mouse_move()` 之后能断言的就是这几个。
     // set 传 nullptr —— 它们是事件分发的产物，脚本改不了（改了也会被下一次
     // 鼠标移动覆盖，那比「报错」更让人困惑）。
@@ -593,6 +608,31 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("highlight_colors"),
     AIPY_UI_PROP("line_height"),
     AIPY_UI_PROP("tab_size"),
+    // 双栏控件的 left / right 沿用已有属性名。
+    AIPY_UI_PROP("mode"),
+    AIPY_UI_PROP("git_path"),
+    {"git_error", [](const Value& self) { return readViewProp(self, "git_error"); }, nullptr},
+    AIPY_UI_PROP("split_ratio"),
+    AIPY_UI_PROP("sync_scroll"),
+    {"splitter", [](const Value& self) { return readViewProp(self, "splitter"); },
+     nullptr},
+    // ── 对比视图（DiffView / CompareView）──
+    AIPY_UI_PROP("before"),
+    AIPY_UI_PROP("after"),
+    AIPY_UI_PROP("before_title"),
+    AIPY_UI_PROP("after_title"),
+    {"removed_lines",
+     [](const Value& self) { return readViewProp(self, "removed_lines"); },
+     nullptr},
+    {"added_lines",
+     [](const Value& self) { return readViewProp(self, "added_lines"); },
+     nullptr},
+    {"line_count_before",
+     [](const Value& self) { return readViewProp(self, "line_count_before"); },
+     nullptr},
+    {"line_count_after",
+     [](const Value& self) { return readViewProp(self, "line_count_after"); },
+     nullptr},
     {"line_count",
      [](const Value& self) { return readViewProp(self, "line_count"); },
      nullptr},
@@ -643,6 +683,22 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("card_radius"),
     AIPY_UI_PROP("card_icon_size"),
     AIPY_UI_PROP("pad_y"),
+    // MarkdownPreview 专属：是否允许选中、选中底色、只读纯文本、渲染样式字典。
+    AIPY_UI_PROP("selectable"),
+    AIPY_UI_PROP("selection_color"),
+    AIPY_UI_PROP("auto_height"),
+    AIPY_UI_PROP("render_style"),
+    {"plain_text",
+     [](const Value& self) { return readViewProp(self, "plain_text"); }, nullptr},
+    {"links", [](const Value& self) { return readViewProp(self, "links"); },
+     nullptr},
+    {"tables", [](const Value& self) { return readViewProp(self, "tables"); },
+     nullptr},
+    {"tasks", [](const Value& self) { return readViewProp(self, "tasks"); },
+     nullptr},
+    {"layout_lines",
+     [](const Value& self) { return readViewProp(self, "layout_lines"); },
+     nullptr},
     AIPY_UI_PROP("edge_pad"),
     AIPY_UI_PROP("centered"),
     AIPY_UI_PROP("collapsed"),
@@ -763,6 +819,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_recycle"),
     AIPY_UI_HANDLER_PROP("on_input"),
     AIPY_UI_HANDLER_PROP("on_submit"),
+    AIPY_UI_HANDLER_PROP("on_link"),
     {nullptr, nullptr, nullptr},
 };
 
@@ -949,8 +1006,24 @@ Value treeItemOfRow(const Value& self, const Value* args, int count) {
 //
 // 这三条不只服务快捷键：脚本做右键菜单（复制 / 剪切 / 粘贴 / 全选）时需要的
 // 正是它们，而快捷键那侧走的是同一条实现。
-Value inputSelectAll(const Value& self, const Value*, int) {
+// 统一入口的选择、滚动与高亮方法作用于当前主栏，双栏时主栏是左侧。
+ViewPtr primaryView(const Value& self) {
   ViewPtr view = viewOf(self);
+  if (auto* code = dynamic_cast<CodeView*>(view.get())) {
+    return code->mode() == CodeView::Mode::Preview ? code->rightPane() : code->leftPane();
+  }
+  return view;
+}
+
+Value diffLoadGit(const Value& self, const Value* args, int count) {
+  auto* diff = dynamic_cast<DiffView*>(viewOf(self).get());
+  if (!diff) return Value(false);
+  const Value path = count ? args[0] : diff->getProperty("git_path");
+  return Value(diff->loadGit(path.toString()));
+}
+
+Value inputSelectAll(const Value& self, const Value*, int) {
+  ViewPtr view = primaryView(self);
   if (auto* field = dynamic_cast<Input*>(view.get())) {
     field->selectAll();
     return Value(true);
@@ -959,22 +1032,29 @@ Value inputSelectAll(const Value& self, const Value*, int) {
     editor->selectAll();
     return Value(true);
   }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    preview->selectAll();
+    return Value(true);
+  }
   return Value(false);
 }
 
 Value inputCopy(const Value& self, const Value*, int) {
-  ViewPtr view = viewOf(self);
+  ViewPtr view = primaryView(self);
   if (auto* field = dynamic_cast<Input*>(view.get())) {
     return Value(field->copySelection());
   }
   if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
     return Value(editor->copySelection());
   }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    return Value(preview->copySelection());
+  }
   return Value(false);
 }
 
 Value inputCut(const Value& self, const Value*, int) {
-  ViewPtr view = viewOf(self);
+  ViewPtr view = primaryView(self);
   if (auto* field = dynamic_cast<Input*>(view.get())) {
     return Value(field->cutSelection());
   }
@@ -985,7 +1065,7 @@ Value inputCut(const Value& self, const Value*, int) {
 }
 
 Value inputPaste(const Value& self, const Value*, int) {
-  ViewPtr view = viewOf(self);
+  ViewPtr view = primaryView(self);
   if (auto* field = dynamic_cast<Input*>(view.get())) {
     return Value(field->pasteClipboard());
   }
@@ -996,51 +1076,123 @@ Value inputPaste(const Value& self, const Value*, int) {
 }
 
 Value editorSelectRange(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 2) return Value(false);
+  ViewPtr view = primaryView(self);
+  if (count < 2) return Value(false);
   const long long begin = args[0].toInt();
   const long long end = args[1].toInt();
-  editor->selectRange(begin < 0 ? 0 : static_cast<std::size_t>(begin),
-                      end < 0 ? 0 : static_cast<std::size_t>(end));
-  return Value(true);
+  const std::size_t a = begin < 0 ? 0 : static_cast<std::size_t>(begin);
+  const std::size_t b = end < 0 ? 0 : static_cast<std::size_t>(end);
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    editor->selectRange(a, b);
+    return Value(true);
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    preview->selectRange(a, b);
+    return Value(true);
+  }
+  return Value(false);
 }
 
 Value editorScrollTo(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 1) return Value(false);
-  editor->scrollTo(static_cast<int>(args[0].toInt()));
-  return Value(true);
+  ViewPtr view = primaryView(self);
+  if (count < 1) return Value(false);
+  const int offset = static_cast<int>(args[0].toInt());
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    editor->scrollTo(offset);
+    return Value(true);
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    preview->scrollTo(offset);
+    return Value(true);
+  }
+  return Value(false);
 }
 
 Value editorScrollXTo(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
+  auto* editor = dynamic_cast<CodeEditor*>(primaryView(self).get());
   if (editor == nullptr || count < 1) return Value(false);
   editor->scrollToX(static_cast<int>(args[0].toInt()));
   return Value(true);
 }
 
 Value editorSetHighlight(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 2) return Value(false);
-  return Value(editor->setHighlight(args[0].toString(), args[1]));
+  ViewPtr view = primaryView(self);
+  if (count < 2) return Value(false);
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->setHighlight(args[0].toString(), args[1]));
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    return Value(preview->setHighlight(args[0].toString(), args[1]));
+  }
+  return Value(false);
 }
 
 Value editorGetHighlight(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 1) return Value();
-  return editor->getHighlight(args[0].toString());
+  ViewPtr view = primaryView(self);
+  if (count < 1) return Value();
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return editor->getHighlight(args[0].toString());
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    return preview->getHighlight(args[0].toString());
+  }
+  return Value();
 }
 
 Value editorResetHighlight(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 1) return Value(false);
-  return Value(editor->resetHighlight(args[0].toString()));
+  ViewPtr view = primaryView(self);
+  if (count < 1) return Value(false);
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->resetHighlight(args[0].toString()));
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    return Value(preview->resetHighlight(args[0].toString()));
+  }
+  return Value(false);
 }
 
 Value editorLoadLanguage(const Value& self, const Value* args, int count) {
-  auto* editor = dynamic_cast<CodeEditor*>(viewOf(self).get());
-  if (editor == nullptr || count < 1) return Value(false);
-  return Value(editor->loadLanguageFile(args[0].toString()));
+  ViewPtr view = primaryView(self);
+  if (count < 1) return Value(false);
+  if (auto* editor = dynamic_cast<CodeEditor*>(view.get())) {
+    return Value(editor->loadLanguageFile(args[0].toString()));
+  }
+  if (auto* preview = dynamic_cast<MarkdownPreview*>(view.get())) {
+    return Value(preview->loadLanguageFile(args[0].toString()));
+  }
+  return Value(false);
+}
+
+MarkdownPreview* previewOf(const Value& self) {
+  ViewPtr view = viewOf(self);
+  if (auto* code = dynamic_cast<MarkdownCodeView*>(view.get())) view = code->rightPane();
+  return dynamic_cast<MarkdownPreview*>(view.get());
+}
+
+// MarkdownPreview 的渲染样式接口：与 CodeEditor 的高亮配置同形
+// （set/get/reset + 从 JSON 文件加载），但对象是单个样式的颜色/字号/间距。
+Value previewSetStyle(const Value& self, const Value* args, int count) {
+  auto* preview = previewOf(self);
+  if (preview == nullptr || count < 1) return Value(false);
+  return Value(preview->setStyle(args[0]));
+}
+
+Value previewGetStyle(const Value& self, const Value*, int) {
+  auto* preview = previewOf(self);
+  if (preview == nullptr) return Value();
+  return preview->getStyle();
+}
+
+Value previewResetStyle(const Value& self, const Value*, int) {
+  auto* preview = previewOf(self);
+  if (preview == nullptr) return Value(false);
+  return Value(preview->resetStyle());
+}
+
+Value previewLoadStyle(const Value& self, const Value* args, int count) {
+  auto* preview = previewOf(self);
+  if (preview == nullptr || count < 1) return Value(false);
+  return Value(preview->loadStyleFile(args[0].toString()));
 }
 
 const MethodEntry kViewMethods[] = {
@@ -1082,6 +1234,12 @@ const MethodEntry kViewMethods[] = {
     {"get_highlight", &editorGetHighlight},
     {"reset_highlight", &editorResetHighlight},
     {"load_language", &editorLoadLanguage},
+    {"load_git", &diffLoadGit},
+    // MarkdownPreview 专属：渲染样式字典与 JSON 文件。
+    {"set_style", &previewSetStyle},
+    {"get_style", &previewGetStyle},
+    {"reset_style", &previewResetStyle},
+    {"load_style", &previewLoadStyle},
     // 看图控件专属：像素读数与两个动作。`zoom` / `rotation` / `fit` 走属性表
     // （它们有「值」的语义，脚本会读回来判断状态），这三个是纯动作/查询。
     {"mouse_pixel", &photoMousePixel},
@@ -1436,6 +1594,13 @@ Value windowMouseMove(const Value& self, const Value* args, int count) {
   return Value(true);
 }
 
+Value windowMouseLeave(const Value& self, const Value*, int) {
+  std::shared_ptr<Window> window = windowOf(self);
+  if (!window) return Value(false);
+  window->pointerLeftWindow();
+  return Value(true);
+}
+
 // `win.wheel(x, y, delta)` —— 滚轮。`delta` 正向表示向上滚（与
 // `WM_MOUSEWHEEL` 的符号一致），一格 120。
 //
@@ -1551,6 +1716,7 @@ const MethodEntry kWindowMethods[] = {
     {"mouse_down", &windowMouseDown},
     {"mouse_up", &windowMouseUp},
     {"mouse_move", &windowMouseMove},
+    {"mouse_leave", &windowMouseLeave},
     // 滚轮：可滚动控件的唯一可断言入口（见 `windowWheel` 的注释）。
     {"wheel", &windowWheel},
     {"double_click", &windowDoubleClick},
@@ -1650,12 +1816,13 @@ Value painterEllipse(const Value& self, const Value* args, int count) {
   return Value();
 }
 
-// `p.text(value, x, y, w, h, size, color, align)` —— w/h 给文本框，`align`
-// 用 "left" / "center" / "right"。为什么不复用 View 的字段：painter 是「现在
-// 画一次」，不该读控件的长期状态。
+// `p.text(value, x, y, w, h, size, color, align[, bold])` —— w/h 给文本框，`align`
+// 用 "left" / "center" / "right"；`bold` 可选，默认 false。为什么不复用 View
+// 的字段：painter 是「现在画一次」，不该读控件的长期状态。
 //
 // `size` 是**设计值**，与 `font_size` 同一套语义（见上面的注释）。
-Value painterText(const Value& self, const Value* args, int count) {
+Value painterTextImpl(const Value& self, const Value* args, int count,
+                      bool bold) {
   Painter* painter = painterOf(self);
   Canvas* canvas = canvasOf(self);
   if (canvas == nullptr || painter == nullptr || count < 3) return Value();
@@ -1669,8 +1836,17 @@ Value painterText(const Value& self, const Value* args, int count) {
   const Color color = count >= 7 ? colorFromValue(args[6]) : 0xFF202020;
   const std::string align = count >= 8 ? args[7].toString() : "left";
   const int mode = align == "center" ? 1 : (align == "right" ? 2 : 0);
-  canvas->drawText(value, box, color, size, false, mode);
+  canvas->drawText(value, box, color, size, bold, mode);
   return Value();
+}
+
+Value painterText(const Value& self, const Value* args, int count) {
+  return painterTextImpl(self, args, count, false);
+}
+
+// 粗体是独立方法而不是第 9 个参数：脚本层的方法调用上限是 8 个参数。
+Value painterTextBold(const Value& self, const Value* args, int count) {
+  return painterTextImpl(self, args, count, true);
 }
 
 Value painterPushClip(const Value& self, const Value* args, int count) {
@@ -1717,6 +1893,7 @@ const MethodEntry kPainterMethods[] = {
     {"line", &painterLine},
     {"ellipse", &painterEllipse},
     {"text", &painterText},
+    {"text_bold", &painterTextBold},
     {"push_clip", &painterPushClip},
     {"pop_clip", &painterPopClip},
     {"draw_image", &painterDrawImage},
@@ -2099,6 +2276,14 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "input") return std::make_shared<Input>();
   if (kind == "code_editor" || kind == "codeeditor" || kind == "richtext") {
     return std::make_shared<CodeEditor>();
+  }
+  if (kind == "diff_view" || kind == "diffview" || kind == "compare_view" ||
+      kind == "compareview") {
+    return std::make_shared<DiffView>();
+  }
+  if (kind == "code_view") return std::make_shared<MarkdownCodeView>();
+  if (kind == "markdown_preview" || kind == "markdownpreview") {
+    return std::make_shared<MarkdownPreview>();
   }
   if (kind == "checkbox" || kind == "radio") return std::make_shared<OptionView>();
   if (kind == "radio_group") return std::make_shared<RadioGroup>();

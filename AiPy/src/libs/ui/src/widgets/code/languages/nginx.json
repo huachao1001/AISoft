@@ -1,0 +1,47 @@
+{
+  "id": "nginx",
+  "name": "Nginx",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:http|server|location|upstream|events|worker_processes|worker_connections|listen|server_name|root|index|proxy_pass|return|rewrite|try_files|error_page|access_log|error_log|add_header|expires|ssl_certificate|ssl_certificate_key|fastcgi_pass|include|map)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:if|set|geo|split_clients|limit_req_zone)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:on|off)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

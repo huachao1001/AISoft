@@ -733,6 +733,7 @@ void RecyclerView::dispatchMouseLeave() {
 }
 
 void RecyclerView::cancelGesture() {
+  ScrollView::cancelGesture();
   if (dragArmed_) {
     dragArmed_ = false;
     dragRow_ = -1;

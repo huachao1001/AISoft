@@ -423,6 +423,21 @@ class Canvas {
                            int fontSize, bool bold) {
     drawRun(utf8, box, color, fontSize, bold);
   }
+  // 指定字体族与斜体的同源入口；family 为空退回默认族，后端不支持时退回普通 drawRun。
+  virtual void drawRunStyled(const std::string& utf8, const Rect& box,
+                             Color color, int fontSize, bool bold,
+                             bool italic, const std::string& family) {
+    (void)italic;
+    (void)family;
+    drawRun(utf8, box, color, fontSize, bold);
+  }
+  virtual void drawRunMonoStyled(const std::string& utf8, const Rect& box,
+                                 Color color, int fontSize, bool bold,
+                                 bool italic, const std::string& family) {
+    (void)italic;
+    (void)family;
+    drawRunMono(utf8, box, color, fontSize, bold);
+  }
   virtual void drawRunAtMono(const std::string& utf8,
                              const std::vector<int>& offsets, int originX,
                              const Rect& box, Color color, int fontSize,
@@ -746,15 +761,13 @@ class View : public std::enable_shared_from_this<View> {
 
   // 指针离开本视图。virtual 是给滚动容器的：滚动条要延时隐藏（见 ScrollView）。
   virtual void dispatchMouseLeave();
-  // 指针离开窗口时打断进行中的手势（输入框的拖选、滑块的拖动）。
-  //
-  // 为什么必须在「离开窗口」这一刻打断，而不是等「回到窗口」时再判断：手势
-  // 状态（`selecting_` / `dragging_`）是一个布尔，它只由「按下」与「松开」
-  // 两个事件改变。用户把指针拖出窗口、在窗口外松手时，那条 `WM_LBUTTONUP`
-  // 落在别的窗口上，我们收不到——于是 `selecting_` 永远是 true。指针再回到
-  // 窗口里，`WM_MOUSEMOVE` 一到就继续扩选区，看起来像「拖出去再回来还能接着
-  // 取消选择」。系统的做法是靠 `SetCapture` 把松开消息抢回来；这里不抓鼠标
-  // （抓了会让窗口外的交互全被吞掉），改为在离开时直接结束手势。
+  // 指针离开窗口时是否要打断进行中的手势，由控件按当前场景决定：
+  // 拖选文字、拖滚动条/滑块等需要跨窗口持续；按钮按下、页签按下等默认打断。
+  // 返回 true 表示当前有跨窗口持续的手势，窗口层继续投递 move/up 而不取消。
+  // 脚本自绘控件（如 AgentClient 聊天表面）可设置 `hold_gesture = true`
+  // 在按下/拖拽期间声明同样的跨窗口手势。
+  virtual bool continuesGestureOutsideWindow() const { return holdGesture; }
+  bool treeContinuesGestureOutsideWindow() const;
   virtual void cancelGesture() {}
   virtual bool dispatchKey(const std::string& key);
   virtual bool dispatchText(const std::string& utf8);
@@ -903,6 +916,9 @@ class View : public std::enable_shared_from_this<View> {
 
   bool visible = true;
   bool enabled = true;
+  // 脚本自绘控件声明「当前手势需要跨窗口继续」；窗口移出时不取消手势，
+  // 并把窗口外坐标继续交给 on_mouse_move。
+  bool holdGesture = false;
   // 悬停 / 按下（事件分发维护；控件绘制时读）
   bool hovered = false;
   bool pressed = false;
@@ -1025,8 +1041,8 @@ class View : public std::enable_shared_from_this<View> {
   virtual bool acceptsClick(int localX, int localY) const;
   // 「按下/松开这一下有没有可见的反馈」——决定这个视图要不要接管鼠标按下。
   //
-  // 默认等于 `onMouseDown || onClick || takesFocus() || !role.empty()`，也就是
-  // 「有回调才响应」。但按钮的按下态是**外观**，不该取决于脚本有没有绑事件：
+  // 只绑定 onMouseUp 也要记住按下，才能在拖出视图后收到自己的松开事件。
+  // 按钮的按下态是**外观**，不该取决于脚本有没有绑事件：
   // 没绑 `on_click` 的按钮早先连按下态都进不去，画面上完全没反应——用户报的
   // 「按钮点击没有反馈」有一部分就是这条。可压的控件覆写它返回 true。
   virtual bool takesPress() const;
@@ -1427,6 +1443,7 @@ class Slider : public View {
   void dispatchMouseMove(int windowX, int windowY) override;
   bool dispatchKey(const std::string& key) override;
   // 指针离开窗口：结束拖动（`dragging_`），否则回到窗口后还会继续跟随。
+  bool continuesGestureOutsideWindow() const override;
   void cancelGesture() override;
 
   double value = 0.0;
@@ -1941,9 +1958,7 @@ class Breadcrumb : public View {
 //
 // ── 滚动条是浮层 ──
 //
-// 平时不占位、不显示，指针进入视图才浮出来，离开后延时隐藏。滑块只在鼠标
-// 停在它上面时加粗，停在轨道上不变——那一条是 AiUI 踩出来的：轨道悬停也
-// 加粗的话，指针在轨道上滑动时整条子会一跳一跳。
+// 指针进入或内容正在滚动时显示。滑块仅在鼠标停在它上面时加粗。
 //
 // ── 子类只回答两个数 ──
 //
@@ -1958,9 +1973,8 @@ struct ScrollBarStyle {
   int hotThumbWidth = 8;
   // 滑块长度下限，太短的滑块不好拖
   int minThumbLength = 28;
-  // 与视图边缘的距离。1 是「贴着边但压不到边框线」：0 会让滑块与 1px 边框
-  // 叠在一起，看着像描边加粗了；再大则浮层离边太远，像悬空的一根。
-  int margin = 1;
+  // 默认贴边，悬停时滑块向视图内部加粗。
+  int margin = 0;
   // 两端是圆的，半径取厚度的一半；留开关便于将来改成直角
   bool rounded = true;
   Color track = kNoColor;  // kNoColor 表示不画轨道
@@ -1970,11 +1984,18 @@ struct ScrollBarStyle {
   // 决定（`background != kNoColor ? … : theme().*`）。要固定颜色就显式给。
   Color thumb = kNoColor;
   Color thumbHover = kNoColor;
-  // 鼠标离开多久后隐藏；0 表示**立即**隐藏（默认）。
-  //
-  // 默认值不是 3000：用户要的是「移出就收起」。延时只在某些场景有用（指针
-  // 短暂掠过控件时不让条子闪一下），需要时显式设。
+  // 静止时，指针移出视图后额外保留的时间。默认立即隐藏。
   int hideDelayMs = 0;
+};
+
+// 每个可滚动视图独立计时，滚动不会修改悬停状态。
+class ScrollBarVisibility {
+ public:
+  bool shown(const View& view) const;
+  void showFor(View& view, int milliseconds = 200);
+
+ private:
+  std::weak_ptr<int64_t> deadline_;
 };
 
 class ScrollView : public View {
@@ -2033,7 +2054,7 @@ class ScrollView : public View {
   Rect hTrackRect() const;
   Rect vThumbRect() const;
   Rect hThumbRect() const;
-  // 让滚动条现在出现（内容变多、滚轮之后调）。
+  // 短暂显示滚动条，连续调用延长显示时间。
   void revealScrollBar();
 
   bool setProperty(const std::string& name, const Value& value) override;
@@ -2045,6 +2066,7 @@ class ScrollView : public View {
   void dispatchMouseMove(int windowX, int windowY) override;
   void dispatchMouseLeave() override;
   bool dispatchWheel(int windowX, int windowY, int delta) override;
+  bool continuesGestureOutsideWindow() const override;
   void cancelGesture() override;
   Size measureSelf(const Size& available) override;
 
@@ -2080,6 +2102,7 @@ class ScrollView : public View {
  private:
   enum class Bar { kNone, kVertical, kHorizontal };
 
+  Rect scrollBarArea() const;
   bool hitVThumb(Point local) const;
   bool hitHThumb(Point local) const;
   bool hitVTrack(Point local) const;
@@ -2088,17 +2111,10 @@ class ScrollView : public View {
   int scrollForHThumb(int thumbLeft) const;
   int clampScroll(int offset) const;
   int clampScrollX(int offset) const;
-  void setBarShown(bool shown);
-  // 离开后延时隐藏。延时回调只认「这一次」的序号，所以不需要可取消的定时器
-  // （`Window::after` 没有返回 id），旧回调醒来时看到序号已过就什么都不做。
-  void scheduleBarHide();
-  void hideBarIfIdle(unsigned generation);
-
   Bar dragging_ = Bar::kNone;
   bool vThumbHot_ = false;
   bool hThumbHot_ = false;
-  bool barShown_ = false;
-  unsigned hideGeneration_ = 0;
+  ScrollBarVisibility scrollBarVisibility_;
   // 按下点到滑块起始边的距离，拖动时保持不变
   int dragGrab_ = 0;
 };
@@ -2842,8 +2858,8 @@ class Input : public View {
   bool dispatchMouseUp(int windowX, int windowY) override;
   void dispatchMouseMove(int windowX, int windowY) override;
   bool dispatchDoubleClick(int windowX, int windowY) override;
-  // 指针离开窗口：结束拖选。不结束的话「拖出去、在外面松手、再回窗口」会
-  // 继续扩选区（见 `View::cancelGesture` 的注释）。
+  // 指针离开窗口：拖选文字/拖滑块需要跨窗口持续，由 continuesGesture 判定。
+  bool continuesGestureOutsideWindow() const override;
   void cancelGesture() override;
   // 光标闪烁（见 View::toggleCaretBlink）。只有聚焦的输入框要闪。
   void toggleCaretBlink() override;
@@ -2968,13 +2984,33 @@ class Input : public View {
   bool imeReported_ = false;
 };
 
+// 双栏内部统一按实际像素联动。脚本仍用各控件原有的滚动单位。
+class CodePane : public View {
+ public:
+  virtual int scrollPixels() const = 0;
+  virtual int maxScrollPixels() const = 0;
+  virtual void scrollToPixels(int offset) = 0;
+  virtual int linePixels() const = 0;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  bool dispatchWheel(int windowX, int windowY, int delta) override;
+  void scrollByWheel(int delta);
+
+ protected:
+  ScrollBarVisibility scrollBarVisibility_;
+  void notifyScrollChanged();
+
+ private:
+  friend class CodeView;
+  class CodeView* host_ = nullptr;
+};
+
 // ── CodeEditor：多语言语法高亮代码编辑器 ──
 //
 // 与 Input 的分工：Input 是单行输入框；CodeEditor 是只读或可编辑的多行
 // 代码/富文本展示控件，带行号、语法高亮、横向/纵向滚动、拖选/双击选词与
 // Ctrl+C 复制。高亮规则是数据：内置多种语言方案，脚本可用 `set_highlight`
 // 覆盖关键字/注释/字符串等规则，或用 `highlight_colors` 覆盖全局配色。
-class CodeEditor : public View {
+class CodeEditor : public CodePane {
  public:
   struct Impl;
   CodeEditor();
@@ -2990,8 +3026,10 @@ class CodeEditor : public View {
   bool dispatchMouseDown(int windowX, int windowY) override;
   bool dispatchMouseUp(int windowX, int windowY) override;
   void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
   bool dispatchDoubleClick(int windowX, int windowY) override;
-  bool dispatchWheel(int windowX, int windowY, int delta) override;
+  int linePixels() const override;
+  bool continuesGestureOutsideWindow() const override;
   void cancelGesture() override;
   void toggleCaretBlink() override;
   bool blinksCaret() const override { return focused && visible; }
@@ -3031,6 +3069,9 @@ class CodeEditor : public View {
   bool loadLanguageFile(const std::string& path);
   // 诊断用：当前高亮片段列表，每项 [start, end, kind]（原文 UTF-8 字节下标）。
   Value highlightSpans() const;
+  // 带颜色的高亮片段：每项 [start, end, kind, color]，供 MarkdownPreview
+  // 代码块等控件复用同一套语言配置与分词引擎。
+  Value highlightColoredSpans() const;
   // 内置与自定义语言名列表。
   Value languageNames() const;
 
@@ -3048,8 +3089,181 @@ class CodeEditor : public View {
   int padX = 12;
   Value highlightColors;
 
+ protected:
+  virtual void onTextChanged() {}
+
  private:
+  friend class DiffView;
+  void setDisplayRows(std::vector<int> rows, int count);
+  int scrollPixels() const override { return scrollY(); }
+  int maxScrollPixels() const override { return maxScroll(); }
+  void scrollToPixels(int offset) override { scrollTo(offset); }
   std::unique_ptr<Impl> impl_;
+};
+
+// CodeView 管理左右面板、显示模式与分隔条。滚动位置如何映射由具体视图决定。
+class CodeView : public View {
+ public:
+  enum class Mode { Editor, Preview, Split };
+  ~CodeView() override;
+  const char* kind() const override { return "code_view"; }
+  void setMode(Mode mode);
+  Mode mode() const { return mode_; }
+  void setSyncScroll(bool enabled);
+  bool syncScroll() const { return syncScroll_; }
+  const std::shared_ptr<CodePane>& leftPane() const { return left_; }
+  const std::shared_ptr<CodePane>& rightPane() const { return right_; }
+  const ViewPtr& splitter() const { return splitter_; }
+  CodePane& primaryPane() const;
+  Size measureSelf(const Size& available) override;
+  void layoutChildren(const Rect& content) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+ protected:
+  CodeView(std::shared_ptr<CodePane> left, std::shared_ptr<CodePane> right);
+  virtual int headerHeight() const { return 0; }
+  // source 为主动滚动的栏。重新布局后传 nullptr，供派生类恢复位置。
+  virtual void onSyncScroll(CodePane* source) = 0;
+
+ private:
+  friend class CodePane;
+  class Splitter;
+  void synchronize(CodePane* source);
+  int clampWidth(int width, int available) const;
+
+  std::shared_ptr<CodePane> left_;
+  std::shared_ptr<CodePane> right_;
+  ViewPtr splitter_;
+  Mode mode_ = Mode::Split;
+  double splitRatio_ = 0.5;
+  bool syncScroll_ = true;
+  enum class SyncState { Idle, Scrolling, Layout };
+  SyncState syncState_ = SyncState::Idle;
+};
+
+// ── DiffView：修改前 / 修改后并排对比 ──
+//
+// 两栏共用 CodeEditor 的语言配置与语法高亮，按相同像素偏移对齐。
+// 行级 LCS 对比给删除行标红、新增行标绿。脚本接口：ui.diff_view(before, after, language)。
+class DiffView : public CodeView {
+ public:
+  struct Impl;
+  DiffView();
+  ~DiffView() override;
+  const char* kind() const override { return "diff_view"; }
+  bool loadGit(const std::string& path);
+  bool dispatchWheel(int x, int y, int delta) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+
+  std::string before;
+  std::string after;
+  std::string language = "plaintext";
+  std::string beforeTitle = "修改前";
+  std::string afterTitle = "修改后";
+  int fontSize = 14;
+  int lineHeight = 0;
+  bool lineNumbers = true;
+  bool highlight = true;
+  Value highlightColors;
+
+ private:
+  void onSyncScroll(CodePane* source) override;
+  void updateDiff(const std::string& patch = {});
+  int headerHeight() const override { return scale(30); }
+  std::unique_ptr<Impl> impl_;
+};
+
+// ── MarkdownPreview：只读 Markdown 富文本预览 ──
+//
+// 解析标题、段落、行内样式、列表、代码块、引用、表格与分隔线，支持拖选、
+// 双击选词、Ctrl+A / Ctrl+C、滚轮滚动与统一滚动条。脚本接口：
+// ui.markdown_preview(text="")；内容高度按设计值通过 content_height 读取。
+class MarkdownPreview : public CodePane {
+ public:
+  struct Impl;
+  MarkdownPreview();
+  ~MarkdownPreview() override;
+  const char* kind() const override { return "markdown_preview"; }
+  bool takesFocus() const override { return true; }
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchKey(const std::string& key) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
+  bool dispatchDoubleClick(int windowX, int windowY) override;
+  int linePixels() const override;
+  bool continuesGestureOutsideWindow() const override;
+  void cancelGesture() override;
+  void clearFocus() override;
+  void focusAt(int localX) override { (void)localX; }
+
+  void selectAll();
+  void selectRange(std::size_t begin, std::size_t end);
+  std::string selectedText() const;
+  Value selectionIndices() const;
+  bool copySelection();
+  void scrollTo(int offset);
+  int scrollY() const;
+  int contentHeight() const;
+  int maxScroll() const;
+
+  // 渲染样式：字典键见 md_preview.cpp；setStyle 在现有样式上增量合并，
+  // resetStyle 恢复默认，loadStyleFile 从 JSON 文件完整加载（默认值 + 文件项）。
+  bool setStyle(const Value& rules);
+  Value getStyle() const;
+  bool resetStyle();
+  bool loadStyleFile(const std::string& path);
+
+  // 代码块语法高亮：直接转发给内部 CodeEditor 分词引擎。
+  bool setHighlight(const std::string& lang, const Value& rules);
+  Value getHighlight(const std::string& lang) const;
+  bool resetHighlight(const std::string& lang);
+  bool loadLanguageFile(const std::string& path);
+  Value languageNames() const;
+
+  // 点击链接：已绑定 on_link 时交给脚本；否则交给系统默认浏览器打开。
+  Handler onLink;
+
+  int fontSize = 14;
+  int lineHeight = 0;
+  int padX = 16;  // 左右等宽，固定高度时还需容纳贴边滚动条。
+  int padY = 0;
+  bool selectable = true;
+  // false：固定高度，内容溢出时显示自身滚动条（模式 1）。
+  // true ：高度随内容自适应（wrap），不画自身滚动条，由父视图（如 ScrollView）滚动（模式 2）。
+  bool autoHeight = false;
+  Color selectionColor = kNoColor;
+  // 代码块高亮复用 CodeEditor 的调色板覆盖字典（与 CodeEditor.highlight_colors 同形）。
+  Value highlightColors;
+
+ private:
+  int scrollPixels() const override;
+  int maxScrollPixels() const override;
+  void scrollToPixels(int offset) override;
+  friend class MarkdownCodeView;
+  std::unique_ptr<Impl> impl_;
+};
+
+// Markdown 的源码与预览使用同一份文本。单栏与双栏切换保留各自控件。
+class MarkdownCodeView : public CodeView {
+ public:
+  MarkdownCodeView();
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchWheel(int x, int y, int delta) override;
+
+ private:
+  void onSyncScroll(CodePane* source) override;
+  // 按源码行保存阅读位置。没有可用标题或滚到末尾时保留全篇比例。
+  double sourceLine_ = -1;
+  double progress_ = 0;
 };
 
 // ── Window ──
@@ -3269,7 +3483,12 @@ class Window : public std::enable_shared_from_this<Window> {
   void mouseUp(int windowX, int windowY);
   void mouseMove(int windowX, int windowY);
   bool doubleClick(int windowX, int windowY);
+  // 指针离开窗口：有跨窗口手势时只清悬停、保留手势；否则结束悬停与手势。
+  void pointerLeftWindow();
+  // 无条件结束悬停与手势（失去捕获等场景用）。
   void mouseLeave();
+  // 当前是否有一个在指针离开窗口后仍应继续的手势。
+  bool continuesGestureOutsideWindow() const;
   // 按「指针底下那个视图声明的形状」设置系统光标。`WM_SETCURSOR` 调。
   void applyCursor(int windowX, int windowY);
 

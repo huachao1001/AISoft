@@ -707,7 +707,10 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/widgets/label.cpp
   src/libs/ui/src/widgets/button.cpp
   src/libs/ui/src/widgets/input.cpp
-  src/libs/ui/src/widgets/code_editor.cpp
+  src/libs/ui/src/widgets/code/code_editor.cpp
+  src/libs/ui/src/widgets/code/code_view.cpp
+  src/libs/ui/src/widgets/code/md_preview.cpp
+  src/libs/ui/src/widgets/code/diff_view.cpp
   src/libs/ui/src/widgets/option.cpp
   src/libs/ui/src/widgets/radio_group.cpp
   src/libs/ui/src/widgets/progress.cpp
@@ -740,7 +743,11 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_button.cpp
   src/libs/ui/src/script/fn/fn_input.cpp
   src/libs/ui/src/script/fn/fn_code_editor.cpp
+  src/libs/ui/src/script/fn/fn_markdown_preview.cpp
+  src/libs/ui/src/script/fn/fn_code_view.cpp
   src/libs/ui/src/script/fn/fn_rich_text.cpp
+  src/libs/ui/src/script/fn/fn_diff_view.cpp
+  src/libs/ui/src/script/fn/fn_compare_view.cpp
   src/libs/ui/src/script/fn/fn_password_box.cpp
   src/libs/ui/src/script/fn/fn_checkbox.cpp
   src/libs/ui/src/script/fn/fn_radio.cpp
@@ -957,15 +964,15 @@ set_target_properties(aipy_pylib_image PROPERTIES OUTPUT_NAME "image_pylib")
 # ── CodeEditor 语言配置：构建期把 JSON 配置嵌入 C++ ──
 #
 # 语言高亮规则是数据，不写在 C++ 里。每种语言一个
-# `src/libs/ui/languages/<id>.json`，配置改动后重新配置/构建即可生效；
+# `src/libs/ui/src/widgets/code/languages/<id>.json`，配置改动后重新配置/构建即可生效；
 # 产物仍是单文件，不依赖运行期目录。
 file(GLOB AIPY_UI_LANGUAGE_FILES CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/ui/languages/*.json")
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/libs/ui/src/widgets/code/languages/*.json")
 list(SORT AIPY_UI_LANGUAGE_FILES)
 set(AIPY_UI_LANGUAGE_INC
     "${CMAKE_CURRENT_BINARY_DIR}/generated/code_editor_languages.inc")
 file(WRITE "${AIPY_UI_LANGUAGE_INC}"
-     "// 由 CMake 从 src/libs/ui/languages/*.json 生成，勿手改。\n")
+     "// 由 CMake 从 src/libs/ui/src/widgets/code/languages/*.json 生成，勿手改。\n")
 foreach(_lang_file IN LISTS AIPY_UI_LANGUAGE_FILES)
   get_filename_component(_lang_id "${_lang_file}" NAME_WE)
   file(READ "${_lang_file}" _lang_json)

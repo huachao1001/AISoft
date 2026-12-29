@@ -28,6 +28,7 @@
 #include "aipy/fsutil.h"
 
 #include <algorithm>
+#include <cctype>
 #include <new>
 #include <string>
 #include <vector>
@@ -1308,6 +1309,13 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
             repaint(handle, state);
             return 0;
           }
+          // 文本拖选、滚动条/滑块拖动等需要跨窗口持续；此时继续派发移动事件，
+          // 由控件自己按边界夹取（拖出窗口仍有选区/滚动）。
+          if (window->continuesGestureOutsideWindow()) {
+            window->mouseMove(x, y);
+            repaint(handle, state);
+            return 0;
+          }
           window->mouseLeave();
           repaint(handle, state);
           return 0;
@@ -1353,7 +1361,7 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       if (cursorStaysOnWindow(handle, &point)) {
         window->mouseMove(point.x, point.y);
       } else {
-        window->mouseLeave();
+        window->pointerLeftWindow();
       }
       return 0;
     }
@@ -2243,6 +2251,26 @@ bool setClipboardText(const std::string& utf8) {
   return ok;
 }
 
+bool openExternalUrl(const std::string& url) {
+  if (url.empty()) return false;
+  std::string lower;
+  lower.reserve(16);
+  for (std::size_t i = 0; i < url.size() && i < 16; ++i) {
+    lower.push_back(static_cast<char>(
+        std::tolower(static_cast<unsigned char>(url[i]))));
+  }
+  const bool allowed =
+      lower.compare(0, 7, "http://") == 0 ||
+      lower.compare(0, 8, "https://") == 0 ||
+      lower.compare(0, 7, "mailto:") == 0;
+  if (!allowed) return false;
+  const std::wstring wide = toWide(url);
+  if (wide.empty()) return false;
+  const HINSTANCE result = ShellExecuteW(nullptr, L"open", wide.c_str(),
+                                         nullptr, nullptr, SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(result) > 32;
+}
+
 
 // ── 指针形状 ──
 //
@@ -2259,6 +2287,12 @@ void setCursor(void* handle, const std::string& shape) {
     name = reinterpret_cast<LPCWSTR>(IDC_IBEAM);
   } else if (shape == "hand") {
     name = reinterpret_cast<LPCWSTR>(IDC_HAND);
+  } else if (shape == "size_h" || shape == "ew-resize" ||
+             shape == "col-resize") {
+    name = reinterpret_cast<LPCWSTR>(IDC_SIZEWE);
+  } else if (shape == "size_v" || shape == "ns-resize" ||
+             shape == "row-resize") {
+    name = reinterpret_cast<LPCWSTR>(IDC_SIZENS);
   }
   SetCursor(LoadCursorW(nullptr, name));
 }
@@ -2303,6 +2337,138 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
     done += got;
   }
   CloseHandle(file);
+  return true;
+}
+
+namespace {
+
+// 仅运行固定的 Git 子命令，以参数传入路径，不经过命令解释器。
+// 输出管道只继承写端，避免把应用其他可继承的句柄交给子进程。
+bool runGit(const std::wstring& exe, const std::wstring& cwd,
+            const std::wstring& args, std::string* output) {
+  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+  HANDLE readEnd = nullptr, writeEnd = nullptr;
+  if (!CreatePipe(&readEnd, &writeEnd, &sa, 0)) return false;
+  SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+  HANDLE nullFile = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  STARTUPINFOEXW info{};
+  info.StartupInfo.cb = sizeof(info);
+  info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  info.StartupInfo.hStdInput = info.StartupInfo.hStdError = nullFile;
+  info.StartupInfo.hStdOutput = writeEnd;
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+  std::vector<unsigned char> storage(bytes);
+  info.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  PROCESS_INFORMATION process{};
+  bool started = false;
+  if (nullFile != INVALID_HANDLE_VALUE &&
+      InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &bytes)) {
+    HANDLE inherit[] = {writeEnd, nullFile};
+    std::wstring cmd = L"\"" + exe + L"\" --no-pager --literal-pathspecs "
+                        L"-c core.fsmonitor=false " + args;
+    started = UpdateProcThreadAttribute(info.lpAttributeList, 0,
+                  PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof(inherit), nullptr, nullptr) &&
+              CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                  CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                  cwd.c_str(), &info.StartupInfo, &process);
+    DeleteProcThreadAttributeList(info.lpAttributeList);
+  }
+  CloseHandle(writeEnd);
+  if (nullFile != INVALID_HANDLE_VALUE) CloseHandle(nullFile);
+  if (!started) {
+    CloseHandle(readEnd);
+    return false;
+  }
+  CloseHandle(process.hThread);
+  output->clear();
+  const ULONGLONG start = GetTickCount64();
+  bool done = false;
+  while (GetTickCount64() - start < 10000) {
+    DWORD available = 0;
+    if (!PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr)) {
+      done = GetLastError() == ERROR_BROKEN_PIPE;
+      break;
+    }
+    if (!available) {
+      WaitForSingleObject(process.hProcess, 2);
+      continue;
+    }
+    char buffer[16384];
+    DWORD got = 0;
+    if (!ReadFile(readEnd, buffer, sizeof(buffer), &got, nullptr) || !got ||
+        output->size() + got > 64u * 1024 * 1024) break;
+    output->append(buffer, got);
+  }
+  CloseHandle(readEnd);
+  DWORD exitCode = 1;
+  if (!done || WaitForSingleObject(process.hProcess, 1000) != WAIT_OBJECT_0) {
+    TerminateProcess(process.hProcess, 1);
+  } else {
+    GetExitCodeProcess(process.hProcess, &exitCode);
+  }
+  CloseHandle(process.hProcess);
+  return exitCode == 0;
+}
+
+}  // namespace
+
+bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
+                 std::string* patch, std::string* error) {
+  auto fail = [&](const char* message) { *error = message; return false; };
+  if (path.empty() || path.find_first_of("\"\r\n") != std::string::npos ||
+      path.find('\0') != std::string::npos) return fail("文件路径无效");
+  std::vector<wchar_t> paths(32768), buf(32768);
+  DWORD n = GetEnvironmentVariableW(L"PATH", paths.data(), static_cast<DWORD>(paths.size()));
+  if (!n || n >= paths.size() ||
+      !(n = SearchPathW(paths.data(), L"git.exe", nullptr,
+                        static_cast<DWORD>(buf.size()), buf.data(), nullptr)) ||
+      n >= buf.size()) return fail("在 PATH 中找不到 git.exe");
+  const std::wstring git(buf.data());
+  n = GetFullPathNameW(toWide(path).c_str(), static_cast<DWORD>(buf.size()), buf.data(), nullptr);
+  if (!n || n >= buf.size()) return fail("文件路径无效");
+  const std::wstring full(buf.data());
+  const DWORD attr = GetFileAttributesW(full.c_str());
+  const DWORD err = GetLastError();
+  const bool exists = attr != INVALID_FILE_ATTRIBUTES;
+  if ((exists && (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) ||
+      (!exists && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)) {
+    return fail("请选择可读取的普通文本文件");
+  }
+  // 文件或其父目录已被删除时，从最近仍存在的父目录定位仓库。
+  std::size_t pos = full.find_last_of(L'\\');
+  while (pos != std::wstring::npos && pos > 2 &&
+         GetFileAttributesW(full.substr(0, pos).c_str()) == INVALID_FILE_ATTRIBUTES) {
+    pos = full.find_last_of(L'\\', pos - 1);
+  }
+  if (pos == std::wstring::npos) return fail("无法定位文件目录");
+  const std::wstring cwd = full.substr(0, pos + 1);
+  std::wstring file = full.substr(pos + 1);
+  for (auto& c : file) if (c == L'\\') c = L'/';
+  const std::wstring arg = L" -- \"" + file + L"\"";
+  std::string entry;
+  if (!runGit(git, cwd, L"ls-tree -z HEAD" + arg, &entry)) {
+    return fail("无法读取 Git HEAD，请确认文件位于已有提交的仓库中");
+  }
+  if (entry.empty() && !exists) return fail("HEAD 和工作区中都没有该文件");
+  if (!entry.empty()) {
+    if (entry.compare(0, 3, "100") != 0 ||
+        !runGit(git, cwd, L"cat-file blob \"HEAD:./" + file + L"\"", before)) {
+      return fail("无法读取 HEAD 中的文本文件");
+    }
+    if (before->compare(0, 3, "\xEF\xBB\xBF") == 0) before->erase(0, 3);
+  }
+  if (exists && !readTextFile(path, after)) return fail("无法读取工作区文件");
+  if (before->find('\0') != std::string::npos || after->find('\0') != std::string::npos) {
+    return fail("不支持二进制文件");
+  }
+  if (!entry.empty() && exists &&
+      !runGit(git, cwd, L"diff --no-ext-diff --no-textconv --no-renames --no-color "
+                         L"--unified=0 HEAD" + arg, patch)) {
+    return fail("Git 差异读取失败");
+  }
   return true;
 }
 
@@ -2396,10 +2562,16 @@ bool startFileDrag(void*, const std::vector<std::string>&) { return false; }
 // 而不是静默当作成功——那会让调用方以为数据已经出去了。
 bool clipboardText(std::string*) { return false; }
 bool setClipboardText(const std::string&) { return false; }
+bool openExternalUrl(const std::string&) { return false; }
 // 非 Windows 上还没有自读映像的实现。返回 false 让调用方报「找不到资源」，
 // 而不是让脚本拿到一份空数据去解析。
 bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
 bool readTextFile(const std::string&, std::string*) { return false; }
+bool gitFileDiff(const std::string&, std::string*, std::string*, std::string*,
+                 std::string* error) {
+  *error = "当前平台未提供 Git 文件读取";
+  return false;
+}
 
 }  // namespace native
 }  // namespace ui

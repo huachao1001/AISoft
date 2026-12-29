@@ -1,0 +1,63 @@
+{
+  "id": "elixir",
+  "name": "Elixir",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "decorator",
+      "regex": "@[A-Za-z_]\\w*",
+      "color": "#795E26"
+    },
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"\"\"",
+      "end": "\"\"\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:def|defp|defmodule|defprotocol|defimpl|defstruct|defmacro|defmacrop|defguard|do|end|fn|if|unless|case|cond|with|for|receive|after|try|rescue|catch|else|when|in|and|or|not|true|false|nil)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:IO|Enum|String|List|Map|Kernel|Atom|BitString|Float|Function|Integer|PID|Port|Reference|Tuple)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:inspect|puts|gets|write|map|filter|reduce|each|length|upcase|downcase|split|first|last|get|put|merge|spawn|send|self)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|nil)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

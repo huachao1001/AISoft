@@ -1,0 +1,63 @@
+{
+  "id": "javascript",
+  "name": "Javascript",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "`(?:\\\\.|[^`\\\\])*`",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|from|function|get|if|import|in|instanceof|let|new|of|return|set|static|super|switch|this|throw|try|typeof|var|void|while|with|yield)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:Array|ArrayBuffer|BigInt|Boolean|Date|Error|Function|Map|Number|Object|Promise|Proxy|RegExp|Set|String|Symbol|WeakMap|WeakSet|URL)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:console|window|document|Math|JSON|Date|Object|Array|String|Number|Boolean|Promise|Set|Map|parseInt|parseFloat|isNaN|isFinite|setTimeout|setInterval|clearTimeout|clearInterval|fetch|require|module|exports|process|Buffer)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|null|undefined|NaN|Infinity)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

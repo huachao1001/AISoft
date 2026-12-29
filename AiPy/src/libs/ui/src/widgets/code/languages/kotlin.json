@@ -1,0 +1,59 @@
+{
+  "id": "kotlin",
+  "name": "Kotlin",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?://.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "/\\*",
+      "end": "\\*/",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"\"\"",
+      "end": "\"\"\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:as|break|class|continue|do|else|for|fun|if|in|interface|is|object|package|return|super|this|throw|try|typealias|val|var|when|while|by|catch|constructor|delegate|dynamic|field|file|finally|get|import|init|param|property|receiver|set|setparam|where|actual|abstract|annotation|companion|const|crossinline|data|enum|expect|external|final|infix|inline|inner|internal|lateinit|noinline|open|operator|out|override|private|protected|public|reified|sealed|suspend|tailrec|vararg)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "type",
+      "regex": "\\b(?:Int|Long|Short|Byte|Float|Double|Boolean|Char|String|Any|Unit|Nothing|List|Map|Set|MutableList|Array)\\b",
+      "color": "#267F99"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|null)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

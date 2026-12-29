@@ -94,7 +94,7 @@ void GroupView::layoutChildren(const Rect& content) {
   std::vector<Plan> plans;
   plans.reserve(children_.size());
 
-  float totalWeight = 0.0f;
+  double totalWeight = 0.0;
   int fixedTotal = 0;
 
   for (const ViewPtr& child : children_) {
@@ -149,6 +149,8 @@ void GroupView::layoutChildren(const Rect& content) {
       plans.size() > 1 ? gapPixels * static_cast<int>(plans.size() - 1) : 0;
   const int spare = std::max(0, mainRoom - fixedTotal - gapTotal);
   int offset = 0;
+  double cumulativeWeight = 0.0;
+  int allocated = 0;
 
   for (std::size_t index = 0; index < plans.size(); ++index) {
     Plan& plan = plans[index];
@@ -161,8 +163,12 @@ void GroupView::layoutChildren(const Rect& content) {
         horizontal ? scale(child->marginRight) : scale(child->marginBottom);
 
     int mainSize = plan.mainSize;
-    if (plan.weight > 0.0f && totalWeight > 0.0f) {
-      mainSize = static_cast<int>(spare * (plan.weight / totalWeight));
+    if (plan.weight > 0.0f && totalWeight > 0.0) {
+      // 对累计边界取整，避免逐项截断让等分的两栏在奇数宽度下漏掉最右一列。
+      cumulativeWeight += plan.weight;
+      const int end = static_cast<int>(spare * (cumulativeWeight / totalWeight));
+      mainSize = end - allocated;
+      allocated = end;
     }
 
     // 交叉轴尺寸

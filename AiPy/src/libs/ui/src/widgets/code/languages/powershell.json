@@ -1,0 +1,53 @@
+{
+  "id": "powershell",
+  "name": "Powershell",
+  "ignore_case": true,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "comment",
+      "regex": "<\\#",
+      "end": "\\#>",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:if|else|elseif|switch|foreach|for|while|do|until|break|continue|return|function|param|begin|process|end|try|catch|finally|throw|trap|class|enum|using|namespace|filter|workflow|parallel|sequence|in)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:Write\\-Host|Write\\-Output|Get\\-ChildItem|Get\\-Content|Set\\-Content|Get\\-Item|Set\\-Item|Remove\\-Item|New\\-Item|Copy\\-Item|Move\\-Item|Get\\-Command|Get\\-Process|Start\\-Process|Stop\\-Process|Select\\-Object|Where\\-Object|ForEach\\-Object|Sort\\-Object|Measure\\-Object|ConvertTo\\-Json|ConvertFrom\\-Json|Invoke\\-WebRequest)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:\\$true|\\$false|\\$null)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

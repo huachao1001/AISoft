@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,12 +50,17 @@
 // 文件图标）。它们在 shellapi.h 里；shlobj.h 不带它们（`WIN32_LEAN_AND_MEAN`
 // 下尤其如此）。
 #include <shellapi.h>
+// 彩色 emoji：GDI+ 只能画 COLR 字体的单色轮廓，彩色字形必须走 Direct2D。
+#include <d2d1.h>
+#include <dwrite.h>
 
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "shell32.lib")
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
 
 namespace aipy {
 namespace ui {
@@ -178,6 +184,349 @@ const wchar_t* pickIconFamily() {
     }
   }
   return nullptr;
+}
+
+// Emoji 字体：正文/等宽字体里没有彩色表情字形，遇到 emoji 码点回退到它。
+// 候选里不放 Segoe UI Symbol：那个字体把很多 emoji 画成单色符号，观感不对。
+const wchar_t* pickEmojiFamily() {
+  static const wchar_t* kCandidates[] = {L"Segoe UI Emoji"};
+  static const wchar_t* chosen = nullptr;
+  static bool probed = false;
+  if (probed) return chosen;
+  probed = true;
+  for (const wchar_t* candidate : kCandidates) {
+    Gdiplus::FontFamily family(candidate);
+    if (family.IsAvailable()) {
+      chosen = candidate;
+      return chosen;
+    }
+  }
+  chosen = pickFamily();
+  return chosen;
+}
+
+bool isEmojiCodepoint(unsigned int cp) {
+  if (cp >= 0x1F000 && cp <= 0x1FAFF) return true;
+  if (cp >= 0x1F1E6 && cp <= 0x1F1FF) return true;
+  if (cp >= 0x2600 && cp <= 0x27BF) return true;
+  if (cp >= 0x2B00 && cp <= 0x2BFF) return true;
+  if (cp >= 0x231A && cp <= 0x231B) return true;
+  if (cp >= 0x23E9 && cp <= 0x23F3) return true;
+  if (cp >= 0x23F8 && cp <= 0x23FA) return true;
+  if (cp >= 0x25AA && cp <= 0x25AB) return true;
+  if (cp >= 0x25FB && cp <= 0x25FE) return true;
+  if (cp >= 0x2934 && cp <= 0x2935) return true;
+  if (cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299) {
+    return true;
+  }
+  if (cp == 0xFE0F || cp == 0x200D || cp == 0x20E3) return true;
+  return false;
+}
+
+struct WideCp {
+  std::size_t at = 0;
+  std::size_t len = 1;
+  unsigned int cp = 0;
+};
+
+std::vector<WideCp> decodeWide(const std::wstring& wide) {
+  std::vector<WideCp> out;
+  out.reserve(wide.size());
+  for (std::size_t at = 0; at < wide.size();) {
+    WideCp item;
+    item.at = at;
+    item.len = 1;
+    const unsigned int unit = static_cast<unsigned int>(wide[at]);
+    if (unit >= 0xD800 && unit <= 0xDBFF && at + 1 < wide.size()) {
+      const unsigned int low = static_cast<unsigned int>(wide[at + 1]);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        item.len = 2;
+        item.cp = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+      } else {
+        item.cp = unit;
+      }
+    } else {
+      item.cp = unit;
+    }
+    out.push_back(item);
+    at += item.len;
+  }
+  return out;
+}
+
+bool cpIsEmoji(const std::vector<WideCp>& cps, std::size_t index) {
+  if (index >= cps.size()) return false;
+  const unsigned int cp = cps[index].cp;
+  if (isEmojiCodepoint(cp)) return true;
+  // ZWJ 连接序列：前后两侧都按 emoji 走同一个字体，避免中间断成两段。
+  if (index > 0 && cps[index - 1].cp == 0x200D) return true;
+  if (index + 1 < cps.size() && cps[index + 1].cp == 0x200D) return true;
+  // keycap / 强制 emoji 样式：X + U+FE0F
+  if (index + 1 < cps.size() && cps[index + 1].cp == 0xFE0F) return true;
+  return false;
+}
+
+struct TextRun {
+  std::wstring text;
+  bool emoji = false;
+};
+
+std::vector<TextRun> splitEmojiRuns(const std::wstring& wide) {
+  std::vector<TextRun> runs;
+  const std::vector<WideCp> cps = decodeWide(wide);
+  for (std::size_t i = 0; i < cps.size(); ++i) {
+    const bool emoji = cpIsEmoji(cps, i);
+    if (runs.empty() || runs.back().emoji != emoji) {
+      TextRun run;
+      run.emoji = emoji;
+      runs.push_back(std::move(run));
+    }
+    runs.back().text.append(wide, cps[i].at, cps[i].len);
+  }
+  return runs;
+}
+
+bool hasEmoji(const std::wstring& wide) {
+  const std::vector<WideCp> cps = decodeWide(wide);
+  for (std::size_t i = 0; i < cps.size(); ++i) {
+    if (cpIsEmoji(cps, i)) return true;
+  }
+  return false;
+}
+
+// ── 彩色 emoji（Direct2D + DirectWrite）──
+//
+// GDI+ 的 DrawString 遇到 COLR 彩色字体只取轮廓，画出来是单色线条。
+// 彩色字形必须由 Direct2D 的 `ENABLE_COLOR_FONT` 路径渲染。这里把 emoji
+// 片段画进一块预乘 alpha 的 DIB，再用 GDI+ 画到主画布，避免和 GDI+ 的
+// 绘制状态互相干扰。位图按 (文本, 字号, 颜色) 缓存，emoji 在界面里重复
+// 出现时不会每帧重新栅格化。
+
+// 变体选择符、肤色修饰、keycap、标签字符：属于前一个 emoji 的组成部分。
+bool isEmojiModifier(unsigned int cp) {
+  if (cp == 0xFE0E || cp == 0xFE0F || cp == 0x20E3) return true;
+  if (cp >= 0x1F3FB && cp <= 0x1F3FF) return true;
+  if (cp >= 0xE0020 && cp <= 0xE007F) return true;
+  return false;
+}
+
+// 返回 [start, end) 区间：独立 emoji 各自成簇，ZWJ 序列、肤色/变体修饰、
+// 国旗两枚区域指示符合成一簇，避免把独立表情错误合并成一个宽度单位。
+std::size_t emojiClusterEnd(const std::vector<WideCp>& cps, std::size_t start) {
+  std::size_t j = start + 1;
+  const bool riStart =
+      cps[start].cp >= 0x1F1E6 && cps[start].cp <= 0x1F1FF;
+  while (j < cps.size()) {
+    const unsigned int cp = cps[j].cp;
+    if (isEmojiModifier(cp) || cp == 0x200D || cps[j - 1].cp == 0x200D) {
+      ++j;
+      continue;
+    }
+    if (riStart && j == start + 1 && cp >= 0x1F1E6 && cp <= 0x1F1FF) {
+      ++j;
+      continue;
+    }
+    break;
+  }
+  return j;
+}
+
+std::wstring clusterText(const std::wstring& wide,
+                         const std::vector<WideCp>& cps, std::size_t start,
+                         std::size_t end) {
+  if (start >= end || end > cps.size()) return std::wstring();
+  const std::size_t at = cps[start].at;
+  const std::size_t stop = cps[end - 1].at + cps[end - 1].len;
+  if (stop <= at || stop > wide.size()) return std::wstring();
+  return wide.substr(at, stop - at);
+}
+
+struct EmojiMetrics {
+  int width = 0;
+  int height = 0;
+};
+
+struct D2DContext {
+  ComPtr<ID2D1Factory> factory;
+  ComPtr<ID2D1DCRenderTarget> target;
+  ComPtr<IDWriteFactory> dwrite;
+  std::map<int, ComPtr<IDWriteTextFormat>> formats;
+  bool ready = false;
+  bool tried = false;
+};
+
+D2DContext& d2dContext() {
+  static D2DContext ctx;
+  if (ctx.tried) return ctx;
+  ctx.tried = true;
+  if (FAILED(D2D1CreateFactory(
+          D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), nullptr,
+          reinterpret_cast<void**>(ctx.factory.GetAddressOf()))) ||
+      !ctx.factory) {
+    return ctx;
+  }
+  if (FAILED(DWriteCreateFactory(
+          DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+          reinterpret_cast<IUnknown**>(ctx.dwrite.GetAddressOf()))) ||
+      !ctx.dwrite) {
+    return ctx;
+  }
+  const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                        D2D1_ALPHA_MODE_PREMULTIPLIED),
+      96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE,
+      D2D1_FEATURE_LEVEL_DEFAULT);
+  if (FAILED(ctx.factory->CreateDCRenderTarget(&props, &ctx.target)) ||
+      !ctx.target) {
+    return ctx;
+  }
+  ctx.ready = true;
+  return ctx;
+}
+
+IDWriteTextFormat* emojiTextFormat(int fontSize) {
+  D2DContext& ctx = d2dContext();
+  if (!ctx.ready) return nullptr;
+  const auto it = ctx.formats.find(fontSize);
+  if (it != ctx.formats.end()) return it->second.Get();
+  ComPtr<IDWriteTextFormat> format;
+  if (FAILED(ctx.dwrite->CreateTextFormat(
+          pickEmojiFamily(), nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+          static_cast<float>(fontSize), L"", &format)) ||
+      !format) {
+    return nullptr;
+  }
+  format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+  format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+  format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+  IDWriteTextFormat* raw = format.Get();
+  ctx.formats.emplace(fontSize, std::move(format));
+  return raw;
+}
+
+EmojiMetrics emojiMetrics(const std::wstring& text, int fontSize) {
+  static std::map<std::wstring, EmojiMetrics> cache;
+  std::wstring key = text;
+  key.push_back(L'\x1f');
+  key += std::to_wstring(fontSize);
+  const auto found = cache.find(key);
+  if (found != cache.end()) return found->second;
+
+  EmojiMetrics result;
+  result.width = fontSize;
+  result.height = static_cast<int>(fontSize * 1.33f + 0.5f);
+  IDWriteTextFormat* format = emojiTextFormat(fontSize);
+  D2DContext& ctx = d2dContext();
+  if (format != nullptr && ctx.ready) {
+    ComPtr<IDWriteTextLayout> layout;
+    if (SUCCEEDED(ctx.dwrite->CreateTextLayout(
+            text.c_str(), static_cast<UINT32>(text.size()), format, 4096.0f,
+            4096.0f, &layout)) &&
+        layout) {
+      DWRITE_TEXT_METRICS metrics = {};
+      if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+        const int w = static_cast<int>(
+            metrics.widthIncludingTrailingWhitespace + 0.5f);
+        const int h = static_cast<int>(metrics.height + 0.5f);
+        if (w > 0) result.width = w;
+        if (h > 0) result.height = h;
+      }
+    }
+  }
+  if (cache.size() >= 512) cache.clear();
+  cache[key] = result;
+  return result;
+}
+
+struct EmojiBitmap {
+  std::vector<unsigned char> pixels;
+  Gdiplus::Bitmap* bitmap = nullptr;
+  int width = 0;
+  int height = 0;
+  ~EmojiBitmap() { delete bitmap; }
+};
+
+EmojiBitmap* emojiBitmap(const std::wstring& text, int fontSize, Color color) {
+  static std::map<std::wstring, std::unique_ptr<EmojiBitmap>> cache;
+  std::wstring key = text;
+  key.push_back(L'\x1f');
+  key += std::to_wstring(fontSize);
+  key.push_back(L'\x1f');
+  key += std::to_wstring(color);
+  const auto found = cache.find(key);
+  if (found != cache.end()) return found->second.get();
+
+  D2DContext& ctx = d2dContext();
+  if (!ctx.ready) return nullptr;
+  IDWriteTextFormat* format = emojiTextFormat(fontSize);
+  if (format == nullptr) return nullptr;
+  const EmojiMetrics metrics = emojiMetrics(text, fontSize);
+  const int width = metrics.width > 0 ? metrics.width : fontSize;
+  const int height = metrics.height > 0 ? metrics.height : fontSize;
+
+  HDC screen = GetDC(nullptr);
+  if (screen == nullptr) return nullptr;
+  HDC dc = CreateCompatibleDC(screen);
+  if (dc == nullptr) {
+    ReleaseDC(nullptr, screen);
+    return nullptr;
+  }
+  BITMAPINFO bmi = {};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = width;
+  bmi.bmiHeader.biHeight = -height;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP hbm = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  HGDIOBJ old = hbm != nullptr ? SelectObject(dc, hbm) : nullptr;
+  RECT rc = {0, 0, width, height};
+  bool ok = hbm != nullptr && bits != nullptr && SUCCEEDED(ctx.target->BindDC(dc, &rc));
+  if (ok) {
+    ComPtr<ID2D1SolidColorBrush> brush;
+    ctx.target->CreateSolidColorBrush(
+        D2D1::ColorF(static_cast<float>((color >> 16) & 0xFF) / 255.0f,
+                     static_cast<float>((color >> 8) & 0xFF) / 255.0f,
+                     static_cast<float>(color & 0xFF) / 255.0f,
+                     static_cast<float>(alphaOf(color)) / 255.0f),
+        &brush);
+    ctx.target->BeginDraw();
+    ctx.target->Clear(D2D1::ColorF(0, 0.0f));
+    ctx.target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    ctx.target->DrawText(
+        text.c_str(), static_cast<UINT32>(text.size()), format,
+        D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height)),
+        brush.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    ok = SUCCEEDED(ctx.target->EndDraw());
+    GdiFlush();
+  }
+  auto entry = std::make_unique<EmojiBitmap>();
+  entry->width = width;
+  entry->height = height;
+  if (ok) {
+    entry->pixels.resize(static_cast<std::size_t>(width) *
+                         static_cast<std::size_t>(height) * 4u);
+    std::memcpy(entry->pixels.data(), bits, entry->pixels.size());
+    // Bitmap 不复制像素，pixels 必须和 Bitmap 同寿命（下面一起存进缓存节点）。
+    entry->bitmap = new Gdiplus::Bitmap(
+        width, height, width * 4, PixelFormat32bppPARGB, entry->pixels.data());
+    if (entry->bitmap->GetLastStatus() != Gdiplus::Ok) {
+      delete entry->bitmap;
+      entry->bitmap = nullptr;
+    }
+  }
+  if (old != nullptr) SelectObject(dc, old);
+  if (hbm != nullptr) DeleteObject(hbm);
+  DeleteDC(dc);
+  ReleaseDC(nullptr, screen);
+  if (entry->bitmap == nullptr) return nullptr;
+  if (cache.size() >= 256) cache.clear();
+  EmojiBitmap* raw = entry.get();
+  cache.emplace(key, std::move(entry));
+  return raw;
 }
 
 // 图标字形的**墨迹**尺寸（相对于字号）。
@@ -317,11 +666,16 @@ Gdiplus::Graphics* measureGraphics() {
 // 每次新建——那时只是慢一点，不会错。
 constexpr std::size_t kFontCacheLimit = 16;
 
-Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false) {
+Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false,
+                          bool emoji = false, bool italic = false,
+                          const std::string& family = std::string()) {
   struct Entry {
     int pixelSize = 0;
     bool bold = false;
     bool mono = false;
+    bool emoji = false;
+    bool italic = false;
+    std::string family;
     Gdiplus::Font* font = nullptr;
   };
   static Entry entries[kFontCacheLimit];
@@ -330,15 +684,34 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false) {
 
   for (std::size_t i = 0; i < count; ++i) {
     if (entries[i].pixelSize == pixelSize && entries[i].bold == bold &&
-        entries[i].mono == mono) {
+        entries[i].mono == mono && entries[i].emoji == emoji &&
+        entries[i].italic == italic && entries[i].family == family) {
       return entries[i].font;
     }
   }
 
-  auto* font = new Gdiplus::Font(
-      mono ? pickMonoFamily() : pickFamily(), static_cast<Gdiplus::REAL>(pixelSize),
-      bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-      Gdiplus::UnitPixel);
+  const wchar_t* chosen = emoji ? pickEmojiFamily()
+                                : (mono ? pickMonoFamily() : pickFamily());
+  std::wstring customFamily;
+  if (!emoji && !family.empty()) {
+    customFamily = toWide(family);
+    if (!customFamily.empty()) {
+      Gdiplus::FontFamily probe(customFamily.c_str());
+      if (probe.IsAvailable()) chosen = customFamily.c_str();
+    }
+  }
+  // 彩色 emoji 字体通常没有粗体/斜体字重，强行加样式会让 GDI+ 建字体失败。
+  int styleBits = 0;
+  if (!emoji) {
+    if (bold) styleBits |= Gdiplus::FontStyleBold;
+    if (italic) styleBits |= Gdiplus::FontStyleItalic;
+  }
+  const Gdiplus::FontStyle style =
+      static_cast<Gdiplus::FontStyle>(styleBits == 0 ? Gdiplus::FontStyleRegular
+                                                     : styleBits);
+  auto* font = new Gdiplus::Font(chosen,
+                                 static_cast<Gdiplus::REAL>(pixelSize),
+                                 style, Gdiplus::UnitPixel);
   if (font == nullptr) return nullptr;
   if (!font->IsAvailable()) {
     delete font;
@@ -349,6 +722,9 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false) {
     entries[count].pixelSize = pixelSize;
     entries[count].bold = bold;
     entries[count].mono = mono;
+    entries[count].emoji = emoji;
+    entries[count].italic = italic;
+    entries[count].family = family;
     entries[count].font = font;
     ++count;
   } else {
@@ -357,12 +733,53 @@ Gdiplus::Font* cachedFont(int pixelSize, bool bold, bool mono = false) {
     entries[nextVictim].pixelSize = pixelSize;
     entries[nextVictim].bold = bold;
     entries[nextVictim].mono = mono;
+    entries[nextVictim].emoji = emoji;
+    entries[nextVictim].italic = italic;
+    entries[nextVictim].family = family;
     entries[nextVictim].font = font;
     nextVictim = (nextVictim + 1) % kFontCacheLimit;
   }
   // 故意不释放：进程退出时由系统回收，与 GDI+ 本身的做法一致
   // （见 `ensureRuntime`：GdiplusShutdown 一律不调，那会与静态析构抢顺序）。
   return font;
+}
+
+int measureRunWidth(Gdiplus::Graphics* graphics, const std::wstring& text,
+                    Gdiplus::Font* font, Gdiplus::StringFormat& format) {
+  if (graphics == nullptr || font == nullptr || text.empty()) return 0;
+  const INT count = static_cast<INT>(text.size());
+  const Gdiplus::RectF box(0, 0, static_cast<Gdiplus::REAL>(count + 1) * 4096.0f,
+                           4096.0f);
+  Gdiplus::RectF bounds;
+  if (graphics->MeasureString(text.c_str(), count, font, box, &format, &bounds) !=
+      Gdiplus::Ok) {
+    return 0;
+  }
+  const int width = static_cast<int>(bounds.Width + 0.5f);
+  return width < 0 ? 0 : width;
+}
+
+// 画一段 emoji：优先用 Direct2D 渲染的彩色位图，取不到时退回 GDI+ 单色字形。
+void drawEmojiRun(Gdiplus::Graphics* graphics, const std::wstring& text, int x,
+                  const Rect& box, Color color, int fontSize, bool bold,
+                  Gdiplus::StringFormat& format) {
+  if (graphics == nullptr || text.empty()) return;
+  EmojiBitmap* bmp = emojiBitmap(text, fontSize, color);
+  if (bmp != nullptr && bmp->bitmap != nullptr) {
+    const int y = box.top + (box.height() - bmp->height) / 2;
+    graphics->SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+    graphics->DrawImage(bmp->bitmap, x, y, bmp->width, bmp->height);
+    return;
+  }
+  Gdiplus::Font* font = cachedFont(fontSize, bold, false, true);
+  if (font == nullptr) return;
+  Gdiplus::SolidBrush brush(toGdi(color));
+  const Gdiplus::RectF layout(
+      static_cast<Gdiplus::REAL>(x), static_cast<Gdiplus::REAL>(box.top),
+      static_cast<Gdiplus::REAL>(std::max(box.width(), fontSize * 4)),
+      static_cast<Gdiplus::REAL>(box.height()));
+  graphics->DrawString(text.c_str(), static_cast<INT>(text.size()), font,
+                       layout, &format, &brush);
 }
 
 // 我们的 Path → GDI+ 的 GraphicsPath。
@@ -565,26 +982,71 @@ class GdiplusCanvas : public Canvas {
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font* font = cachedFont(fontSize, bold);
-    if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
-
     Gdiplus::StringFormat format;
     format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    format.SetAlignment(align == 1 ? Gdiplus::StringAlignmentCenter
-                                   : (align == 2 ? Gdiplus::StringAlignmentFar
-                                                 : Gdiplus::StringAlignmentNear));
     format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
     // 不裁字：超出 box 的文本仍要画出来（调用方已用 pushClip 控范围）。
     // 让 GDI+ 自己截断会把「最后一行只差一个像素」变成「整个字没了」。
     format.SetTrimming(Gdiplus::StringTrimmingNone);
 
-    const Gdiplus::RectF layout(
-        static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
-        static_cast<Gdiplus::REAL>(box.width()),
-        static_cast<Gdiplus::REAL>(box.height()));
-    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
-                          layout, &format, &brush);
+    if (!hasEmoji(wide)) {
+      Gdiplus::Font* font = cachedFont(fontSize, bold);
+      if (font == nullptr) return;
+      format.SetAlignment(align == 1 ? Gdiplus::StringAlignmentCenter
+                                     : (align == 2 ? Gdiplus::StringAlignmentFar
+                                                   : Gdiplus::StringAlignmentNear));
+      const Gdiplus::RectF layout(
+          static_cast<Gdiplus::REAL>(box.left),
+          static_cast<Gdiplus::REAL>(box.top),
+          static_cast<Gdiplus::REAL>(box.width()),
+          static_cast<Gdiplus::REAL>(box.height()));
+      graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
+                            layout, &format, &brush);
+      return;
+    }
+
+    // 混排 emoji：普通文字继续走 GDI+，表情走 Direct2D 彩色位图。
+    // 先量总宽再按 align 计算起点，避免整段交给 GDI+ 时把 emoji 画成方块。
+    format.SetAlignment(Gdiplus::StringAlignmentNear);
+    const std::vector<TextRun> runs = splitEmojiRuns(wide);
+    int total = 0;
+    for (const TextRun& run : runs) {
+      if (run.emoji) {
+        total += emojiMetrics(run.text, fontSize).width;
+        continue;
+      }
+      Gdiplus::Font* font = cachedFont(fontSize, bold, false, false);
+      if (font == nullptr) continue;
+      total += measureRunWidth(graphics_, run.text, font, format);
+    }
+    int x = box.left;
+    if (align == 1) {
+      x = box.left + (box.width() - total) / 2;
+    } else if (align == 2) {
+      x = box.right - total;
+    }
+    for (const TextRun& run : runs) {
+      if (run.emoji) {
+        const int width = emojiMetrics(run.text, fontSize).width;
+        drawEmojiRun(graphics_, run.text, x, box, color, fontSize, bold,
+                     format);
+        x += width;
+        continue;
+      }
+      Gdiplus::Font* font = cachedFont(fontSize, bold, false, false);
+      if (font == nullptr) continue;
+      const int width = measureRunWidth(graphics_, run.text, font, format);
+      const Gdiplus::RectF layout(
+          static_cast<Gdiplus::REAL>(x), static_cast<Gdiplus::REAL>(box.top),
+          static_cast<Gdiplus::REAL>(std::max(box.width(),
+                                              width + fontSize * 4)),
+          static_cast<Gdiplus::REAL>(box.height()));
+      graphics_->DrawString(run.text.c_str(),
+                            static_cast<INT>(run.text.size()), font, layout,
+                            &format, &brush);
+      x += width;
+    }
   }
 
   void fillEllipse(const Rect& area, Color color) override {
@@ -597,25 +1059,56 @@ class GdiplusCanvas : public Canvas {
   // ── 编辑类文本：一次排版，多处共用 ──
   // 格式与 native::advanceText / native::runOffsets 同源，见 applyRunFormat 的注释。
   void drawRunWith(const std::string& utf8, const Rect& box, Color color,
-                   int fontSize, bool bold, bool mono) {
+                   int fontSize, bool bold, bool mono,
+                   bool italic = false,
+                   const std::string& family = std::string()) {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font* font = cachedFont(fontSize, bold, mono);
-    if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
     applyRunFormat(format);
 
-    // 不裁字：溢出由调用方的 pushClip 管。让 GDI+ 自己截断会把
-    // 「最后一行只差一个像素」变成「整个字没了」。
-    const Gdiplus::RectF layout(
-        static_cast<Gdiplus::REAL>(box.left), static_cast<Gdiplus::REAL>(box.top),
-        static_cast<Gdiplus::REAL>(box.width()),
-        static_cast<Gdiplus::REAL>(box.height()));
-    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
-                          layout, &format, &brush);
+    if (!hasEmoji(wide)) {
+      Gdiplus::Font* font =
+          cachedFont(fontSize, bold, mono, false, italic, family);
+      if (font == nullptr) return;
+      // 不裁字：溢出由调用方的 pushClip 管。让 GDI+ 自己截断会把
+      // 「最后一行只差一个像素」变成「整个字没了」。
+      const Gdiplus::RectF layout(
+          static_cast<Gdiplus::REAL>(box.left),
+          static_cast<Gdiplus::REAL>(box.top),
+          static_cast<Gdiplus::REAL>(box.width()),
+          static_cast<Gdiplus::REAL>(box.height()));
+      graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
+                            layout, &format, &brush);
+      return;
+    }
+    const std::vector<TextRun> runs = splitEmojiRuns(wide);
+    int x = box.left;
+    for (const TextRun& run : runs) {
+      if (run.emoji) {
+        const int width = emojiMetrics(run.text, fontSize).width;
+        drawEmojiRun(graphics_, run.text, x, box, color, fontSize, bold,
+                     format);
+        x += width;
+        continue;
+      }
+      Gdiplus::Font* font =
+          cachedFont(fontSize, bold, mono, false, italic, family);
+      if (font == nullptr) continue;
+      const int width = measureRunWidth(graphics_, run.text, font, format);
+      const Gdiplus::RectF layout(
+          static_cast<Gdiplus::REAL>(x), static_cast<Gdiplus::REAL>(box.top),
+          static_cast<Gdiplus::REAL>(std::max(box.width(),
+                                              width + fontSize * 4)),
+          static_cast<Gdiplus::REAL>(box.height()));
+      graphics_->DrawString(run.text.c_str(),
+                            static_cast<INT>(run.text.size()), font, layout,
+                            &format, &brush);
+      x += width;
+    }
   }
 
   void drawRun(const std::string& utf8, const Rect& box, Color color,
@@ -626,6 +1119,18 @@ class GdiplusCanvas : public Canvas {
   void drawRunMono(const std::string& utf8, const Rect& box, Color color,
                    int fontSize, bool bold) override {
     drawRunWith(utf8, box, color, fontSize, bold, true);
+  }
+
+  void drawRunStyled(const std::string& utf8, const Rect& box, Color color,
+                     int fontSize, bool bold, bool italic,
+                     const std::string& family) override {
+    drawRunWith(utf8, box, color, fontSize, bold, false, italic, family);
+  }
+
+  void drawRunMonoStyled(const std::string& utf8, const Rect& box,
+                         Color color, int fontSize, bool bold, bool italic,
+                         const std::string& family) override {
+    drawRunWith(utf8, box, color, fontSize, bold, true, italic, family);
   }
 
   // 逐字形绘制。每个码点画在自己的整数原点上，所以串长变化不会让前面的字
@@ -642,31 +1147,37 @@ class GdiplusCanvas : public Canvas {
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
 
-    Gdiplus::Font* font = cachedFont(fontSize, bold, mono);
-    if (font == nullptr) return;
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
     applyRunFormat(format);
 
     // 逐码点走；代理对合成一个字符（一次画两个码元）。
+    // emoji 按簇画整张彩色位图（ZWJ 序列/肤色修饰不能被拆开），普通字符仍逐字。
+    const std::vector<WideCp> cps = decodeWide(wide);
     std::size_t index = 0;
-    for (std::size_t at = 0; at < wide.size();) {
-      std::size_t next = at + 1;
-      const unsigned int unit = static_cast<unsigned int>(wide[at]);
-      if (unit >= 0xD800 && unit <= 0xDBFF && next < wide.size()) {
-        const unsigned int low = static_cast<unsigned int>(wide[next]);
-        if (low >= 0xDC00 && low <= 0xDFFF) ++next;
-      }
+    while (index < cps.size()) {
       const int x = originX + (index < offsets.size() ? offsets[index] : 0);
-      // 矩形给足宽度：DrawString 按传入矩形排版，窄了尾部字形直接不画。
-      // 可视范围由调用方的 pushClip 控制。
-      const Gdiplus::RectF layout(static_cast<Gdiplus::REAL>(x),
-                                  static_cast<Gdiplus::REAL>(box.top),
-                                  static_cast<Gdiplus::REAL>(box.width()),
-                                  static_cast<Gdiplus::REAL>(box.height()));
-      graphics_->DrawString(wide.c_str() + at, static_cast<INT>(next - at), font,
-                            layout, &format, &brush);
-      at = next;
+      if (cpIsEmoji(cps, index)) {
+        const std::size_t end = emojiClusterEnd(cps, index);
+        const std::wstring part = clusterText(wide, cps, index, end);
+        drawEmojiRun(graphics_, part, x, box, color, fontSize, bold, format);
+        index = end;
+        continue;
+      }
+      const WideCp& item = cps[index];
+      Gdiplus::Font* font = cachedFont(fontSize, bold, mono, false);
+      if (font != nullptr) {
+        // 矩形给足宽度：DrawString 按传入矩形排版，窄了尾部字形直接不画。
+        // 可视范围由调用方的 pushClip 控制。
+        const Gdiplus::RectF layout(
+            static_cast<Gdiplus::REAL>(x),
+            static_cast<Gdiplus::REAL>(box.top),
+            static_cast<Gdiplus::REAL>(std::max(box.width(), fontSize * 4)),
+            static_cast<Gdiplus::REAL>(box.height()));
+        graphics_->DrawString(wide.c_str() + item.at,
+                              static_cast<INT>(item.len), font, layout,
+                              &format, &brush);
+      }
       ++index;
     }
   }
@@ -1268,12 +1779,41 @@ Size measureText(const std::string& utf8, int pixelSize, bool bold) {
   // 控件调用，不在逐字符循环里用。
   Gdiplus::Bitmap bitmap(1, 1, PixelFormat32bppARGB);
   Gdiplus::Graphics graphics(&bitmap);
-  Gdiplus::Font* font = cachedFont(pixelSize, bold);
-  if (font == nullptr) return Size{0, fallback};
-
   Gdiplus::StringFormat format;
   format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
   Gdiplus::RectF box;
+
+  if (hasEmoji(wide)) {
+    const std::vector<TextRun> runs = splitEmojiRuns(wide);
+    float totalWidth = 0.0f;
+    float maxHeight = 0.0f;
+    for (const TextRun& run : runs) {
+      if (run.emoji) {
+        const EmojiMetrics metrics = emojiMetrics(run.text, pixelSize);
+        totalWidth += static_cast<float>(metrics.width);
+        maxHeight = std::max(maxHeight, static_cast<float>(metrics.height));
+        continue;
+      }
+      Gdiplus::Font* font = cachedFont(pixelSize, bold, false, false);
+      if (font == nullptr) continue;
+      Gdiplus::RectF measured;
+      const Gdiplus::RectF layout(0, 0,
+                                  static_cast<Gdiplus::REAL>(run.text.size() + 1) *
+                                      4096.0f,
+                                  4096.0f);
+      if (graphics.MeasureString(run.text.c_str(),
+                                 static_cast<INT>(run.text.size()), font, layout,
+                                 &format, &measured) == Gdiplus::Ok) {
+        totalWidth += measured.Width;
+        maxHeight = std::max(maxHeight, measured.Height);
+      }
+    }
+    return Size{static_cast<int>(totalWidth + 0.999f),
+                static_cast<int>(maxHeight + 0.999f)};
+  }
+
+  Gdiplus::Font* font = cachedFont(pixelSize, bold);
+  if (font == nullptr) return Size{0, fallback};
   Gdiplus::RectF measured;
   graphics.MeasureString(wide.c_str(), static_cast<INT>(wide.size()), font,
                          box, &format, &measured);
@@ -1294,18 +1834,43 @@ int lineHeight(int pixelSize, bool bold) {
 // 与 Canvas::drawRun / Canvas::runOffsets 用同一套 StringFormat（见
 // applyRunFormat）。这条同源是「光标落在字与字之间」的唯一保证。
 
-int advanceText(const std::string& utf8, int pixelSize, bool bold, bool mono) {
+int advanceTextStyled(const std::string& utf8, int pixelSize, bool bold,
+                      bool mono, bool italic, const std::string& family) {
   if (utf8.empty()) return 0;
   Gdiplus::Graphics* graphics = measureGraphics();
   if (graphics == nullptr) return 0;
   const std::wstring wide = toWide(utf8);
   if (wide.empty()) return 0;
 
-  Gdiplus::Font* font = cachedFont(pixelSize, bold, mono);
-  if (font == nullptr) return 0;
-
   Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
   applyRunFormat(format);
+  if (hasEmoji(wide)) {
+    const std::vector<TextRun> runs = splitEmojiRuns(wide);
+    int total = 0;
+    for (const TextRun& run : runs) {
+      if (run.emoji) {
+        total += emojiMetrics(run.text, pixelSize).width;
+        continue;
+      }
+      Gdiplus::Font* font =
+          cachedFont(pixelSize, bold, mono, false, italic, family);
+      if (font == nullptr) continue;
+      const INT count = static_cast<INT>(run.text.size());
+      const Gdiplus::RectF box(0, 0,
+                               static_cast<Gdiplus::REAL>(count + 1) * 4096.0f,
+                               4096.0f);
+      Gdiplus::RectF bounds;
+      if (graphics->MeasureString(run.text.c_str(), count, font, box, &format,
+                                  &bounds) == Gdiplus::Ok) {
+        total += static_cast<int>(bounds.Width + 0.5f);
+      }
+    }
+    return total < 0 ? 0 : total;
+  }
+  Gdiplus::Font* font =
+      cachedFont(pixelSize, bold, mono, false, italic, family);
+  if (font == nullptr) return 0;
+
   const INT count = static_cast<INT>(wide.size());
   const Gdiplus::RectF box(0, 0, static_cast<Gdiplus::REAL>(count + 1) * 4096.0f,
                            4096.0f);
@@ -1318,6 +1883,12 @@ int advanceText(const std::string& utf8, int pixelSize, bool bold, bool mono) {
   // 内容宽与末位插入点会差 1px，滚动量就会多滚一格。
   const int width = static_cast<int>(bounds.Width + 0.5f);
   return width < 0 ? 0 : width;
+}
+
+int advanceText(const std::string& utf8, int pixelSize, bool bold,
+                bool mono) {
+  return advanceTextStyled(utf8, pixelSize, bold, mono, false,
+                           std::string());
 }
 
 // 插入点的唯一来源：逐字的**推进量**（advance）累加，不是字形盒的右缘，也
@@ -1353,11 +1924,54 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
   const std::wstring wide = toWide(utf8);
   if (wide.empty()) return out;
 
-  Gdiplus::Font* font = cachedFont(pixelSize, bold, mono);
-  if (font == nullptr) return out;
-
   Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
   applyRunFormat(format);
+
+  if (hasEmoji(wide)) {
+    const std::vector<WideCp> cps = decodeWide(wide);
+    std::vector<int> offsets;
+    offsets.reserve(cps.size() + 1);
+    offsets.push_back(0);
+    std::size_t i = 0;
+    while (i < cps.size()) {
+      if (cpIsEmoji(cps, i)) {
+        const std::size_t end = emojiClusterEnd(cps, i);
+        const std::wstring part = clusterText(wide, cps, i, end);
+        int step = emojiMetrics(part, pixelSize).width;
+        if (step < 0) step = 0;
+        const int start = offsets.back();
+        // 簇内除最后一个码点外没有推进量：光标不会插进 ZWJ/修饰序列内部。
+        std::size_t k = i;
+        while (k + 1 < end) {
+          offsets.push_back(start);
+          ++k;
+        }
+        offsets.push_back(start + step);
+        i = end;
+        continue;
+      }
+      const WideCp& item = cps[i];
+      Gdiplus::Font* font = cachedFont(pixelSize, bold, mono, false);
+      int step = 0;
+      if (font != nullptr) {
+        const std::wstring part = wide.substr(item.at, item.len);
+        const Gdiplus::RectF box(0, 0, 4096.0f, 4096.0f);
+        Gdiplus::RectF bounds;
+        if (graphics->MeasureString(part.c_str(), static_cast<INT>(part.size()),
+                                    font, box, &format, &bounds) ==
+            Gdiplus::Ok) {
+          step = static_cast<int>(bounds.Width + 0.5f);
+        }
+      }
+      if (step < 0) step = 0;
+      offsets.push_back(offsets.back() + step);
+      ++i;
+    }
+    return offsets;
+  }
+
+  Gdiplus::Font* font = cachedFont(pixelSize, bold, mono);
+  if (font == nullptr) return out;
 
   const int units = static_cast<int>(wide.size());
   out.reserve(static_cast<size_t>(units) + 1);
@@ -1934,6 +2548,10 @@ int lineHeight(int pixelSize, bool) {
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
 }
 int advanceText(const std::string&, int, bool, bool) { return 0; }
+int advanceTextStyled(const std::string&, int, bool, bool, bool,
+                      const std::string&) {
+  return 0;
+}
 std::vector<int> runOffsets(const std::string&, int, bool, bool) {
   return std::vector<int>();
 }

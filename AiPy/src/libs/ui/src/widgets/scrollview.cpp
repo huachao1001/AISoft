@@ -1,10 +1,11 @@
 // `ScrollView`：一切可滚动视图的基类。滚动位置、滚轮、滚动条都在这里。
 //
-// 照 AiUI 的 `scroll_view.cpp` 实现：浮层式滚动条、悬停加粗、离开延时隐藏。
+// 浮层式滚动条，悬停加粗，默认移出当前视图即隐藏。
 // 差别只有一处——AiUI 的 `contentHeight()` 是纯虚，把「往 ScrollView 里塞一棵
 // 比视口高的子树」留给使用者自己算；这里给它一个默认实现（量子视图外接矩
 // 形），于是 XML 里写 `<ScrollView>` 直接就可滚。
 #include "aipy/ui/ui.h"
+#include "core/scrollbar.h"
 
 #include <algorithm>
 
@@ -98,6 +99,7 @@ void ScrollView::setScrollOffset(int offset) {
   const int next = clampScroll(offset);
   if (next == scroll_) return;
   scroll_ = next;
+  scrollBarVisibility_.showFor(*this);
   onScrollChanged();
 }
 
@@ -107,6 +109,7 @@ void ScrollView::setScrollOffsetX(int offset) {
   const int next = clampScrollX(offset);
   if (next == scrollX_) return;
   scrollX_ = next;
+  scrollBarVisibility_.showFor(*this);
   onScrollChanged();
 }
 
@@ -169,9 +172,6 @@ void ScrollView::layoutChildren(const Rect& content) {
     const int top = content.top + scale(child->y) - scroll_;
     child->layout(Rect{left, top, left + want.width, top + want.height});
   }
-
-  // 内容不再溢出时，滚动条不该还挂着。
-  if (!isScrollable() && !isScrollableX() && barShown_) setBarShown(false);
 }
 
 Size ScrollView::measureSelf(const Size& available) {
@@ -201,84 +201,50 @@ int ScrollView::scrollBarReserve() const {
   return 0;
 }
 
-// 浮层式：`barShown_` 只由「指针进了本控件」置真，指针离开立刻置假。
-// 为什么不按内容是否溢出就画：一屏几个列表并列时，每条都挂一根竖条会让画面
-// 很吵，而用户的诉求恰恰是「鼠标进来才显示、出去就隐藏」。
 bool ScrollView::scrollBarVisible() const {
-  return isScrollable() && barShown_;
+  return scrollBarVisibility_.shown(*this) && isScrollable();
 }
-bool ScrollView::hScrollBarVisible() const { return isScrollableX() && barShown_; }
+
+bool ScrollView::hScrollBarVisible() const {
+  return scrollBarVisibility_.shown(*this) && isScrollableX();
+}
+
+Rect ScrollView::scrollBarArea() const {
+  // 滚动条贴着控件外沿，内容 padding 只影响排版，固定表头仍需避开。
+  Rect area = localRect();
+  area.top += viewportTop();
+  area.left += viewportLeft();
+  return area;
+}
 
 Rect ScrollView::vTrackRect() const {
-  const Rect area = viewportRect();
-  const int margin = scale(scrollStyle_.margin);
-  const int bar = scale(scrollStyle_.width);
-  const int bottom =
-      area.bottom - (isScrollableX() ? scale(scrollStyle_.width + scrollStyle_.margin) : 0);
-  if (bar <= 0) return Rect{};
-  return Rect{area.right - margin - bar, area.top, area.right - margin, bottom};
+  return scrollBarVTrack(scrollBarArea(), dpi(), scrollStyle_, isScrollableX());
 }
 
 Rect ScrollView::hTrackRect() const {
-  const Rect area = viewportRect();
-  const int margin = scale(scrollStyle_.margin);
-  const int bar = scale(scrollStyle_.width);
-  const int right =
-      area.right - (isScrollable() ? scale(scrollStyle_.width + scrollStyle_.margin) : 0);
-  if (bar <= 0) return Rect{};
-  return Rect{area.left, area.bottom - margin - bar, right, area.bottom - margin};
+  return scrollBarHTrack(scrollBarArea(), dpi(), scrollStyle_, isScrollable());
 }
 
 Rect ScrollView::vThumbRect() const {
-  const Rect track = vTrackRect();
-  if (!isScrollable() || track.isEmpty()) return Rect{};
-  const int thickness =
-      scale(vThumbHot_ ? scrollStyle_.hotThumbWidth : scrollStyle_.thumbWidth);
-  const int centerX = track.left + track.width() / 2;
-  const int left = centerX - thickness / 2;
-  const int length =
-      std::max(scale(scrollStyle_.minThumbLength),
-               track.height() * viewportHeight() / std::max(1, contentHeight()));
-  const int travel = std::max(0, track.height() - length);
-  const int maxPos = maxScroll();
-  const int offset = maxPos > 0 ? travel * scroll_ / maxPos : 0;
-  return Rect{left, track.top + offset, left + thickness, track.top + offset + length};
+  return scrollBarVThumb(vTrackRect(), dpi(), scrollStyle_, vThumbHot_,
+                         isScrollable(), viewportHeight(), contentHeight(),
+                         maxScroll(), scroll_);
 }
 
 Rect ScrollView::hThumbRect() const {
-  const Rect track = hTrackRect();
-  if (!isScrollableX() || track.isEmpty()) return Rect{};
-  const int thickness =
-      scale(hThumbHot_ ? scrollStyle_.hotThumbWidth : scrollStyle_.thumbWidth);
-  const int centerY = track.top + track.height() / 2;
-  const int top = centerY - thickness / 2;
-  const int length =
-      std::max(scale(scrollStyle_.minThumbLength),
-               track.width() * viewportWidth() / std::max(1, contentWidth()));
-  const int travel = std::max(0, track.width() - length);
-  const int maxPos = maxScrollX();
-  const int offset = maxPos > 0 ? travel * scrollX_ / maxPos : 0;
-  return Rect{track.left + offset, top, track.left + offset + length, top + thickness};
+  return scrollBarHThumb(hTrackRect(), dpi(), scrollStyle_, hThumbHot_,
+                         isScrollableX(), viewportWidth(), contentWidth(),
+                         maxScrollX(), scrollX_);
 }
 
 int ScrollView::scrollForVThumb(int thumbTop) const {
-  const Rect track = vTrackRect();
-  const Rect thumb = vThumbRect();
-  const int travel = track.height() - thumb.height();
-  if (travel <= 0) return 0;
-  const int maxPos = maxScroll();
-  const int relative = thumbTop - track.top;
-  return std::max(0, std::min(maxPos, relative * maxPos / travel));
+  return scrollBarScrollFromV(vTrackRect(), vThumbRect(), maxScroll(),
+                              thumbTop);
 }
 
 int ScrollView::scrollForHThumb(int thumbLeft) const {
-  const Rect track = hTrackRect();
-  const Rect thumb = hThumbRect();
-  const int travel = track.width() - thumb.width();
-  if (travel <= 0) return 0;
-  const int maxPos = maxScrollX();
-  const int relative = thumbLeft - track.left;
-  return std::max(0, std::min(maxPos, relative * maxPos / travel));
+  return scrollBarScrollFromH(hTrackRect(), hThumbRect(), maxScrollX(),
+                              thumbLeft);
 }
 
 void ScrollView::setScrollBarStyle(const ScrollBarStyle& style) {
@@ -288,54 +254,10 @@ void ScrollView::setScrollBarStyle(const ScrollBarStyle& style) {
 
 // ── 显示策略 ──
 
-void ScrollView::setBarShown(bool shown) {
-  if (barShown_ == shown) return;
-  barShown_ = shown;
-  // 滚动条是浮层，不占布局：显隐只影响绘制。
-  invalidate();
-}
-
 void ScrollView::revealScrollBar() {
   if (!isScrollable() && !isScrollableX()) return;
-  setBarShown(true);
-}
-
-void ScrollView::scheduleBarHide() {
-  // 正在拖拽时不能收：指针为了拖到某个位置，常常会滑出控件甚至滑出窗口，
-  // 而那时条子必须一直跟着画。拖拽的终点是松手，不是指针位置。
-  if (dragging_ != Bar::kNone) return;
-  // `hideDelayMs <= 0`（默认）就是「指针一离开立刻收起来」。
-  //
-  // 不保留「延时消失」的默认值：用户要的是「鼠标移出时隐藏」，而 3 秒的
-  // 宽限期在画面上表现为「鼠标已经移到别的控件上了，旁边的条子还挂着」——
-  // 三条并列时尤其明显。
-  if (scrollStyle_.hideDelayMs <= 0) {
-    setBarShown(false);
-    return;
-  }
-  Window* host = window();
-  if (host == nullptr) {
-    // 没有窗口就没有定时器。此时隐藏是安全的：下次指针进来会重新露出。
-    setBarShown(false);
-    return;
-  }
-  const unsigned generation = ++hideGeneration_;
-  // 抓 weak_ptr 而不是 this：定时器可能在这个视图被销毁之后才醒来。
-  // `Window::after` 没有「取消」入口，所以延时回调自己确认对象还活着。
-  std::weak_ptr<View> guard = weak_from_this();
-  host->after(scrollStyle_.hideDelayMs, [guard, generation](const Value&) {
-    std::shared_ptr<View> view = guard.lock();
-    if (!view) return;
-    static_cast<ScrollView*>(view.get())->hideBarIfIdle(generation);
-  });
-}
-
-void ScrollView::hideBarIfIdle(unsigned generation) {
-  // 序号已经过了 = 这是更早排下的那一次，期间指针又离开过一次。
-  if (generation != hideGeneration_) return;
-  if (hovered) return;              // 指针又回来了，继续显示
-  if (dragging_ != Bar::kNone) return;  // 正在拖，别把条子抽走
-  setBarShown(false);
+  scrollBarVisibility_.showFor(*this);
+  invalidateSelf();
 }
 
 // ── 绘制 ──
@@ -344,7 +266,7 @@ void ScrollView::drawOverlay(Canvas& canvas) {
   if (!scrollBarVisible() && !hScrollBarVisible()) return;
 
   // 只画在视口里：表头之类固定区域不该被滚动条盖住。
-  const Rect viewport = viewportRect().intersect(localRect());
+  const Rect viewport = scrollBarArea();
   if (viewport.isEmpty()) return;
 
   // 滑块色走主题：ScrollBarStyle 里那两个默认是 kNoColor（= 用主题），
@@ -354,44 +276,13 @@ void ScrollView::drawOverlay(Canvas& canvas) {
   const Color thumbColor = scrollStyle_.thumb != kNoColor ? scrollStyle_.thumb : t.scrollThumb;
   const Color thumbHot =
       scrollStyle_.thumbHover != kNoColor ? scrollStyle_.thumbHover : t.scrollThumbHover;
-
-  canvas.pushClip(viewport);
-
-  if (scrollBarVisible()) {
-    const Rect track = vTrackRect();
-    if (scrollStyle_.track != kNoColor) {
-      canvas.fillRoundRect(track,
-                           scrollStyle_.rounded ? capRadius(scale(scrollStyle_.width)) : 0,
-                           scrollStyle_.track);
-    }
-    const Rect thumb = vThumbRect();
-    if (!thumb.isEmpty()) {
-      const int thickness =
-          scale(vThumbHot_ ? scrollStyle_.hotThumbWidth : scrollStyle_.thumbWidth);
-      const bool hot = vThumbHot_ || dragging_ == Bar::kVertical;
-      canvas.fillRoundRect(thumb, scrollStyle_.rounded ? capRadius(thickness) : 0,
-                           hot ? thumbHot : thumbColor);
-    }
-  }
-
-  if (hScrollBarVisible()) {
-    const Rect track = hTrackRect();
-    if (scrollStyle_.track != kNoColor) {
-      canvas.fillRoundRect(track,
-                           scrollStyle_.rounded ? capRadius(scale(scrollStyle_.width)) : 0,
-                           scrollStyle_.track);
-    }
-    const Rect thumb = hThumbRect();
-    if (!thumb.isEmpty()) {
-      const int thickness =
-          scale(hThumbHot_ ? scrollStyle_.hotThumbWidth : scrollStyle_.thumbWidth);
-      const bool hot = hThumbHot_ || dragging_ == Bar::kHorizontal;
-      canvas.fillRoundRect(thumb, scrollStyle_.rounded ? capRadius(thickness) : 0,
-                           hot ? thumbHot : thumbColor);
-    }
-  }
-
-  canvas.popClip();
+  ScrollBarState state;
+  state.vHot = vThumbHot_;
+  state.hHot = hThumbHot_;
+  state.drag = dragging_ == Bar::kVertical ? 1
+              : (dragging_ == Bar::kHorizontal ? 2 : 0);
+  scrollBarDraw(canvas, viewport, dpi(), scrollStyle_, state, vThumbRect(),
+                hThumbRect(), thumbColor, thumbHot);
 }
 
 // ── 命中 ──
@@ -400,13 +291,11 @@ void ScrollView::drawOverlay(Canvas& canvas) {
 // 条子上却没抓住」。
 
 bool ScrollView::hitVThumb(Point local) const {
-  const Rect thumb = vThumbRect();
-  return !thumb.isEmpty() && thumb.inflated(scale(2), 0).contains(local.x, local.y);
+  return scrollBarHitThumb(vThumbRect(), dpi(), local, true);
 }
 
 bool ScrollView::hitHThumb(Point local) const {
-  const Rect thumb = hThumbRect();
-  return !thumb.isEmpty() && thumb.inflated(0, scale(2)).contains(local.x, local.y);
+  return scrollBarHitThumb(hThumbRect(), dpi(), local, false);
 }
 
 bool ScrollView::hitVTrack(Point local) const {
@@ -422,7 +311,7 @@ bool ScrollView::hitHTrack(Point local) const {
 // ── 交互 ──
 
 bool ScrollView::scrollBarMouseDown(int windowX, int windowY) {
-  if (!barShown_ && !isScrollable() && !isScrollableX()) return false;
+  if (!isScrollable() && !isScrollableX()) return false;
   const Rect abs = absoluteBounds();
   if (!abs.contains(windowX, windowY)) return false;
   const Point local{windowX - abs.left, windowY - abs.top};
@@ -430,14 +319,14 @@ bool ScrollView::scrollBarMouseDown(int windowX, int windowY) {
   if (hitVThumb(local)) {
     dragging_ = Bar::kVertical;
     dragGrab_ = local.y - vThumbRect().top;
-    revealScrollBar();
+    cursor = "arrow";
     invalidate();
     return true;
   }
   if (hitHThumb(local)) {
     dragging_ = Bar::kHorizontal;
     dragGrab_ = local.x - hThumbRect().left;
-    revealScrollBar();
+    cursor = "arrow";
     invalidate();
     return true;
   }
@@ -447,14 +336,14 @@ bool ScrollView::scrollBarMouseDown(int windowX, int windowY) {
     const int page = std::max(1, viewportHeight() - scale(8));
     const Rect thumb = vThumbRect();
     scrollBy(local.y < thumb.top ? -page : page);
-    revealScrollBar();
+    cursor = "arrow";
     return true;
   }
   if (isScrollableX() && hitHTrack(local)) {
     const int page = std::max(1, viewportWidth() - scale(8));
     const Rect thumb = hThumbRect();
     scrollByX(local.x < thumb.left ? -page : page);
-    revealScrollBar();
+    cursor = "arrow";
     return true;
   }
   return false;
@@ -473,8 +362,8 @@ void ScrollView::scrollBarMouseMove(int windowX, int windowY) {
     return;
   }
 
-  const bool vHot = hitVThumb(local);
-  const bool hHot = hitHThumb(local);
+  const bool vHot = hovered && hitVThumb(local);
+  const bool hHot = hovered && hitHThumb(local);
   if (vHot != vThumbHot_ || hHot != hThumbHot_) {
     vThumbHot_ = vHot;
     hThumbHot_ = hHot;
@@ -485,8 +374,6 @@ void ScrollView::scrollBarMouseMove(int windowX, int windowY) {
 bool ScrollView::scrollBarMouseUp() {
   if (dragging_ == Bar::kNone) return false;
   dragging_ = Bar::kNone;
-  // 松手后重新开始隐藏倒计时（拖的时候是「正在用」，不该被抽走）。
-  if (!hovered) scheduleBarHide();
   invalidate();
   return true;
 }
@@ -501,50 +388,37 @@ bool ScrollView::dispatchMouseDown(int windowX, int windowY) {
 bool ScrollView::dispatchMouseUp(int windowX, int windowY) {
   const bool wasDragging = scrollBarMouseUp();
   const bool handled = View::dispatchMouseUp(windowX, windowY);
+  const Rect abs = absoluteBounds();
+  const bool onBar = scrollBarPointerHit(
+      scrollBarArea(), dpi(), scrollStyle_, isScrollable(), isScrollableX(),
+      Point{windowX - abs.left, windowY - abs.top});
+  cursor = onBar ? "arrow" : "";
   return wasDragging || handled;
 }
 
 void ScrollView::dispatchMouseMove(int windowX, int windowY) {
+  const bool wasHovered = hovered;
   View::dispatchMouseMove(windowX, windowY);
   const Rect abs = absoluteBounds();
-  const bool inside = abs.contains(windowX, windowY);
+  const bool onBar = hovered && scrollBarPointerHit(
+      scrollBarArea(), dpi(), scrollStyle_, isScrollable(), isScrollableX(),
+      Point{windowX - abs.left, windowY - abs.top});
+  const std::string nextCursor =
+      (dragging_ != Bar::kNone || onBar) ? "arrow" : "";
+  if (cursor != nextCursor) cursor = nextCursor;
 
-  // ── 拖拽优先：指针出了控件也继续拖 ──
-  //
-  // 抓住滑块之后，指针往列表外面移动是常态（谁也不会严格沿着那条 6px 宽
-  // 的条子拖动）。早先这里要求 pointer 在控件内才处理，于是「拖出列表边界
-  // 的那一刻拖拽就断了」——用户看到的是「拖着拖着就不动了」。
-  //
-  // 也不能要求指针还在窗口里：`SetCapture` 期间窗口外面照样能收到移动。
-  // 松手才是终点（`scrollBarMouseUp`）。
-  if (dragging_ != Bar::kNone) {
-    scrollBarMouseMove(windowX, windowY);
-    return;
-  }
-
-  if (inside) {
-    // 指针在视图里就保持显示。倒计时只由「离开」启动——每次移动都重排一个
-    // 定时器，等于每帧问系统要一个新定时器。
-    if (!barShown_) revealScrollBar();
-  } else if (barShown_) {
-    // ── 指针离开了本控件：收起 ──
-    //
-    // 不能只在 `dispatchMouseLeave` 里收：那条只在「指针离开整个窗口」时由
-    // 平台层调用。指针从列表移到旁边的按钮上时，走的是普通 `dispatchMouseMove`
-    // ——`View` 那边只清 `hovered` 并调 `onMouseLeave`，不会调
-    // `dispatchMouseLeave`。早先因此条子会一直挂着，直到指针出了窗口。
-    scheduleBarHide();
-  }
+  if (wasHovered && !hovered) scrollBarVisibility_.showFor(*this, scrollStyle_.hideDelayMs);
+  // 拖动期间即使离开视图，滚动位置仍由捕获的指针控制。
   scrollBarMouseMove(windowX, windowY);
 }
 
 void ScrollView::dispatchMouseLeave() {
+  if (hovered) scrollBarVisibility_.showFor(*this, scrollStyle_.hideDelayMs);
   View::dispatchMouseLeave();
   const bool changed = vThumbHot_ || hThumbHot_;
   vThumbHot_ = false;
   hThumbHot_ = false;
   if (changed) invalidate();
-  scheduleBarHide();
 }
 
 bool ScrollView::dispatchWheel(int windowX, int windowY, int delta) {
@@ -572,25 +446,21 @@ bool ScrollView::dispatchWheel(int windowX, int windowY, int delta) {
 
   // 纵向优先：两个方向都能滚时，滚轮滚那个更常用的方向（Windows 里对
   // 「又有横又有竖」的容器就是这么定的）。
-  //
-  // ── 这里只「露出」，不能跟着排一次隐藏 ──
-  //
-  // 滚轮事件本身就说明指针在这块里，收拾条子该等指针真的移出去。早先这里
-  // 是 `revealScrollBar()` + `scheduleBarHide()` 连写，在「移出即收起」之后
-  // 等于每滚一格都先显示再立刻隐藏——用户看到的就是滚动时条子一直闪。
   if (isScrollable()) {
     const int before = scroll_;
     scrollBy(direction * step);
-    revealScrollBar();
     return scroll_ != before;
   }
   if (isScrollableX()) {
     const int before = scrollX_;
     scrollByX(direction * step);
-    revealScrollBar();
     return scrollX_ != before;
   }
   return false;
+}
+
+bool ScrollView::continuesGestureOutsideWindow() const {
+  return dragging_ != Bar::kNone || View::continuesGestureOutsideWindow();
 }
 
 void ScrollView::cancelGesture() {

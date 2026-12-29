@@ -1,0 +1,47 @@
+{
+  "id": "yaml",
+  "name": "Yaml",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "property",
+      "regex": "\"[^\"]*\"\\s*:",
+      "color": "#0451A5"
+    },
+    {
+      "type": "property",
+      "regex": "^[ \\t]*[A-Za-z0-9_.-]+\\s*[:=]",
+      "color": "#0451A5"
+    },
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "constant",
+      "regex": "\\b(?:true|false|null|yes|no|on|off)\\b",
+      "color": "#0070C1"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

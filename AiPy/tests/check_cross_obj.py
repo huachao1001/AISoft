@@ -183,6 +183,8 @@ LOCAL_OK = {
         'ui.load 调一次（整份布局只读一次，结果被脚本持有）',
     'src/libs/ui/src/platform/native_win32.cpp::readSelfImage':
         '进程一次（`resource.cpp` 里缓存住整个映像）',
+    'src/libs/ui/src/platform/native_win32.cpp::gitFileDiff':
+        '仅打开或刷新 Git 对比时调用，封装平台进程与文件读取，不在绘制或滚动路径内',
     'src/libs/ui/src/platform/native_win32.cpp::readTextFile':
         'load_language 调一次（读一份语言配置 JSON）',
     'src/libs/ui/src/platform/native_win32.cpp::ensureRuntime': '每进程一次（幂等，后续是读一个 bool）',

@@ -614,7 +614,9 @@ bool View::dispatchMouseUp(int windowX, int windowY) {
   const Rect abs = absoluteBounds();
   const bool inside = abs.contains(windowX, windowY) && enabled;
 
-  if (onMouseUp) {
+  // 只让按下的视图和接到子视图冒泡的父级处理松开。否则没按过的分隔条
+  // 也会截走事件，排在它前面的编辑器松手后仍在拖选。
+  if (onMouseUp && (wasPressed || consumed)) {
     onMouseUp(pointEvent(windowX, windowY));
     consumed = true;
   }
@@ -681,22 +683,33 @@ bool View::dispatchDoubleClick(int windowX, int windowY) {
 void View::dispatchMouseMove(int windowX, int windowY) {
   if (!visible) return;
   const bool inside = absoluteBounds().contains(windowX, windowY);
+  const bool continuing = !inside && continuesGestureOutsideWindow();
 
   if (inside != hovered) {
     hovered = inside;
-    if (!inside && onMouseLeave) onMouseLeave(Value());
+    if (!inside && !continuing && onMouseLeave) onMouseLeave(Value());
     // 只声明「我需要重画」。整窗重绘是最终结果（见文件头），但这里不该立刻
     // 画——一次鼠标移动会经过十几个视图，逐层触发绘制会白做十几遍。
     invalidate();
   }
   for (const ViewPtr& child : children_) child->dispatchMouseMove(windowX, windowY);
-  if (inside && onMouseMove) onMouseMove(pointEvent(windowX, windowY));
+  if ((inside || continuing) && onMouseMove) {
+    onMouseMove(pointEvent(windowX, windowY));
+  }
 }
 
 bool View::treeHasArmedDrag() const {
   if (hasArmedDrag()) return true;
   for (const ViewPtr& child : children_) {
     if (child->treeHasArmedDrag()) return true;
+  }
+  return false;
+}
+
+bool View::treeContinuesGestureOutsideWindow() const {
+  if (continuesGestureOutsideWindow()) return true;
+  for (const ViewPtr& child : children_) {
+    if (child->treeContinuesGestureOutsideWindow()) return true;
   }
   return false;
 }
@@ -803,7 +816,7 @@ bool View::acceptsClick(int localX, int localY) const {
 }
 
 bool View::takesPress() const {
-  return onMouseDown || onClick || takesFocus() || !role.empty();
+  return onMouseDown || onMouseUp || onClick || takesFocus() || !role.empty();
 }
 
 // 默认什么都不做：`role` 的默认外观只对 Button 有意义（那是一个按钮的
@@ -988,6 +1001,8 @@ bool View::setProperty(const std::string& name, const Value& value) {
     }
   } else if (name == "enabled") {
     enabled = value.toBool();
+  } else if (name == "hold_gesture") {
+    holdGesture = value.toBool();
   } else if (name == "dragable") {
     dragable = value.toBool();
   } else if (name == "resize") {
@@ -1111,6 +1126,7 @@ Value View::getProperty(const std::string& name) const {
   if (name == "text_align") return Value(static_cast<long long>(textAlign));
   if (name == "visible") return Value(visible);
   if (name == "enabled") return Value(enabled);
+  if (name == "hold_gesture") return Value(holdGesture);
   // 三个交互状态，只读。为什么暴露出来：自动化测试点不动真实鼠标（脚本层
   // 没有截图能力），而 `win.mouse_move(x, y)` 之后「这个控件现在算不算悬停」
   // 是唯一能断言的东西。它们也是排查「悬停没反应」的第一处读数。

@@ -166,6 +166,8 @@ bool startFileDrag(void* windowHandle, const std::vector<std::string>& paths);
 // （当前 UI 层不弹错误框，但保留判断能力）。
 bool clipboardText(std::string* out);
 bool setClipboardText(const std::string& utf8);
+// 交给系统默认程序打开网址（http/https/mailto）。成功返回 true。
+bool openExternalUrl(const std::string& url);
 
 // 设置当前指针形状。`shape` 取值与 `View::cursor` 一致："" / "arrow" /
 // "text" / "hand"。平台层自己映射到系统光标（`IDC_ARROW` / `IDC_IBEAM` /
@@ -215,6 +217,9 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
 // 整串推进量：末位插入点可以到达的最右位置。与 drawRun / runOffsets 同源。
 int advanceText(const std::string& utf8, int pixelSize, bool bold,
                 bool mono = false);
+// 带自定义字体族与斜体的推进量（MarkdownPreview 自定义样式用）。
+int advanceTextStyled(const std::string& utf8, int pixelSize, bool bold,
+                      bool mono, bool italic, const std::string& family);
 
 // 解码一段图片字节。返回 shared_ptr 而不是裸指针，是因为 `Image` 在这个头里
 // 是不完整类型，`shared_ptr` 的删除器必须由**定义它的那个编译单元**生成——
@@ -271,6 +276,9 @@ void destroyPlatformIcon(void* icon);
 bool readSelfImage(std::vector<std::uint8_t>* out);
 // 读取磁盘文本文件（UTF-8），供语言配置等外部数据使用。
 bool readTextFile(const std::string& path, std::string* out);
+// 以 HEAD 为基准读取工作区文件与零上下文的差异区段。失败时给出可显示的原因。
+bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
+                 std::string* patch, std::string* error);
 
 }  // namespace native
 }  // namespace ui

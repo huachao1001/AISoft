@@ -24,7 +24,9 @@
 """
 
 import os
+from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -220,6 +222,12 @@ print("right_inside:" + str(right_col.bounds[2] <= wcols.bounds[2]))
 # 两栏各占一半（允许 1px 取整差）。
 print("cols_split:" + str(abs((left_col.bounds[2] - left_col.bounds[0]) -
                               (right_col.bounds[2] - right_col.bounds[0])) <= 1))
+
+# 窗口变成奇数宽度时，余下的一个像素也要分到栏内。
+wide.width = 301
+wide.layout()
+print("cols_resized:" + str(left_col.bounds[2]) + "|" +
+      str(right_col.bounds[0]) + "|" + str(right_col.bounds[2]))
 '''
 
 # ── 用例 3：回调、焦点、输入 ──
@@ -686,6 +694,10 @@ win.wheel(200, 100, -120)
 print("wheel_scroll:" + str(ed.scroll > 0))
 ed.scroll_to(120)
 print("scroll_to:" + str(ed.scroll))
+win.mouse_move(505, 120)
+print("vbar_cursor:" + ed.cursor)
+win.mouse_move(100, 120)
+print("vbar_cursor_text:" + ed.cursor)
 
 long_line = ""
 for i in range(120):
@@ -695,19 +707,29 @@ print("hscroll:" + str(ed.max_scroll_x > 0))
 ed.scroll_x_to(60)
 print("scroll_x_to:" + str(ed.scroll_x))
 
-# 自定义高亮：继承 base、追加关键字、覆盖配色、可查询也可重置。
-rules = {"base": "python", "keywords": ["myword"],
-         "colors": {"keyword": "#D73A49"}}
+# 自定义高亮：配置接口 = 正则规则 + 颜色 + 字体/行号样式，可查询也可重置。
+rules = {"base": "python",
+         "rules": [{"type": "keyword", "regex": "\\bmyword\\b",
+                    "color": "#D73A49"}],
+         "font_size": 15, "line_numbers": False}
 print("set_highlight:" + str(ed.set_highlight("mylang", rules)))
 h = ed.get_highlight("mylang")
 print("custom_base:" + h["base"])
-print("custom_keyword:" + str("myword" in h["keywords"]))
-print("inherits_keyword:" + str("def" in h["keywords"]))
-print("custom_color:" + h["colors"]["keyword"])
+found_rule = None
+for item in h["rules"]:
+    if item["regex"] == "\\bmyword\\b":
+        found_rule = item
+print("custom_rule:" + str(found_rule is not None))
+print("custom_color:" +
+      (found_rule["color"] if found_rule is not None else ""))
+print("custom_font:" + str(h["font_size"] == 15))
+print("custom_line_numbers:" + str(h["line_numbers"] == False))
 print("custom_listed:" + str("mylang" in ed.languages))
 ed.language = "mylang"
 ed.text = "myword = 1"
 print("custom_spans:" + str(len(ed.highlight_spans) > 0))
+print("custom_style:" + str(ed.font_size == 15) + "|" +
+      str(ed.line_numbers == False))
 print("reset_highlight:" + str(ed.reset_highlight("mylang")))
 print("reset_again:" + str(ed.reset_highlight("mylang")))
 print("custom_removed:" + str(not ("mylang" in ed.languages)))
@@ -757,6 +779,1055 @@ def vstep(arg):
 
 win.after(120, vstep)
 win.show()
+'''
+
+# ── 用例 3a-2：MarkdownPreview 富文本预览 ──
+# 判据：解析后纯文本去掉 Markdown 标记、选中/复制按纯文本区间工作，
+# 长内容可滚动且滚轮与 scroll_to 生效。
+MARKDOWN_PREVIEW_TEST = '''import ui
+
+win = ui.window("md-preview")
+win.width = 420
+win.height = 220
+root = ui.view()
+
+md = ui.markdown_preview("# 标题\\n\\n**重点** 与 `code`\\n\\n- 项一\\n- 项二\\n")
+md.x = 10
+md.y = 10
+md.width = 380
+md.height = 200
+md.font_size = 14
+md.selectable = True
+root.add(md)
+win.set_content(root)
+win.layout()
+
+print("kind:" + md.kind)
+print("plain:" + md.plain_text.replace("\\n", "|"))
+print("selectable:" + str(md.selectable))
+md.select_all()
+print("all:" + str("标题" in md.selected and "重点" in md.selected))
+md.selection = [0, 3]
+print("sel:" + md.selected)
+md.selection = None
+print("cleared:" + str(md.selected == ""))
+
+long_text = ""
+for i in range(60):
+    long_text = long_text + "line " + str(i) + "  \\n"
+md.text = long_text
+print("scrollable:" + str(md.max_scroll > 0))
+md.scroll = 0
+win.wheel(200, 100, -120)
+print("wheel:" + str(md.scroll > 0))
+md.scroll_to(40)
+print("scroll_to:" + str(md.scroll))
+bar = md.scrollbar
+win.mouse_move(10 + bar[0] + bar[2] // 2, 10 + bar[1] + bar[3] // 2)
+print("md_bar_cursor:" + md.cursor)
+win.mouse_move(30, 30)
+print("md_bar_cursor_text:" + md.cursor)
+
+# 自定义渲染样式：增量合并、属性读写、reset 恢复默认。
+print("style_default:" + md.get_style()["code_bg"])
+print("underline_default:" + str(md.get_style()["link_underline"]))
+print("style_set:" + str(md.set_style(
+    {"link": "#7C3AED", "heading_sizes": [24, 20, 18, 16, 15, 14],
+     "paragraph_gap": 2})))
+style = md.get_style()
+print("style_new:" + style["link"] + "|" +
+      str(style["heading_sizes"][0]) + "|" + str(style["paragraph_gap"]))
+md.render_style = {"code_bg": "#EEEEEE"}
+print("render_style:" + md.render_style["code_bg"])
+print("style_reset:" + str(md.reset_style()))
+print("style_after:" + md.get_style()["link"])
+
+# 自定义语法不指定捕获组时，保留完整匹配并应用样式。
+print("ext_set:" + str(md.set_style({
+    "font_family": "Microsoft YaHei",
+    "body_italic": True,
+    "body_bg": "#FAFAFA",
+    "body_border": "#DDDDDD",
+    "body_border_width": 1,
+    "body_radius": 4,
+    "strong_bg": "#FFF8C5",
+    "strong_border": "#D4A72C",
+    "strong_border_width": 1,
+    "strong_radius": 2,
+    "strong_italic": True,
+    "link_bg": "#DDF4FF",
+    "link_border": "#54AEFF",
+    "link_radius": 3,
+    "inline_code_bg": "#EEEEEE",
+    "inline_code_border": "#CCCCCC",
+    "inline_code_border_width": 1,
+    "heading_bg": "#F6F8FA",
+    "heading_border": "#D0D7DE",
+    "heading_border_width": 1,
+    "heading_radius": 4,
+    "heading_italic": True,
+    "heading_font": "SimHei",
+    "code_font": "Consolas",
+    "code_italic": True,
+    "code_bold": True,
+    "code_border_width": 2,
+    "quote_bg": "#F0F7FF",
+    "quote_radius": 4,
+    "quote_bold": True,
+    "table_bg": "#FFFFFF",
+    "table_header_color": "#0550AE",
+    "table_header_bold": False,
+    "table_header_italic": True,
+    "table_radius": 4,
+    "list_marker": "#D73A49",
+    "list_marker_bold": True,
+    "custom_formats": [
+        {"regex": "TODO", "color": "#CF222E", "bold": True,
+         "italic": True, "bg": "#FFEBE9",
+         "border_color": "#CF222E", "border_width": 1,
+         "border_radius": 4},
+        {"regex": "[0-9]{2,}", "color": "#0969DA", "font": "Consolas"},
+    ],
+})))
+ext = md.get_style()
+print("ext_style:" + ext["font_family"] + "|" +
+      str(ext["body_italic"]) + "|" + ext["body_bg"] + "|" +
+      ext["heading_border"] + "|" + str(ext["heading_border_width"]) + "|" +
+      ext["heading_font"] + "|" + str(ext["code_italic"]) + "|" +
+      str(ext["code_border_width"]) + "|" + ext["quote_bg"] + "|" +
+      ext["table_header_color"] + "|" + str(ext["table_header_bold"]) + "|" +
+      ext["list_marker"])
+formats = ext["custom_formats"]
+print("ext_formats:" + str(len(formats)) + "|" + formats[0]["regex"] +
+      "|" + str(formats[0]["bold"]) + "|" + formats[0]["border_color"] +
+      "|" + formats[1]["color"] + "|" + formats[1]["font"])
+print("ext_bad:" + str(md.set_style({"custom_formats": [{"regex": "(("}]})))
+print("ext_bad_keep:" + str(len(md.get_style()["custom_formats"])))
+print("ext_reset:" + str(md.reset_style()))
+after_ext = md.get_style()
+print("ext_after:" + str(len(after_ext["custom_formats"])) + "|" +
+      str(after_ext["font_family"] == "") + "|" +
+      str(after_ext["body_italic"]))
+
+# 正则定义的全新格式：块级新语法 + 行内新标记（剥离定界符并应用独立样式）。
+md.text = ("@@徽章@@ 和 ==重点== 是行内新格式。\\n\\n"
+           ":::note 块标题\\n"
+           "块正文 **粗体** 与 `代码`。\\n"
+           ":::\\n\\n"
+           "普通段落")
+fmt_rules = [
+    {"name": "note", "scope": "block", "regex": "^:::note (.+)$",
+     "end_regex": "^:::$", "group": 1, "markdown": True,
+     "color": "#0B3D91", "bold": True, "font_size": 15,
+     "bg": "#EAF2FF", "border_color": "#2E7CF6",
+     "border_width": 1, "border_radius": 6,
+     "pad_x": 10, "pad_y": 8, "margin_top": 6, "margin_bottom": 6},
+    {"name": "badge", "scope": "inline", "regex": "@@([^@]+)@@",
+     "group": 1, "color": "#8250DF", "bold": True,
+     "bg": "#F5F0FF", "border_color": "#8250DF", "border_radius": 4},
+    {"name": "mark", "scope": "inline", "regex": "==([^=]+)==",
+     "group": 1, "color": "#9A6700", "bold": True, "bg": "#FFF8C5"},
+]
+print("fmt_set:" + str(md.set_style({"custom_formats": fmt_rules})))
+fmt = md.get_style()
+fmt_out = fmt["custom_formats"]
+print("fmt_get:" + str(len(fmt_out)) + "|" + fmt_out[0]["scope"] + "|" +
+      fmt_out[0]["end_regex"] + "|" + str(fmt_out[0]["markdown"]) + "|" +
+      str(fmt_out[0]["group"]) + "|" + str(fmt_out[0]["font_size"]) + "|" +
+      fmt_out[1]["name"])
+plain = md.plain_text
+print("fmt_plain:" + str("@@" not in plain) + "|" +
+      str("==" not in plain) + "|" + str(":::" not in plain) + "|" +
+      str("块标题" in plain) + "|" + str("**" not in plain) + "|" +
+      str("普通段落" in plain))
+lines = md.layout_lines
+joined = ""
+for item in lines:
+    joined = joined + item[0] + "|"
+print("fmt_lines:" + str("块标题|" in joined) + "|" +
+      str("块正文 粗体 与 代码。|" in joined))
+print("fmt_bad_end:" + str(md.set_style({"custom_formats": [
+    {"regex": "^x$", "end_regex": "(("}]})))
+print("fmt_keep:" + str(len(md.get_style()["custom_formats"])))
+print("fmt_reset:" + str(md.reset_style()))
+print("fmt_after:" + str("@@徽章@@" in md.plain_text))
+
+# 一条正则跨行捕获块内容。相邻块不能合并，未闭合时按普通正文处理。
+note_pattern = "^:::note[ \\\\t]+([\\\\s\\\\S]+?)\\\\n:::$"
+md.set_style({"custom_formats": [
+    {"scope": "block", "regex": note_pattern, "group": 1, "markdown": True}
+]})
+note_rule = md.get_style()["custom_formats"][0]
+print("fmt_one:" + str(note_rule["regex"] == note_pattern and
+                       "end_regex" not in note_rule))
+md.text = ("# Before\\r\\n:::note **One**\\r\\nalpha\\r\\n:::\\r\\n"
+           ":::note Two\\n`beta`\\n:::\\n# After")
+print("fmt_pair:" + md.plain_text.replace("\\n", "|"))
+md.text = ":::note Open\\nno end\\n# Heading"
+print("fmt_open:" + md.plain_text.replace("\\n", "|"))
+md.text = "~~~text\\n:::note Literal\\n**code**\\n:::\\n~~~"
+print("fmt_fenced:" + str(":::note Literal" in md.plain_text and
+                          "**code**" in md.plain_text))
+md.text = ":::note First\\n\\nlast\\n:::"
+print("fmt_eof:" + md.plain_text.replace("\\n", "|"))
+
+# 同一个列表定义块、提取内文的行内标记和保留原文的关键词，读回后可复用。
+md.render_style = {"custom_formats": [note_rule, fmt_rules[1], formats[0]]}
+config = md.get_style()
+saved = config["custom_formats"]
+print("fmt_unified:" + str("custom_rules" not in config and
+                           "regex_rules" not in config and len(saved) == 3 and
+                           saved[1]["group"] == 1 and saved[2]["group"] == 0 and
+                           saved[2]["scope"] == "inline" and
+                           saved[2]["color"] == "#CF222E"))
+md.text = ":::note **标题**\\n@@徽章@@ TODO\\n:::\\nTODO @@正文@@"
+md.reset_style()
+md.set_style({"custom_formats": saved})
+md.select_all()
+print("fmt_mixed:" + md.selected.replace("\\n", "|"))
+md.text = "`@@示例@@` 与 @@示例@@"
+print("fmt_literal:" + md.plain_text)
+md.set_style({"custom_formats": []})
+md.text = ":::note **标题**\\n@@正文@@\\n:::"
+print("fmt_clear:" + str(":::note" in md.plain_text and "@@正文@@" in md.plain_text))
+md.reset_style()
+print("langs:" + str("python" in md.languages))
+print("hl_set:" + str(md.set_highlight(
+    "mycode", {"base": "python",
+               "rules": [{"type": "keyword", "regex": "secret",
+                          "color": "#D73A49"}]})))
+print("hl_get:" + md.get_highlight("mycode")["id"])
+print("hl_reset:" + str(md.reset_highlight("mycode")))
+
+# 完整表格与链接交互：表格元数据、悬停变手型、点击触发 on_link。
+md.text = "| 列A | 列B |\\n| :--- | ---: |\\n| 值1 | 值2 |\\n\\n[示例](https://example.com)"
+win.layout()
+tables = md.tables
+links = md.links
+print("tables:" + str(len(tables)) + "|" + str(tables[0][4]) + "x" +
+      str(tables[0][5]))
+print("table_gutter:" +
+      str(tables[0][0] >= md.pad_x and
+          tables[0][0] + tables[0][2] <= md.width - md.pad_x))
+print("link_text_only:" + str("示例" in md.plain_text and
+                            "(https://example.com)" not in md.plain_text))
+print("links:" + str(len(links)) + "|" + links[0][4])
+opened = []
+
+
+def on_link(url):
+    opened.append(url)
+
+
+md.on_link = on_link
+cx = 10 + links[0][0] + links[0][2] // 2
+cy = 10 + links[0][1] + links[0][3] // 2
+win.mouse_move(cx, cy)
+print("link_cursor:" + md.cursor)
+win.mouse_down(cx, cy)
+win.mouse_up(cx, cy)
+print("link_opened:" + str(len(opened) == 1) +
+      "|" + (opened[0] if len(opened) > 0 else ""))
+win.mouse_move(12, 12)
+print("link_cursor_blank:" + md.cursor)
+
+# 两端对齐 + 英文单词整体换行，不把单词从中间切开。
+md.width = 240
+md.height = 200
+md.text = ("alpha beta INTERNATIONALIZATION gamma delta epsilon zeta eta "
+           "theta")
+win.layout()
+lines = md.layout_lines
+texts = []
+widths = []
+justs = []
+for item in lines:
+    texts.append(item[0])
+    widths.append(item[2])
+    justs.append(item[5])
+has_word = False
+for t in texts:
+    if t.find("INTERNATIONALIZATION") >= 0:
+        has_word = True
+joined = " ".join(texts)
+print("word_whole:" +
+      str(has_word and
+          joined == ("alpha beta INTERNATIONALIZATION gamma delta epsilon "
+                     "zeta eta theta")))
+jcount = 0
+fixed_width = -1
+same_width = True
+last_just = True
+for index in range(len(lines)):
+    last_just = justs[index]
+    if not justs[index]:
+        continue
+    jcount = jcount + 1
+    if fixed_width < 0:
+        fixed_width = widths[index]
+    elif widths[index] != fixed_width:
+        same_width = False
+print("justify:" + str(jcount > 0 and same_width and not last_just))
+
+# 源码中的软换行应和连续输入得到相同的排版，变更宽度后重新分配字距。
+def aligned(rows):
+    if len(rows) < 3 or rows[len(rows) - 1][5]:
+        return False
+    for j in range(len(rows) - 1):
+        if not rows[j][5] or rows[j][1] != rows[0][1] or rows[j][2] != rows[0][2]:
+            return False
+    return True
+
+
+phrase = "甲乙丙丁戊己庚辛壬癸"
+md.text = (phrase + "\\n") * 8
+wrapped = md.layout_lines
+md.text = phrase * 8
+print("justify_soft:" + str(aligned(wrapped) and wrapped == md.layout_lines))
+md.width = 330
+win.layout()
+wider = md.layout_lines
+print("justify_resize:" + str(aligned(wider) and wider[0][2] > wrapped[0][2] and
+                              len(wider) < len(wrapped)))
+md.text = "alpha\\nbeta  \\ngamma\\\\\\ndelta\\n\\nnext\\n# Title\\n- item"
+print("justify_breaks:" + md.plain_text.replace("\\n", "|"))
+
+# 自定义 Markdown 块中的长正文也对齐，标题和末行不拉伸。
+md.set_style({"custom_formats": [
+    {"scope": "block", "regex": note_pattern, "group": 1, "markdown": True}
+]})
+md.text = "前文\\n:::note **标题**\\n" + phrase * 8 + "\\n:::\\n后文"
+rows = md.layout_lines
+print("justify_block:" + str(rows[0][0] == "前文" and rows[1][0] == "标题" and
+                             not rows[1][5] and aligned(rows[2:-1]) and
+                             rows[len(rows) - 1][0] == "后文"))
+
+# 行内代码的留白只占布局宽度，鼠标拖选时不能带入额外的空格。
+md.width = 380
+md.reset_style()
+win.layout()
+defaults = md.get_style()
+print("inline_frame:" + defaults["inline_code_bg"] + "|" +
+      defaults["inline_code_border"] + "|" +
+      str(defaults["inline_code_border_width"]) + "|" +
+      str(defaults["inline_code_radius"]))
+md.text = "`git status`"
+frame = md.layout_lines[0]
+md.set_style({"inline_code_bg": "", "inline_code_border": ""})
+unframed = md.layout_lines[0]
+md.reset_style()
+md.text = "甲`git status`乙"
+line = md.layout_lines[0]
+left = md.x + line[1] + (line[2] - frame[2]) // 2
+cy = md.y + line[3] + line[4] // 2
+win.mouse_down(left, cy)
+win.mouse_move(left + frame[2], cy)
+win.mouse_up(left + frame[2], cy)
+print("inline_select:" + str(frame[2] > unframed[2] and
+                             md.plain_text == "甲git status乙" and
+                             md.selected == "git status"))
+
+# 高亮只该影响颜色。行首缩进、行末空白和制表位在布局与选区里都要保留。
+md.text = ("```python\\ndef run():\\n    if ok:\\n\\t\\tpass\\n"
+           "  \\treturn 1  \\n    \\n```")
+expected = "def run():\\n    if ok:\\n        pass\\n    return 1  \\n    "
+md.select_all()
+print("code_indent:" + str(md.plain_text == expected and md.selected == expected))
+md.set_style({"code_highlight": False})
+print("code_plain_indent:" + str(md.plain_text == expected))
+
+# 窄栏会换行，不能因为两端对齐把代码的空格拉宽或丢掉。
+md.width = 140
+win.layout()
+long_code = "very_long_identifier_" * 3
+md.text = "`" + long_code + "`"
+wrapped = md.layout_lines
+combined = ""
+fits = True
+for row in wrapped:
+    combined = combined + row[0]
+    if row[1] + row[2] > md.width:
+        fits = False
+print("inline_wrap:" + str(len(wrapped) > 1 and fits and combined == long_code))
+
+code_line = "    if a and b and c and d and e:  return True"
+md.text = "~~~python\\n" + code_line + "\\n~~~"
+md.set_style({"code_highlight": True})
+wrapped = md.layout_lines
+combined = ""
+justified = False
+for row in wrapped:
+    combined = combined + row[0]
+    if row[5]:
+        justified = True
+print("code_wrap:" + str(len(wrapped) > 1 and not justified and combined == code_line))
+
+# 图片使用脚本同目录下打包的 PNG。尺寸随栏宽缩放，替代文字用于选区。
+md.reset_style()
+md.text = '![日落](assets/sunset.png "湖景")'
+small = md.layout_lines[0]
+md.width = 380
+win.layout()
+large = md.layout_lines[0]
+md.select_all()
+print("image_size:" + str(small[1] == md.pad_x and small[1] + small[2] == 140 - md.pad_x and
+                          small[2] < large[2] and small[4] < large[4] and
+                          abs(large[2] - 3 * large[4]) <= 2 and
+                          abs(small[2] - 3 * small[4]) <= 2))
+print("image_alt:" + str(md.selected == "日落" and len(md.links) == 0))
+md.text = ("甲![图][pic]乙 [![打开](sunset.png)][doc]\\n\\n"
+           "[pic]: sunset.png\\n[doc]: https://example.com/docs")
+print("image_inline:" + md.plain_text + "|" + md.links[0][4])
+md.text = "![未找到](missing.png)"
+print("image_missing:" + md.plain_text)
+
+# 文末定义、括号地址、可选标题、电子邮箱，代码围栏中的定义不能泄漏到正文。
+md.text = ('[完整][REF] [Ref][] [ref] [行内](https://a/b_(c) "标题")\\n\\n'
+           '<hi@example.org>\\n\\n~~~\\n[ref]: bad\\n~~~\\n\\n[ref]: https://a')
+links = md.links
+print("reference_links:" + str(len(links) == 5 and
+      links[0][4] == links[1][4] and links[1][4] == links[2][4] and
+      links[2][4] == "https://a" and links[3][4] == "https://a/b_(c)" and
+      links[4][4] == "mailto:hi@example.org" and "[ref]: bad" in md.plain_text))
+md.text = "标题甲\\n===\\n\\n标题乙\\n---\\n\\n正文\\n\\n---\\n\\n末尾"
+rows = md.layout_lines
+print("setext:" + str(len(rows) == 4 and rows[0][4] > rows[1][4] and
+                      rows[1][4] > rows[2][4] and rows[3][0] == "末尾"))
+md.text = "    if ok:\\n        run()\\n\\n    # literal\\n\\n正文"
+print("indent_block:" + md.plain_text.replace("\\n", "|"))
+md.text = "> 一级\\n> > 二级\\n> 一级"
+rows = md.layout_lines
+print("quote_depth:" + str(rows[0][1] < rows[1][1] and rows[0][1] == rows[2][1]))
+md.text = "A | B\\n--- | ---:\\nx \\\\| y | 42"
+print("escaped_table:" + str(md.tables[0][5] == 2 and "x | y" in md.plain_text))
+md.text = "&lt;x&gt; &amp; &#9733; &#x1F30A; `&amp;`"
+print("entities:" + md.plain_text)
+'''
+
+# CodeView 通过同一个容器切换显示模式，联动由对应的渲染视图实现。
+CODE_VIEW_TEST = r'''import ui
+win = ui.window("CodeView")
+win.width = 864
+win.height = 312
+text = ""
+for i in range(80):
+    # 无标题时，按两栏各自的可滚动范围计算百分比。
+    text += "Chapter " + str(i) + " title and additional words for wrapping\n\n"
+v = ui.code_view(text, "markdown", "split")
+v.width = "match"
+v.height = "match"
+win.set_content(v)
+win.layout()
+a = v.left
+b = v.right
+bar = v.splitter
+print("code_kind:" + v.kind + "|" + a.kind + "|" + b.kind)
+print("init:" + str(v.sync_scroll and v.mode == "split" and abs(a.bounds[2] - (b.bounds[2] - b.bounds[0])) <= 1))
+
+# 分隔条应覆盖两个面板之间的整个空隙，最左、最右的像素也可拖动。
+start = a.bounds[2]
+end = b.bounds[0]
+win.mouse_move(start, 90)
+first_hot = bar.hovered
+win.mouse_move(end - 1, 90)
+last_hot = bar.hovered
+win.mouse_move(end, 90)
+print("gap:" + str(start == bar.bounds[0] and bar.bounds[2] == end and
+                   first_hot and last_hot and not bar.hovered))
+# 调整正文内边距不会移动滑块或改变它的宽度。
+pad = b.pad_x
+sb = b.scrollbar
+
+def padded():
+    width = b.bounds[2] - b.bounds[0]
+    current_thumb = b.scrollbar
+    return (b.layout_lines[0][1] == b.pad_x and b.pad_x > current_thumb[2] and
+            current_thumb[0] + current_thumb[2] == width and current_thumb[0] == sb[0])
+
+normal = pad == 16 and padded()
+b.pad_x = 1
+win.layout()
+narrow = padded()
+b.pad_x = 32
+win.layout()
+print("pad:" + str(normal and narrow and padded() and b.pad_x == 32))
+b.pad_x = pad
+win.layout()
+
+def aligned():
+    return abs(a.scroll * b.max_scroll - b.scroll * a.max_scroll) <= a.max_scroll + b.max_scroll
+
+win.wheel(60, 80, -120)
+print("wheel_left:" + str(a.scroll > 0 and b.scroll > 0 and aligned()))
+old = a.scroll
+win.wheel(b.bounds[0] + 16, 80, -120)
+print("wheel_right:" + str(a.scroll > old and aligned()))
+v.scroll_to(0)
+win.mouse_move(b.bounds[2] - 3, 12)
+thumb = b.scrollbar
+bx = b.bounds[0] + thumb[0] + thumb[2] // 2
+by = thumb[1] + thumb[3] // 2
+win.mouse_down(bx, by)
+win.mouse_move(bx, by + 64)
+win.mouse_up(bx, by + 64)
+print("thumb:" + str(b.scroll > 120 and a.scroll > 0 and aligned()))
+v.sync_scroll = False
+old = b.scroll
+a.scroll = 10
+print("independent:" + str(b.scroll == old and a.scroll == 10))
+v.sync_scroll = True
+print("resync:" + str(aligned()))
+a.scroll = a.max_scroll // 3
+x = bar.bounds[0]
+win.mouse_down(x, 60)
+win.mouse_move(x + 80, 60)
+win.mouse_up(x + 80, 60)
+win.mouse_move(x - 60, 60)
+win.layout()
+ratio = v.split_ratio
+print("drag:" + str(ratio > 0.55 and aligned() and not bar.pressed))
+win.width = 1000
+win.layout()
+print("resize:" + str(v.split_ratio == ratio and aligned() and abs(a.bounds[2] - (a.bounds[2] + b.bounds[2] - b.bounds[0]) * ratio) < 1))
+v.mode = "preview"
+win.layout()
+print("preview:" + str(not a.visible and not bar.visible and b.bounds == v.bounds and abs(b.scroll * 3 - b.max_scroll) < 12))
+win.mouse_down(35, 35)
+win.mouse_up(35, 35)
+win.key_down("End")
+print("end:" + str(b.scroll == b.max_scroll))
+v.mode = "editor"
+win.layout()
+print("editor:" + str(a.visible and not b.visible and not bar.visible and a.bounds == v.bounds and a.scroll == a.max_scroll))
+win.mouse_down(40, 40)
+win.mouse_up(40, 40)
+win.key_down("Ctrl+Home")
+win.text_input("X")
+v.mode = "split"
+win.layout()
+print("edit:" + str(a.text == b.text and v.text.startswith("X") and a.scroll == b.scroll == 0 and v.split_ratio == ratio))
+v.text = ""
+win.layout()
+print("empty:" + str(a.max_scroll == 0 and b.max_scroll == 0 and b.text == ""))
+d = ui.code_view("start\nend", "python", "diff", "start\nnew\nmore\nend")
+d.width = "match"
+d.height = "match"
+win.set_content(d)
+win.layout()
+print("diff:" + str(d.left.kind == "code_editor" and d.right.kind == "code_editor" and d.left.read_only and d.right.read_only and d.added_lines == 2 and d.removed_lines == 0))
+# 失焦会清空选区，每次在切换焦点前记录命中的文本。
+row_text = []
+for pane in [d.left, d.right]:
+    win.mouse_down(pane.bounds[0] + 80, pane.bounds[1] + 72)
+    win.mouse_up(pane.bounds[0] + 80, pane.bounds[1] + 72)
+    win.key_down("Home")
+    win.key_down("Shift+End")
+    row_text.append(pane.selected)
+print("aligned_row:" + str(row_text == ["end", "end"]))
+d.left.select_all()
+print("copy:" + str(d.left.selected == "start\nend"))
+d.after = text
+win.layout()
+win.wheel(32, 80, -120)
+print("diff_scroll:" + str(d.scroll > 0 and d.left.scroll == d.right.scroll and d.left.max_scroll == d.right.max_scroll))
+d.right.scroll = d.max_scroll
+print("diff_end:" + str(d.left.scroll == d.right.scroll == d.max_scroll))
+'''
+
+
+# 标题间按段内进度双向对齐，滚动条只跟随当前视图。
+MARKDOWN_SCROLL_TEST = r'''import ui
+win = ui.window("Markdown scroll")
+win.width = 900
+win.height = 220
+doc = "Intro\n\n# First\n\n"
+for i in range(14):
+    doc += "line " + str(i) + "\n"
+doc += "\n## Second\n\n"
+for i in range(6):
+    doc += "Some additional words to wrap into several lines with different widths across the preview area. "
+doc += "\n\n### Third\n\n~~~\n# Fake\n~~~\n\n#### Fourth\n\nshort\n\n##### Fifth\n\n###### Sixth\n\nUnderlined\n===\n\nSmall\n---\n\n"
+for i in range(20):
+    doc += "Tail\n\n"
+v = ui.code_view(doc, "markdown", "split")
+v.width = "match"
+v.height = "match"
+win.set_content(v)
+a = v.left
+b = v.right
+a.line_height = 20
+win.layout()
+# 两栏常态等宽，热态等宽，横条贴底，竖条贴右。经过分隔条时两侧均隐藏。
+edge = a.bounds[2]
+bottom_y = a.bounds[3]
+right_x = b.bounds[2]
+win.mouse_move(40, 40)
+vert = a.scrollbar
+horiz = a.scrollbar_x
+left = a.scrollbar_visible and a.hscrollbar_visible and not b.scrollbar_visible
+normal = (vert[2] == b.scrollbar[2] == horiz[3] == 6 and
+          vert[0] + vert[2] == edge and horiz[1] + horiz[3] == bottom_y)
+win.mouse_move(8, bottom_y - 1)
+horiz = a.scrollbar_x
+hot_h = horiz[3] == 8 and horiz[1] + horiz[3] == bottom_y
+win.mouse_move(edge - 1, 8)
+hot_a = a.scrollbar
+win.mouse_move(edge, 8)
+gap = not a.scrollbar_visible and not a.hscrollbar_visible and not b.scrollbar_visible
+win.mouse_move(right_x - 1, 8)
+hot_b = b.scrollbar
+right = not a.scrollbar_visible and b.scrollbar_visible
+hot = (hot_a[2] == hot_b[2] == 8 and hot_a[0] + hot_a[2] == edge and
+       b.bounds[0] + hot_b[0] + hot_b[2] == right_x and b.pad_x > hot_b[2])
+win.mouse_move(edge + 1, 8)
+print("edges:" + str(normal and hot_h and hot))
+print("visibility:" + str(left and gap and right and not a.scrollbar_visible and not b.scrollbar_visible))
+win.mouse_down(edge + 5, 80)
+win.mouse_move(edge - 80, 80)
+win.layout()
+during = not a.scrollbar_visible and not b.scrollbar_visible
+win.mouse_up(edge - 80, 80)
+print("splitter:" + str(during and not a.scrollbar_visible and not b.scrollbar_visible))
+v.split_ratio = 0.5
+win.layout()
+win.wheel(edge + 1, 10, -120)
+print("wheel_gap:" + str(a.scrollbar_visible and b.scrollbar_visible))
+a.scroll = 0
+win.mouse_move(edge - 1, 5)
+win.mouse_down(edge - 1, 5)
+win.mouse_move(edge + 5, 35)
+moved = a.scroll
+win.mouse_move(edge + 5, 55)
+print("outside:" + str(moved > 0 and a.scroll > moved and a.scrollbar_visible and b.scrollbar_visible))
+win.mouse_up(edge + 5, 55)
+
+def top(label):
+    for item in b.layout_lines:
+        if item[0] == label:
+            return item[3] + b.scroll
+    return -1
+
+labels = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Underlined", "Small"]
+rows = [2, 19, 23, 29, 33, 35, 37, 40]
+forward = True
+reverse = True
+for i in range(8):
+    a.scroll = rows[i] * 20
+    forward = forward and b.scroll == top(labels[i])
+    b.scroll = 0
+    b.scroll = top(labels[i])
+    reverse = reverse and a.scroll == rows[i] * 20
+print("headings:" + str(forward and reverse))
+# 第一个区间多行源码合成一段，第二个区间的单行文字会折成多行。
+def halfway(i):
+    a.scroll = (rows[i] + rows[i + 1]) * 10
+    return abs(2 * b.scroll - top(labels[i]) - top(labels[i + 1])) <= 1
+
+print("between:" + str(halfway(0) and halfway(1) and halfway(2)))
+b.scroll = (top("Second") * 3 + top("Third")) // 4
+print("reverse:" + str(abs(a.scroll - 400) <= 1))
+a.scroll = 420
+previous = b.scroll
+v.split_ratio = 0.68
+win.layout()
+print("reflow:" + str(previous != b.scroll and a.scroll == 420 and
+                      abs(2 * b.scroll - top("Second") - top("Third")) <= 1))
+v.mode = "preview"
+win.layout()
+b.scroll = top("Fourth")
+v.mode = "split"
+win.layout()
+print("switch:" + str(a.scroll == 580 and b.scroll == top("Fourth")))
+a.scroll = a.max_scroll
+bottom = b.scroll == b.max_scroll
+b.scroll = 0
+print("ends:" + str(bottom and a.scroll == 0))
+'''
+
+
+# 定时器到期前继续滚动要延长显示，停下后只有鼠标所在栏保留滚动条。
+SCROLL_ACTIVITY_TEST = r'''import ui
+win = ui.window("Scrolling")
+win.width = 860
+win.height = 320
+text = ""
+for i in range(55):
+    text += "## Section " + str(i) + "\n\nA paragraph with several words.\n\n"
+v = ui.code_view(text, "markdown", "split")
+v.width = "match"
+v.height = "match"
+win.set_content(v)
+a = v.left
+b = v.right
+
+def finish(ev):
+    print("stopped:" + str(not a.scrollbar_visible and not b.scrollbar_visible))
+    v.sync_scroll = False
+    a.scroll = 0
+    print("independent:" + str(a.scrollbar_visible and not b.scrollbar_visible))
+    d = ui.code_view(text, "markdown", "diff", text + "extra")
+    d.width = "match"
+    d.height = "match"
+    win.set_content(d)
+    win.layout()
+    win.mouse_move(50, 110)
+    win.wheel(50, 110, -120)
+    print("diff:" + str(d.right.scroll > 0 and d.left.scrollbar_visible and
+                        d.right.scrollbar_visible and not d.right.hovered))
+    win.close()
+
+def reverse(ev):
+    print("rest:" + str(a.scrollbar_visible and not b.scrollbar_visible))
+    rx = b.bounds[0] + 40
+    win.mouse_move(rx, 100)
+    win.wheel(rx, 100, -120)
+    print("reverse:" + str(a.scrollbar_visible and not a.hovered and b.scrollbar_visible))
+    win.mouse_move(v.splitter.bounds[0] + 1, 100)
+    win.after(350, finish)
+
+def ongoing(ev):
+    print("renewed:" + str(b.scrollbar_visible and not b.hovered))
+    win.after(300, reverse)
+
+def again(ev):
+    win.wheel(50, 100, -120)
+    win.after(110, ongoing)
+
+def start(ev):
+    win.mouse_move(50, 100)
+    idle = a.scrollbar_visible and not b.scrollbar_visible
+    win.wheel(50, 100, -120)
+    print("linked:" + str(idle and b.scroll > 0 and a.scrollbar_visible and
+                          b.scrollbar_visible and not b.hovered))
+    win.after(130, again)
+
+win.after(100, start)
+win.show()
+'''
+
+
+# 拖动会产生整窗重绘请求，子控件同步滚动会在同一帧内请求局部重绘。
+CODE_VIEW_REPAINT_TEST = r'''import ui
+win = ui.window("code view repaint")
+win.width = 880
+win.height = 364
+# 从文档中间拖动，预览换行后需要按比例重新计算滚动位置。
+doc = ""
+for i in range(75):
+    doc += "## Section " + str(i) + "\n\nText following the header with some additional words in a long paragraph that wraps repeatedly.\n\n"
+view = ui.code_view(doc, "markdown", "split")
+view.width = "match"
+view.height = "match"
+win.set_content(view)
+painted = []
+
+def paint_left(p):
+    painted.append("left")
+
+def paint_gap(p):
+    painted.append("gap")
+
+def paint_right(p):
+    painted.append("right")
+
+view.left.on_paint = paint_left
+view.splitter.on_paint = paint_gap
+view.right.on_paint = paint_right
+
+def report(label):
+    # 只验拖动后的第一帧，后续整窗重画会掩盖漏画。
+    print(label + ":" + str(painted[:3] == ["left", "gap", "right"]))
+    painted.clear()
+
+def finish(ev):
+    print("partial:" + str(len(painted) > 0 and painted[0] == "right"))
+    win.close()
+
+def scroll_one(ev):
+    view.sync_scroll = False
+    painted.clear()
+    view.right.scroll = 0
+    win.after(90, finish)
+
+def release(ev):
+    report("widen")
+    win.mouse_up(view.splitter.bounds[0] + 3, 140)
+    win.after(90, scroll_one)
+
+def reverse(ev):
+    report("narrow")
+    x = view.splitter.bounds[0] + 3
+    win.mouse_move(x - 80, 140)
+    win.mouse_move(x - 190, 140)
+    win.after(90, release)
+
+def drag(ev):
+    painted.clear()
+    x = view.splitter.bounds[0] + 3
+    win.mouse_down(x, 140)
+    win.mouse_move(x + 36, 140)
+    win.mouse_move(x + 152, 140)
+    win.after(90, reverse)
+
+def setup(ev):
+    view.left.scroll = 560
+    win.after(90, drag)
+
+win.after(90, setup)
+win.show()
+'''
+
+
+GIT_DIFF_TEST = r'''import ui
+win = ui.window("Git")
+win.width = 840
+win.height = 280
+d = ui.code_view(PATH, "python", "git")
+d.width = "match"
+d.height = "match"
+win.set_content(d)
+win.layout()
+l = d.left
+r = d.right
+print("git_load:" + str(d.git_error == "" and d.git_path == PATH and d.load_git()))
+print("diff_info:" + str(d.removed_lines) + "|" + str(d.added_lines))
+print("git_files:" + str(l.text == d.before and r.text == d.after and d.before.startswith("start\n") and d.after.startswith("first\nsecond\nstart\n") and "END" in d.after))
+print("align:" + str(l.max_scroll == r.max_scroll and l.max_scroll > 0))
+r.scroll = 64
+print("diff_scroll:" + str(l.scroll == r.scroll and d.scroll == 64))
+d.sync_scroll = False
+l.scroll = 111
+print("diff_free:" + str(r.scroll == 64 and l.scroll == 111))
+d.sync_scroll = True
+print("diff_link:" + str(r.scroll == 111))
+print("missing:" + str(not d.load_git(PATH + ".missing") and d.git_error != "" and d.git_path == PATH))
+print("deleted:" + str(d.load_git(DELETED) and d.after == "" and d.removed_lines == 2 and d.added_lines == 0))
+print("added:" + str(d.load_git(NEW) and d.before == "" and d.removed_lines == 0 and d.added_lines == 2))
+'''
+
+
+def check_git_diff(pcc, scratch, build_dir, lib_dir):
+    if not shutil.which('git'):
+        print('  未安装 Git，跳过真实仓库用例')
+        return
+    repo = os.path.join(scratch, 'git_fixture')
+    os.makedirs(repo)
+
+    def git(*args):
+        subprocess.run(['git', '-C', repo, '-c', 'user.name=Test',
+                        '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+                        '-c', 'core.autocrlf=false', *args], check=True, capture_output=True)
+
+    git('init')
+    work = Path(repo) / '子目录 & 测试'
+    work.mkdir()
+    path = work / '示例 (A) [1].py'
+    base = 'start\n' + 'x\n' * 80 + 'end\n'
+    src = 'first\nsecond\n' + base.replace('end\n', 'END\n')
+    path.write_bytes(base.encode())
+    deleted = work / 'delete.md'
+    deleted.write_bytes(b'old\nmore\n')
+    git('add', '.')
+    git('commit', '-m', 'fixture')
+    path.write_bytes(b'index only\n')
+    # 暂存区与 HEAD、磁盘都不同，不能误用 index 作为任一侧。
+    git('add', '.')
+    path.write_bytes(src.encode())
+    deleted.unlink()
+    new = work / 'new file'
+    new.write_bytes(b'one\ntwo\n')
+
+    def literal(x):
+        return '"' + x.as_posix() + '"'
+
+    script = GIT_DIFF_TEST.replace('PATH', literal(path)).replace(
+        'DELETED', literal(deleted)).replace('NEW', literal(new))
+    libtest.check_case(
+        pcc, scratch, 'Git 文件：HEAD 与工作区、未跟踪、删除、错误恢复',
+        'git_file_diff', script,
+        'git_load:True\ndiff_info:1|3\ngit_files:True\nalign:True\n'
+        'diff_scroll:True\ndiff_free:True\ndiff_link:True\n'
+        'missing:True\ndeleted:True\nadded:True\n',
+        build_dir, lib_dir)
+
+
+# ── 用例 3a-3：指针离开窗口时的手势策略 ──
+# 文本拖选、滚动条拖拽需要跨窗口继续；按钮按下等默认在离开窗口时取消。
+GESTURE_POLICY_TEST = '''import ui
+
+win = ui.window("gesture-policy")
+win.width = 480
+win.height = 360
+root = ui.view()
+
+md = ui.markdown_preview("0123456789abcdefghijklmnopqrstuvwxyz")
+md.x = 10
+md.y = 10
+md.width = 300
+md.height = 40
+md.font_size = 16
+md.selectable = True
+
+btn = ui.button("按钮")
+btn.x = 10
+btn.y = 60
+btn.width = 100
+btn.height = 30
+
+scroll = ui.scroll()
+scroll.x = 10
+scroll.y = 110
+scroll.width = 200
+scroll.height = 100
+content = ui.view()
+content.width = 200
+content.height = 500
+scroll.add(content)
+
+ed = ui.code_editor("0123456789abcdefghijklmnopqrstuvwxyz", "plaintext")
+ed.x = 10
+ed.y = 230
+ed.width = 300
+ed.height = 40
+ed.line_numbers = False
+
+surface = ui.view()
+surface.x = 320
+surface.y = 10
+surface.width = 120
+surface.height = 60
+surface_state = {"moves": 0, "ups": 0}
+
+
+def surface_down(ev):
+    surface.hold_gesture = True
+
+
+def surface_move(ev):
+    surface_state["moves"] = surface_state["moves"] + 1
+
+
+def surface_up(ev):
+    surface_state["ups"] = surface_state["ups"] + 1
+    surface.hold_gesture = False
+
+
+surface.on_mouse_down = surface_down
+surface.on_mouse_move = surface_move
+surface.on_mouse_up = surface_up
+
+root.add(md)
+root.add(btn)
+root.add(scroll)
+root.add(ed)
+root.add(surface)
+win.set_content(root)
+win.layout()
+
+# 1) 文本拖选：指针离开窗口后仍继续选中，松开后才结束
+# 横向留白可能让末尾字符换到下一行，拖到最后一行的右侧。
+rows = md.layout_lines
+last = rows[len(rows) - 1]
+end_y = md.y + last[3] + last[4] // 2
+win.mouse_down(md.x + md.pad_x, 26)
+win.mouse_move(60, 26)
+win.mouse_leave()
+win.mouse_move(600, end_y)
+sel_after = md.selected
+print("md_sel_continued:" + str(len(sel_after) > 10 and "z" in sel_after))
+win.mouse_up(600, end_y)
+win.mouse_move(60, 26)
+print("md_sel_done:" + str(not md.pressed and md.selected == sel_after))
+
+# 2) 普通按钮：按下后指针离开窗口，按下态被取消
+win.mouse_down(30, 72)
+print("btn_pressed:" + str(btn.pressed))
+win.mouse_leave()
+print("btn_canceled:" + str(not btn.pressed))
+
+# 3) 滚动条拖拽：指针离开窗口后仍继续滚动
+win.mouse_move(30, 120)
+bar = scroll.scrollbar
+gx = 10 + bar[2] - 2
+gy = 110 + bar[1] + 4
+win.mouse_down(gx, gy)
+win.mouse_leave()
+win.mouse_move(600, 320)
+after = scroll.scroll
+print("scroll_drag_continued:" + str(after > 0))
+win.mouse_up(600, 320)
+print("scroll_drag_done:" + str(scroll.scroll == after))
+
+# 4) 脚本自绘控件：声明 hold_gesture 后，离开窗口仍收到移动回调
+win.mouse_down(350, 30)
+win.mouse_leave()
+win.mouse_move(600, 30)
+print("surface_continued:" + str(surface_state["moves"] > 0))
+win.mouse_up(600, 30)
+print("surface_done:" + str(not surface.hold_gesture and surface_state["ups"] == 1))
+
+# 5) 与 Markdown 示例的分隔条一样，后添加的 surface 不能抢走编辑器的松开事件。
+win.mouse_down(22, 246)
+win.mouse_move(100, 246)
+selected = ed.selected
+win.mouse_up(100, 246)
+win.mouse_move(260, 246)
+print("editor_sel_done:" + str(len(selected) > 0 and ed.selected == selected and
+                               not ed.pressed and surface_state["ups"] == 1))
+'''
+
+# ── 用例 3a-4：MarkdownPreview 两种滚动模式 ──
+# 模式 1：固定高度，自身滚动条；模式 2：auto_height/wrap，由父 ScrollView 滚动。
+MARKDOWN_SCROLL_MODES_TEST = '''import ui
+
+win = ui.window("md-scroll")
+win.width = 420
+win.height = 300
+root = ui.view()
+
+scroll = ui.scroll()
+scroll.x = 10
+scroll.y = 10
+scroll.width = 300
+scroll.height = 150
+
+text = ""
+for i in range(40):
+    text = text + "line " + str(i) + "  \\n"
+
+md = ui.markdown_preview(text)
+md.x = 0
+md.y = 0
+md.width = 280
+md.auto_height = True
+md.font_size = 14
+scroll.add(md)
+root.add(scroll)
+win.set_content(root)
+win.layout()
+
+print("mode_auto:" + str(md.auto_height))
+print("auto_no_own_scroll:" + str(not md.scrollable) + "|" +
+      str(md.max_scroll == 0))
+print("auto_content_h:" + str(md.content_height > 150))
+print("parent_scrollable:" + str(scroll.scrollable))
+win.mouse_move(100, 100)
+win.wheel(100, 100, -120)
+print("auto_wheel_parent:" + str(scroll.scroll > 0) + "|" +
+      str(md.scroll == 0))
+
+# 切换到固定高度：自身出现滚动条，滚轮滚自己。
+md.height = 120
+win.layout()
+print("mode_fixed:" + str(not md.auto_height) + "|" + str(md.scrollable))
+win.mouse_move(100, 100)
+win.wheel(100, 100, -120)
+print("fixed_wheel_self:" + str(md.scroll > 0))
+
+# height="wrap" 等价于 auto_height=True。
+md.height = "wrap"
+win.layout()
+print("wrap_alias:" + str(md.auto_height) + "|" + str(not md.scrollable))
 '''
 
 # ── 用例 3b：新增控件（AiUI 有、AiPy 原先没有的那一批）──
@@ -1090,7 +2161,7 @@ print("bar_after:" + str(files.scrollbar_visible))
 bar = files.scrollbar
 # 滑块落在控件里、长 28（= min_thumb_length，内容再长也不能缩成一根线）。
 print("bar_inside:" + str(bar[0] >= lb[0]) + "|" + str(bar[3] - bar[1]) + "|" +
-      str(bar[2] <= lb[2]))
+      str(bar[2] == lb[2] and bar[2] - bar[0] == 6))
 top0 = bar[1]
 files.scroll = 60
 print("scroll_pos:" + str(files.scroll) + "|" + str(files.scrollbar[1] > top0))
@@ -1105,8 +2176,7 @@ print("bar_bottom:" + str(files.scrollbar[3] == lb[3]))
 # 抓住滑块之后把指针往列表外面移是常态（没人会沿着 6px 宽的条子拖）。早先
 # 这里要求指针在控件内才处理移动，于是「拖出列表边界的那一刻拖拽就断了」。
 #
-# 判据分两半：滚动位置在拖出边界之后**又变过**（只看最终值不够——一个「按下
-# 就跳到该位置」的实现也能得到同样的最终值），且途中滚动条一直画着。
+# 移出视图后继续处理拖动，滚动期间仍显示浮层。
 files.scroll = 0
 win.mouse_move(lb[0] + 20, lb[1] + 20)  # 露出滚动条
 G = files.scrollbar
@@ -1118,7 +2188,7 @@ win.mouse_move(gx + 30, gy + 15)
 mid = files.scroll
 win.mouse_move(gx + 30, gy + 35)
 print("drag_follows:" + str(mid > 0 and files.scroll > mid))
-print("drag_bar_kept:" + str(files.scrollbar_visible))
+print("drag_bar_active:" + str(files.scrollbar_visible))
 win.mouse_up(gx + 30, gy + 35)
 print("drag_bar_after_up:" + str(files.scrollbar_visible))
 
@@ -1245,7 +2315,8 @@ wb = wide.bounds
 # 条子不占布局：视口高度就是整块高度，横向条叠在底部那条上。
 print("h_not_reserved:" + str(wide.content_height <= wb[3] - wb[1]))
 win.mouse_move(wb[0] + 20, wb[1] + 20)
-print("h_bar:" + str(wide.hscrollbar_visible))
+print("h_bar:" + str(wide.hscrollbar_visible and wide.scrollbar_x[3] == wb[3] - wb[1] and
+                    wide.scrollbar_x[3] - wide.scrollbar_x[1] == 6))
 wide.scroll_x = 60
 print("h_pos:" + str(wide.scroll_x) + "|" + str(wide.scrollbar_x[0] > wb[0]))
 # 列表的行右边界顶到列表右边界：纵向条也是**叠加**的，不让位。
@@ -2974,7 +4045,8 @@ def main(argv):
             # 不能量出两倍宽度——那会把右栏整个推到窗口外。
             'cols_width:300\n'
             'right_inside:True\n'
-            'cols_split:True\n',
+            'cols_split:True\n'
+            'cols_resized:150|150|301\n',
             build_dir, lib_dir)
 
         print()
@@ -3089,15 +4161,19 @@ def main(argv):
             'vscroll:True\n'
             'wheel_scroll:True\n'
             'scroll_to:120\n'
+            'vbar_cursor:arrow\n'
+            'vbar_cursor_text:text\n'
             'hscroll:True\n'
             'scroll_x_to:60\n'
             'set_highlight:True\n'
             'custom_base:python\n'
-            'custom_keyword:True\n'
-            'inherits_keyword:True\n'
+            'custom_rule:True\n'
             'custom_color:#D73A49\n'
+            'custom_font:True\n'
+            'custom_line_numbers:True\n'
             'custom_listed:True\n'
             'custom_spans:True\n'
+            'custom_style:True|True\n'
             'reset_highlight:True\n'
             'reset_again:False\n'
             'custom_removed:True\n'
@@ -3116,6 +4192,164 @@ def main(argv):
             libtest.check_linked(pcc, '编辑器用例', exe, [
                 ('ui', 'window'), ('ui', 'view'), ('ui', 'code_editor'),
                 ('ui', 'input'), ('ui', 'rich_text')])
+
+        print()
+        print('── MarkdownPreview：富文本解析、选区与滚动 ──')
+        md_dir = os.path.join(scratch, 'md_with_image')
+        write_binary_assets(md_dir, {'sunset.png': png_bytes(180, 60, (240, 160, 80, 255))})
+        exe = libtest.check_case(
+            pcc, md_dir, 'MarkdownPreview 解析、选区与滚动',
+            'markdown_preview', MARKDOWN_PREVIEW_TEST,
+            'kind:markdown_preview\n'
+            'plain:标题|重点 与 code|• 项一|• 项二\n'
+            'selectable:True\n'
+            'all:True\n'
+            'sel:标\n'
+            'cleared:True\n'
+            'scrollable:True\n'
+            'wheel:True\n'
+            'scroll_to:40\n'
+            'md_bar_cursor:arrow\n'
+            'md_bar_cursor_text:text\n'
+            'style_default:#F1F2F5\n'
+            'underline_default:True\n'
+            'style_set:True\n'
+            'style_new:#7C3AED|24|2\n'
+            'render_style:#EEEEEE\n'
+            'style_reset:True\n'
+            'style_after:#1F6FEB\n'
+            'ext_set:True\n'
+            'ext_style:Microsoft YaHei|True|#FAFAFA|#D0D7DE|1|SimHei|'
+            'True|2|#F0F7FF|#0550AE|False|#D73A49\n'
+            'ext_formats:2|TODO|True|#CF222E|#0969DA|Consolas\n'
+            'ext_bad:False\n'
+            'ext_bad_keep:2\n'
+            'ext_reset:True\n'
+            'ext_after:0|True|False\n'
+            'fmt_set:True\n'
+            'fmt_get:3|block|^:::$|True|1|15|badge\n'
+            'fmt_plain:True|True|True|True|True|True\n'
+            'fmt_lines:True|True\n'
+            'fmt_bad_end:False\n'
+            'fmt_keep:3\n'
+            'fmt_reset:True\n'
+            'fmt_after:True\n'
+            'fmt_one:True\n'
+            'fmt_pair:Before|One|alpha|Two|beta|After\n'
+            'fmt_open::::note Open no end|Heading\n'
+            'fmt_fenced:True\n'
+            'fmt_eof:First||last\n'
+            'fmt_unified:True\n'
+            'fmt_mixed:标题|徽章 TODO|TODO 正文\n'
+            'fmt_literal:@@示例@@ 与 示例\n'
+            'fmt_clear:True\n'
+            'langs:True\n'
+            'hl_set:True\n'
+            'hl_get:mycode\n'
+            'hl_reset:True\n'
+            'tables:1|2x2\n'
+            'table_gutter:True\n'
+            'link_text_only:True\n'
+            'links:1|https://example.com\n'
+            'link_cursor:hand\n'
+            'link_opened:True|https://example.com\n'
+            'link_cursor_blank:text\n'
+            'word_whole:True\n'
+            'justify:True\n'
+            'justify_soft:True\n'
+            'justify_resize:True\n'
+            'justify_breaks:alpha beta|gamma|delta|next|Title|• item\n'
+            'justify_block:True\n'
+            'inline_frame:#ECEEF1|#D3D6DB|1|4\n'
+            'inline_select:True\n'
+            'code_indent:True\n'
+            'code_plain_indent:True\n'
+            'inline_wrap:True\n'
+            'code_wrap:True\n'
+            'image_size:True\n'
+            'image_alt:True\n'
+            'image_inline:甲图乙 打开|https://example.com/docs\n'
+            'image_missing:未找到\n'
+            'reference_links:True\n'
+            'setext:True\n'
+            'indent_block:if ok:|    run()||# literal|正文\n'
+            'quote_depth:True\n'
+            'escaped_table:True\n'
+            'entities:<x> & ★ 🌊 &amp;\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            libtest.check_linked(pcc, 'MarkdownPreview 用例', exe, [
+                ('ui', 'window'), ('ui', 'view'), ('ui', 'markdown_preview')])
+
+        print()
+        print('── CodeView：单栏、双栏、滚动联动与差异行对齐 ──')
+        exe = libtest.check_case(
+            pcc, scratch, 'CodeView 切换、拖动、双向联动、选区与行对齐',
+            'code_view', CODE_VIEW_TEST,
+            'code_kind:code_view|code_editor|markdown_preview\n'
+            'init:True\ngap:True\npad:True\nwheel_left:True\nwheel_right:True\nthumb:True\n'
+            'independent:True\nresync:True\ndrag:True\nresize:True\n'
+            'preview:True\nend:True\neditor:True\nedit:True\nempty:True\n'
+            'diff:True\naligned_row:True\ncopy:True\ndiff_scroll:True\ndiff_end:True\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            libtest.check_linked(pcc, 'CodeView 用例', exe, [
+                ('ui', 'window'), ('ui', 'code_view')])
+        libtest.check_case(
+            pcc, scratch, 'Markdown 各级标题双向联动、重排与滚动条显隐',
+            'markdown_scroll', MARKDOWN_SCROLL_TEST,
+            'edges:True\nvisibility:True\nsplitter:True\nwheel_gap:True\noutside:True\n'
+            'headings:True\nbetween:True\nreverse:True\nreflow:True\nswitch:True\nends:True\n',
+            build_dir, lib_dir)
+        libtest.check_case(
+            pcc, scratch, '主动和被动滚动都显示滚动条，停下后恢复按视图悬停显隐',
+            'scroll_activity', SCROLL_ACTIVITY_TEST,
+            'linked:True\nrenewed:True\nrest:True\nreverse:True\nstopped:True\n'
+            'independent:True\ndiff:True\n', build_dir, lib_dir)
+        libtest.check_case(
+            pcc, scratch, '快速来回拖动分隔条时重绘两栏，单栏滚动仍局部绘制',
+            'code_view_repaint', CODE_VIEW_REPAINT_TEST,
+            'narrow:True\nwiden:True\npartial:True\n', build_dir, lib_dir)
+        check_git_diff(pcc, scratch, build_dir, lib_dir)
+
+        print()
+        print('── 指针离开窗口：跨窗口手势与取消策略 ──')
+        exe = libtest.check_case(
+            pcc, scratch, '跨窗口手势：拖选/滚动条继续，按钮取消',
+            'gesture_policy', GESTURE_POLICY_TEST,
+            'md_sel_continued:True\n'
+            'md_sel_done:True\n'
+            'btn_pressed:True\n'
+            'btn_canceled:True\n'
+            'scroll_drag_continued:True\n'
+            'scroll_drag_done:True\n'
+            'surface_continued:True\n'
+            'surface_done:True\n'
+            'editor_sel_done:True\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            libtest.check_linked(pcc, '手势策略用例', exe, [
+                ('ui', 'window'), ('ui', 'view'), ('ui', 'markdown_preview'),
+                ('ui', 'button'), ('ui', 'scroll'), ('ui', 'code_editor')])
+
+        print()
+        print('── MarkdownPreview：固定高度滚动 / 父视图滚动 ──')
+        exe = libtest.check_case(
+            pcc, scratch, 'MarkdownPreview 两种滚动模式',
+            'markdown_scroll_modes', MARKDOWN_SCROLL_MODES_TEST,
+            'mode_auto:True\n'
+            'auto_no_own_scroll:True|True\n'
+            'auto_content_h:True\n'
+            'parent_scrollable:True\n'
+            'auto_wheel_parent:True|True\n'
+            'mode_fixed:True|True\n'
+            'fixed_wheel_self:True\n'
+            'wrap_alias:True|True\n',
+            build_dir, lib_dir)
+        if exe is not None:
+            libtest.check_linked(pcc, 'MarkdownPreview 滚动模式用例', exe, [
+                ('ui', 'window'), ('ui', 'view'), ('ui', 'markdown_preview'),
+                ('ui', 'scroll')])
 
         print()
         print('── 新增控件：构造、读写、交互 ──')
@@ -3190,11 +4424,11 @@ def main(argv):
             'scroll_pos:60|True\n'
             'scroll_max:480\n'
             'bar_bottom:True\n'
-            # 拖拽滑块：指针移出控件之后仍在拖，且滚动条一直画着。
+            # 移出控件后仍能拖动，最后一次滚动后浮层短暂保留。
             'drag_down:0\n'
             'drag_follows:True\n'
-            'drag_bar_kept:True\n'
-            'drag_bar_after_up:False\n'
+            'drag_bar_active:True\n'
+            'drag_bar_after_up:True\n'
             # 点列表项时条子不能跟着收起来（真实鼠标下由 ReleaseCapture 触发）。
             'click_bar_kept:True\n'
             'click_select_sane:True\n'
@@ -3981,6 +5215,62 @@ print("ok")
              'titlebar.py': ['bar_kind:group', 'bar_dragable:True',
                              'close_role:close', 'close_icon:glyph',
                              'icon_source:vector', 'system_frame:False'],
+             # ── 代码编辑器：配置化多语言高亮 ──
+             # 常用语言的配置由 widgets/code/languages/*.json 提供；逐一切换都要能提取出
+             # 高亮片段，并且只读/行号样式可由属性与配置控制。
+             'code_editor.py': ['kind:code_editor',
+                                'common:15/15',
+                                'all_spans:True',
+                                'style:True|True',
+                                'picker:15|python'],
+             'diff_view.py': ['kind:diff_view',
+                              'language:python',
+                              'removed:2|added:2',
+                              'lines:5|5',
+                              'titles:修改前 (HEAD)|修改后 (当前)',
+                              'picker:3|python'],
+             'markdown_preview.py': ['kind:markdown_preview',
+                                     'source_kind:code_editor',
+                                     'source_readonly:True',
+                                     'source_language:markdown',
+                                     'source_has:True|True|True',
+                                     'height_pos:True',
+                                     'selectable:True',
+                                     'plain_has:True|True',
+                                     'syntax_has:True|True|True|True',
+                                     'table_has:True|True',
+                                     'link_text_only:True|True|True',
+                                     'image_fit:True',
+                                     'references:True',
+                                     'reference_demo:True',
+                                     'tasks:3|0,1,1',
+                                     'scroll_modes:True',
+                                     'splitter_cursor:size_h',
+                                     'split_layout:True|True',
+                                     'split_equal:True',
+                                     'split_fill:True',
+                                     'selected_len_pos:True',
+                                     'selected_head:Mar',
+                                     'style_default:#1F1F24',
+                                     'style_set:True',
+                                     'style_custom:#7C3AED|#F5F3FF',
+                                     'style_keep:#1F1F24',
+                                     'style_flag:False',
+                                     'style_prop:#123456',
+                                     'style_reset:True',
+                                     'style_after:#1F6FEB',
+                                     'ext_style:True',
+                                     'ext_values:Microsoft YaHei|True|'
+                                     '#D0D7DE|1|#FFF8C5',
+                                     'ext_formats:4|TODO|True|0',
+                                     'ext_bad:False',
+                                     'ext_reset:True',
+                                     'ext_after:0|True',
+                                     'heading_clear:True',
+                                     'preset_initial:True',
+                                     'preset_formats:4|note|block|True|badge|1',
+                                     'custom_fmt:True|True|True|True|True|True',
+                                     'code_languages:True'],
              # ── 回收视图三份示例（examples/ui/recyclerview/）──
              #
              # 它们共用一个 `model.py`（数据表 + 适配器），各演一种形态。

@@ -451,6 +451,10 @@ void Input::dispatchMouseMove(int windowX, int windowY) {
 // 看起来像「拖出去再回来还能接着取消选择」。用户报的正是这个。
 //
 // 选区本身保留（用户已经选中的那些字不该凭空消失），只是不再跟随指针。
+bool Input::continuesGestureOutsideWindow() const {
+  return selecting_ || View::continuesGestureOutsideWindow();
+}
+
 void Input::cancelGesture() {
   if (!selecting_) return;
   selecting_ = false;

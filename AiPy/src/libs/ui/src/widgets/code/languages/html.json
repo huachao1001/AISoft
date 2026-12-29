@@ -1,0 +1,43 @@
+{
+  "id": "html",
+  "name": "Html",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "tag",
+      "regex": "</?[A-Za-z][A-Za-z0-9:_-]*|/?>",
+      "color": "#800000"
+    },
+    {
+      "type": "attribute",
+      "regex": "\\b[A-Za-z_:][A-Za-z0-9_.:-]*\\s*=",
+      "color": "#E50000"
+    },
+    {
+      "type": "comment",
+      "regex": "<!\\-\\-",
+      "end": "\\-\\->",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "makefile",
+  "name": "Makefile",
+  "ignore_case": false,
+  "rules": [
+    {
+      "type": "comment",
+      "regex": "(?:\\#.*$)",
+      "color": "#008000"
+    },
+    {
+      "type": "string",
+      "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
+      "color": "#A31515"
+    },
+    {
+      "type": "string",
+      "regex": "'(?:\\\\.|[^'\\\\])*'",
+      "color": "#A31515"
+    },
+    {
+      "type": "number",
+      "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "color": "#098658"
+    },
+    {
+      "type": "keyword",
+      "regex": "\\b(?:define|endef|ifeq|ifneq|ifdef|ifndef|else|endif|include|\\-include|sinclude|export|unexport|override|vpath)\\b",
+      "color": "#0000FF"
+    },
+    {
+      "type": "builtin",
+      "regex": "\\b(?:all|clean|install|test|build)\\b",
+      "color": "#795E26"
+    },
+    {
+      "type": "operator",
+      "regex": "[+\\-*/%=!<>&|\\^~?]+",
+      "color": "#1F2328"
+    }
+  ]
+}

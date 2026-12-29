@@ -38,11 +38,10 @@ struct Window::Impl {
 
   // ── 脏矩形 ──
   //
-  // 只在「这一帧要重画的那一块」上做文章。空矩形（`Rect{}`）表示整窗。
-  // 多次 `invalidateRect` 取并集 —— 动画每帧只标看图区，而状态栏那几次
-  // 文字变化会并进来，两者都不会漏。
+  // 空矩形既可能表示没有待绘区域，也可能表示整窗待绘，合并时要区分。
+  // 一旦需要整窗重画，同一帧后续的局部请求不能把它缩小。
   Rect dirtyArea{};
-  bool hasDirtyArea = false;
+  bool fullRepaint = false;
 };
 
 Window::Window() : impl_(new Impl()) {}
@@ -83,18 +82,18 @@ Rect Window::frameInsets() const {
 }
 
 void Window::invalidate() {
-  // 整窗重画：把脏区标记清掉，平台层按整个客户区贴。
-  impl_->hasDirtyArea = false;
+  impl_->fullRepaint = true;
   impl_->dirtyArea = Rect{};
   if (handle_ != nullptr) native::invalidate(handle_);
 }
 
 void Window::invalidateRect(const Rect& area) {
+  if (impl_->fullRepaint) return;
   if (area.isEmpty()) {
     invalidate();
     return;
   }
-  if (impl_->hasDirtyArea) {
+  if (!impl_->dirtyArea.isEmpty()) {
     // 并集：动画帧与状态栏文字可能落在同一帧里
     const int l = (std::min)(impl_->dirtyArea.left, area.left);
     const int t = (std::min)(impl_->dirtyArea.top, area.top);
@@ -103,7 +102,6 @@ void Window::invalidateRect(const Rect& area) {
     impl_->dirtyArea = Rect{l, t, r, b};
   } else {
     impl_->dirtyArea = area;
-    impl_->hasDirtyArea = true;
   }
 
   if (handle_ != nullptr) {
@@ -257,17 +255,29 @@ void Window::mouseMove(int windowX, int windowY) {
   content_->dispatchMouseMove(windowX, windowY);
 }
 
+bool Window::continuesGestureOutsideWindow() const {
+  return content_ && content_->treeContinuesGestureOutsideWindow();
+}
+
+// 指针离开整个窗口。跨窗口手势（拖选文字、拖滚动条/滑块）必须继续，
+// 只清悬停；其他控件（按钮、页签、图片拖动等）保持原有行为：离开即取消。
+void Window::pointerLeftWindow() {
+  if (!content_) return;
+  if (content_->treeContinuesGestureOutsideWindow()) {
+    content_->clearHover();
+    invalidate();
+    return;
+  }
+  mouseLeave();
+}
+
 void Window::mouseLeave() {
   if (!content_) return;
-  // ── 指针出窗口 = 离开当前控件 ──
+  // ── 指针出窗口 = 离开当前控件（强制结束版）──
   //
-  // 用户的原话是「鼠标移动出软件界面时，等价于鼠标移出当前控件」。这不只是
-  // 清 hover：所有「跟着指针走」的状态都必须回到「指针不在任何控件上」。
-  //
-  // 单靠 `cancelGestures` 不够：`Input` 的拖选还有一个「按在尾部图标上」的
-  // 分支、`Slider` 的拖动有自己的 `dragging_`，而它们共用的前提是
-  // `pressed`——所以先清 `pressed`，再让各控件清自己的手势，最后把悬停态
-  // 全部拨掉（`dispatchMouseLeave` 只清有 `onMouseLeave` 的那一层）。
+  // 用于失去鼠标捕获、或被平台明确判定为移出窗口且当前没有跨窗口手势。
+  // 只是清 hover 会留下按住的 select/drag 状态；所以先清 pressed，再让各
+  // 控件清自己的手势，最后把悬停态全部拨掉。
   content_->dispatchMouseLeave();
   content_->cancelGestures();
   content_->clearHover();
@@ -329,13 +339,16 @@ bool Window::textInput(const std::string& utf8) {
 // ── 绘制 ──
 
 void Window::paintInto(Canvas& canvas) {
+  // 首帧和窗口缩放也可能由平台直接发起整窗绘制。先确定本帧范围，
+  // 避免重新布局时子控件调整滚动位置，把画布裁成单栏。
+  if (impl_->dirtyArea.isEmpty()) impl_->fullRepaint = true;
   layoutIfNeeded();
   // 局部重绘：先把绘制限制在脏区里。
   //
   // 只裁「画」这一步，整棵树仍然走一遍——每个视图自己 `pushClip`，
   // 落在脏区外的图元被外层这一刀切掉。这样「某个角落停在旧画面」不可能
   // 发生（脏区之外本来就不该有变化），而「这一帧只画图片那块」成立了。
-  const bool clipped = impl_->hasDirtyArea && !impl_->dirtyArea.isEmpty();
+  const bool clipped = hasClippedDraw();
   if (clipped) {
     canvas.pushClip(impl_->dirtyArea);
   }
@@ -352,19 +365,14 @@ void Window::paintInto(Canvas& canvas) {
 }
 
 // 这一帧要贴回窗口的那一块。空 ⇒ 整窗。
-Rect Window::dirtyAreaForPresent() const {
-  if (!impl_->hasDirtyArea || impl_->dirtyArea.isEmpty()) return Rect{};
-  return impl_->dirtyArea;
-}
+Rect Window::dirtyAreaForPresent() const { return impl_->dirtyArea; }
 
-bool Window::hasClippedDraw() const {
-  return impl_->hasDirtyArea && !impl_->dirtyArea.isEmpty();
-}
+bool Window::hasClippedDraw() const { return !impl_->dirtyArea.isEmpty(); }
 
 Rect Window::clipDrawArea() const { return impl_->dirtyArea; }
 
 void Window::clearDirtyArea() {
-  impl_->hasDirtyArea = false;
+  impl_->fullRepaint = false;
   impl_->dirtyArea = Rect{};
 }
 

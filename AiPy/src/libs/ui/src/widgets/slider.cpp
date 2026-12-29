@@ -149,6 +149,10 @@ bool Slider::dispatchMouseUp(int windowX, int windowY) {
 //
 // 不结束的话，用户拖出窗口、在外面松手、再把指针移回来，滑块会继续跟着走
 // ——那是「按住拖动」的手势，而用户早就松手了。
+bool Slider::continuesGestureOutsideWindow() const {
+  return dragging_ || View::continuesGestureOutsideWindow();
+}
+
 void Slider::cancelGesture() {
   if (!dragging_) return;
   dragging_ = false;
