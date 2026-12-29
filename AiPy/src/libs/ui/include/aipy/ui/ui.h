@@ -1220,6 +1220,8 @@ class Icon {
   // 画面上是「图标贴了一张黑底」。而 `source` 仍是 `bitmap`、尺寸也对，
   // 脚本侧完全看不出区别——只有这一条能把那种退化钉住。
   bool transparent() const;
+  // 允许看图控件与已解码的图片共享位图，矢量和字形没有位图。
+  std::shared_ptr<Image> bitmap() const { return image_; }
   // 读一个像素的颜色（ARGB，与脚本里的颜色整数同一套编码）。
   // 非位图、越界、或平台层读不出来时返回 false，`color` 不动。
   //
@@ -1302,7 +1304,7 @@ const char* iconSourceName(Icon::Source source);
 // 头——`Image` 在 `ui.h` 里是不完整类型。
 //
 // 失败返回空。这条是 `ui.picture(...)` 的唯一入口。
-std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size);
+std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size, int maxEdge = 0);
 
 // ── 叶子控件 ──
 
@@ -1599,6 +1601,7 @@ class PhotoView : public View {
   // 与 `ui.picture` 是同一条边界。路径版本 `open_path` 由脚本经 `fs` 读好
   // 再交进来。
   bool loadBytes(const std::string& bytes);
+  bool loadBitmap(std::shared_ptr<Image> loaded);
   void clearImage();
 
   bool hasImage() const { return image_ != nullptr; }
@@ -2994,6 +2997,7 @@ class CodePane : public View {
   void dispatchMouseMove(int windowX, int windowY) override;
   bool dispatchWheel(int windowX, int windowY, int delta) override;
   void scrollByWheel(int delta);
+  Handler onScroll;
 
  protected:
   ScrollBarVisibility scrollBarVisibility_;
@@ -3153,6 +3157,9 @@ class DiffView : public CodeView {
   ~DiffView() override;
   const char* kind() const override { return "diff_view"; }
   bool loadGit(const std::string& path);
+  // 一次更新两侧，可附带后台取得的 Git 零上下文区段。
+  void setTexts(std::string original, std::string modified,
+                const std::string& patch = {});
   bool dispatchWheel(int x, int y, int delta) override;
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;

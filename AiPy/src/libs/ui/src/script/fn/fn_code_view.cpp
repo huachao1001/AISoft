@@ -10,10 +10,13 @@ aipy::Value codeViewImpl(const aipy::Value* args, int count) {
   const bool diff = mode == "git" || mode == "diff";
   auto view = aipy::ui::createView(diff ? "diff_view" : "code_view");
   if (!diff && !view->setProperty("mode", aipy::Value(mode))) return aipy::Value();
-  if (count > 0 && !args[0].isNone()) {
-    view->setProperty(mode == "git" ? "git_path" : diff ? "before" : "text", args[0]);
+  if (mode == "diff") {
+    std::static_pointer_cast<aipy::ui::DiffView>(view)->setTexts(
+        count && !args[0].isNone() ? args[0].toString() : "",
+        count > 3 && !args[3].isNone() ? args[3].toString() : "");
+  } else if (count > 0 && !args[0].isNone()) {
+    view->setProperty(mode == "git" ? "git_path" : "text", args[0]);
   }
-  if (mode == "diff" && count > 3) view->setProperty("after", args[3]);
   if (count > 1 && !args[1].isNone()) {
     view->setProperty("language", args[1]);
   } else if (mode == "editor") {

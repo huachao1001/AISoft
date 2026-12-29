@@ -137,8 +137,6 @@ struct DiffView::Impl {
       editors[i]->setProperty("highlight_colors", owner->highlightColors);
       editors[i]->setProperty("read_only", Value(true));
     }
-    editors[0]->setProperty("text", Value(owner->before));
-    editors[1]->setProperty("text", Value(owner->after));
   }
 };
 
@@ -150,15 +148,17 @@ DiffView::DiffView()
     editor->setProperty("border_width", Value(0LL));
     editor->setProperty("pad_x", Value(12LL));
   }
+  impl_->syncEditors();
   updateDiff();
 }
 
 DiffView::~DiffView() = default;
 
 void DiffView::updateDiff(const std::string& patch) {
-  impl_->syncEditors();
   const auto left = std::static_pointer_cast<CodeEditor>(leftPane());
   const auto right = std::static_pointer_cast<CodeEditor>(rightPane());
+  left->setProperty("text", Value(before));
+  right->setProperty("text", Value(after));
   const int n = impl_->beforeCount = left->lineCount();
   const int m = impl_->afterCount = right->lineCount();
   auto changes = gitChanges(patch, n, m);
@@ -203,6 +203,16 @@ void DiffView::updateDiff(const std::string& patch) {
   requestLayout();
 }
 
+void DiffView::setTexts(std::string original, std::string modified,
+                        const std::string& patch) {
+  impl_->path.clear();
+  impl_->error.clear();
+  before = std::move(original);
+  after = std::move(modified);
+  updateDiff(patch);
+  invalidateSelf();
+}
+
 bool DiffView::loadGit(const std::string& path) {
   std::string base, work, patch;
   if (!native::gitFileDiff(path, &base, &work, &patch, &impl_->error)) return false;
@@ -219,6 +229,7 @@ bool DiffView::loadGit(const std::string& path) {
     leftPane()->setProperty("language", Value(path.substr(dot + 1)));
     language = leftPane()->getProperty("language").toString();
   }
+  impl_->syncEditors();
   updateDiff(patch);
   return true;
 }

@@ -894,8 +894,8 @@ void Icon::drawRotated(Canvas& canvas, const Rect& area, int quarterTurns,
 
 // 解码一段图片字节。`native::loadImage` 只有平台层能调（`Image` 是不完整
 // 类型），这里转一手是为了让 `ui.picture` 与上层脚本不必碰平台头。
-std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size) {
-  return native::loadImage(bytes, size);
+std::shared_ptr<Image> decodeImage(const void* bytes, std::size_t size, int maxEdge) {
+  return native::loadImage(bytes, size, maxEdge);
 }
 
 void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {

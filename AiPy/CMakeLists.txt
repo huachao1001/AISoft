@@ -747,6 +747,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_code_view.cpp
   src/libs/ui/src/script/fn/fn_rich_text.cpp
   src/libs/ui/src/script/fn/fn_diff_view.cpp
+  src/libs/ui/src/script/fn/fn_git_file_diff.cpp
   src/libs/ui/src/script/fn/fn_compare_view.cpp
   src/libs/ui/src/script/fn/fn_password_box.cpp
   src/libs/ui/src/script/fn/fn_checkbox.cpp

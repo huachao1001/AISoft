@@ -168,8 +168,10 @@ bool PhotoView::loadBytes(const std::string& bytes) {
     clearImage();
     return false;
   }
-  std::shared_ptr<Image> loaded =
-      native::loadImage(bytes.data(), bytes.size());
+  return loadBitmap(native::loadImage(bytes.data(), bytes.size()));
+}
+
+bool PhotoView::loadBitmap(std::shared_ptr<Image> loaded) {
   if (loaded == nullptr) {
     clearImage();
     return false;
@@ -1663,6 +1665,8 @@ bool PhotoView::setProperty(const std::string& name, const Value& value) {
     // 而两者在内存里都是同一段字节，解码器不区分。
     if (value.isNone()) {
       clearImage();
+    } else if (IconPtr icon = unwrapIcon(value)) {
+      loadBitmap(icon->bitmap());
     } else {
       loadBytes(value.asString());
     }

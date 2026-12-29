@@ -15,6 +15,8 @@ void CodePane::notifyScrollChanged() {
   if (host_ && host_->syncState_ == CodeView::SyncState::Layout) return;
   scrollBarVisibility_.showFor(*this);
   if (host_ && parent() == host_) host_->synchronize(this);
+  // 与脚本读取 scroll 的单位一致，滚轮、键盘、拖动和联动共用通知入口。
+  if (onScroll) onScroll(getProperty("scroll"));
 }
 
 void CodePane::dispatchMouseMove(int x, int y) {

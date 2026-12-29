@@ -707,6 +707,16 @@ print("hscroll:" + str(ed.max_scroll_x > 0))
 ed.scroll_x_to(60)
 print("scroll_x_to:" + str(ed.scroll_x))
 
+# 跨分段的 UTF-8、Tab 和长行尾部均保留原始文档位置。
+large = "x" * 511 + "中\\t🚀" + "y" * 1048576
+ed.text = large + "TAIL"
+win.key_down("Ctrl+End")
+win.key_down("Shift+Left")
+print("long_line:" + str(ed.line_count == 1 and ed.scroll_x > 100000
+                         and ed.selected == "L"))
+ed.select_all()
+print("long_copy:" + str(ed.selected == large + "TAIL"))
+
 # 自定义高亮：配置接口 = 正则规则 + 颜色 + 字体/行号样式，可查询也可重置。
 rules = {"base": "python",
          "rules": [{"type": "keyword", "regex": "\\bmyword\\b",
@@ -818,10 +828,17 @@ for i in range(60):
 md.text = long_text
 print("scrollable:" + str(md.max_scroll > 0))
 md.scroll = 0
+scroll_events = []
+def record_scroll(offset):
+    scroll_events.append(offset)
+md.on_scroll = record_scroll
 win.wheel(200, 100, -120)
 print("wheel:" + str(md.scroll > 0))
 md.scroll_to(40)
 print("scroll_to:" + str(md.scroll))
+md.scroll_to(40)
+print("scroll_events:" + str(len(scroll_events) == 2 and scroll_events[-1] == 40))
+md.on_scroll = None
 bar = md.scrollbar
 win.mouse_move(10 + bar[0] + bar[2] // 2, 10 + bar[1] + bar[3] // 2)
 print("md_bar_cursor:" + md.cursor)
@@ -970,6 +987,49 @@ print("fmt_fenced:" + str(":::note Literal" in md.plain_text and
                           "**code**" in md.plain_text))
 md.text = ":::note First\\n\\nlast\\n:::"
 print("fmt_eof:" + md.plain_text.replace("\\n", "|"))
+
+# 自适应宽度的块也走标准排版。未闭合围栏和同名引用只影响各自的正文。
+section = ui.markdown_preview("")
+section.width = 480
+section.pad_x = 18
+section.height = 250
+section.render_style = {"custom_formats": [
+    {"scope": "block", "regex": "^:::box\\\\n([\\\\s\\\\S]*?)\\\\n:::$", "group": 1,
+     "markdown": "block", "align": "right", "width": "fit", "max_width_percent": 80,
+     "pad_x": 12, "pad_y": 8, "bg": "#B8D7FF", "border_radius": 10},
+    {"scope": "block", "regex": "^:::body\\\\n([\\\\s\\\\S]*?)\\\\n:::$", "group": 1,
+     "markdown": "block", "pad_x": 0, "pad_y": 0}]}
+box = section.get_style()["custom_formats"][0]
+print("nested_style:" + str(box["markdown"] == "block" and box["align"] == "right"
+                            and box["width"] == "fit" and box["max_width_percent"] == 80))
+section.text = (":::box\\n## Hello\\n\\n- [x] Test\\n\\n[link][ref]\\n[ref]: https://one.com/\\n\\n~~~py\\n    code\\n:::\\n"
+                ":::body\\n# Goodbye\\n\\n[link][ref]\\n[ref]: https://two.com/\\n\\n| A | B |\\n|---|---|\\n| a | b |\\n:::\\n"
+                ":::box\\n**OK**\\n:::")
+section.select_all()
+print("nested_copy:" + section.selected.replace("\\n", "|"))
+rows = section.layout_lines
+print("nested_pos:" + str(rows[0][1] > 300 and rows[0][4] > rows[1][4]
+                          and section.tasks[0][0] > 300 and rows[4][1] == 18
+                          and len(section.tables) == 1 and rows[10][1] > 400))
+print("nested_refs:" + str(section.links[0][4] == "https://one.com/" and
+                           section.links[1][4] == "https://two.com/"))
+section.text = ":::box\\n" + "长段落 " * 60 + "\\n:::"
+rows = section.layout_lines
+print("nested_wrap:" + str(len(rows) > 2 and 116 <= rows[0][1] <= 122
+                           and rows[0][1] + rows[0][2] <= 452))
+
+section.render_style = {"custom_formats": [
+    {"scope": "block", "regex": "^:::row\\\\n([\\\\s\\\\S]*?)\\\\n:::$", "group": 1,
+     "trailing_link": True, "border_color": "#E6E9ED", "border_width": 1}]}
+section.text = ":::row\\n文件 [1].txt\\n[打开](local:file)\\n:::"
+action = section.links[0]
+rows = section.layout_lines
+print("trailing_link:" + str(section.get_style()["custom_formats"][0]["trailing_link"]
+      and len(rows) == 2 and action[0] > 340 and action[2] > 35
+      and action[4] == "local:file" and "文件 [1].txt" in section.plain_text))
+section.width = 185
+rows = section.layout_lines
+print("trailing_wrap:" + str(rows[0][1] + rows[0][2] <= section.links[0][0]))
 
 # 同一个列表定义块、提取内文的行内标记和保留原文的关键词，读回后可复用。
 md.render_style = {"custom_formats": [note_rule, fmt_rules[1], formats[0]]}
@@ -1180,6 +1240,18 @@ md.text = ("甲![图][pic]乙 [![打开](sunset.png)][doc]\\n\\n"
 print("image_inline:" + md.plain_text + "|" + md.links[0][4])
 md.text = "![未找到](missing.png)"
 print("image_missing:" + md.plain_text)
+md.image_sources = {"memory:1": {"image": ui.icon("sunset.png"), "width": 108,
+                                 "height": 72, "border_radius": 6, "border_color": "#DDDDDD"}}
+md.text = "[![图一](memory:1)](demo:open)  ![图二](memory:1)"
+print("image_map:" + str(len(md.layout_lines) == 1 and md.layout_lines[0][4] == 72 and
+                         md.links[0][4] == "demo:open" and md.links[0][2] == 108))
+md.width = 140
+win.layout()
+print("image_wrap:" + str(len(md.layout_lines) == 2 and md.layout_lines[1][4] == 72))
+md.image_sources = {}
+print("image_clear:" + str(md.plain_text == "图一  图二" and md.layout_lines[0][4] < 72))
+md.width = 380
+win.layout()
 
 # 文末定义、括号地址、可选标题、电子邮箱，代码围栏中的定义不能泄漏到正文。
 md.text = ('[完整][REF] [Ref][] [ref] [行内](https://a/b_(c) "标题")\\n\\n'
@@ -1589,6 +1661,13 @@ win.set_content(d)
 win.layout()
 l = d.left
 r = d.right
+data = ui.git_file_diff(PATH, 8388608)
+d.set_texts(data[0].decode("utf-8"), data[1].decode("utf-8"), data[2])
+d.font_size = 16
+print("git_ranges:" + str(d.removed_lines == 1 and d.added_lines == 3
+      and data[2].count("@@ -") == 2 and "second" not in data[2]
+      and ui.git_file_diff(PATH, 10) is None))
+d.load_git(PATH)
 print("git_load:" + str(d.git_error == "" and d.git_path == PATH and d.load_git()))
 print("diff_info:" + str(d.removed_lines) + "|" + str(d.added_lines))
 print("git_files:" + str(l.text == d.before and r.text == d.after and d.before.startswith("start\n") and d.after.startswith("first\nsecond\nstart\n") and "END" in d.after))
@@ -1645,7 +1724,7 @@ def check_git_diff(pcc, scratch, build_dir, lib_dir):
     libtest.check_case(
         pcc, scratch, 'Git 文件：HEAD 与工作区、未跟踪、删除、错误恢复',
         'git_file_diff', script,
-        'git_load:True\ndiff_info:1|3\ngit_files:True\nalign:True\n'
+        'git_ranges:True\ngit_load:True\ndiff_info:1|3\ngit_files:True\nalign:True\n'
         'diff_scroll:True\ndiff_free:True\ndiff_link:True\n'
         'missing:True\ndeleted:True\nadded:True\n',
         build_dir, lib_dir)
@@ -3267,6 +3346,21 @@ print("double_args:" + (double_log[0] if len(double_log) > 0 else "none"))
 
 pic = ui.picture(PIXELS)
 print("picture:" + str(pic is not None))
+# 同一图片的两种内存来源应得到相同像素。缩略图只缩小，不放大。
+uri = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0k"
+       "AAAAEklEQVR4nGP4z8DwHwyBNBgAAEnICff5q7YNAAAAAElFTkSuQmCC")
+embedded = ui.picture(uri, 320)
+thumb = ui.picture(uri, 1)
+print("embedded:" + str(embedded.pixels(0, 0, 2, 2) == pic.pixels(0, 0, 2, 2)))
+print("thumbnail:" + str(len(thumb.pixels(0, 0, 2, 2))))
+viewer = ui.photo()
+viewer.image = embedded
+print("shared_bitmap:" + str(viewer.has_image and viewer.image_width == 2))
+viewer.image = None
+print("clear_shared:" + str(not viewer.has_image and embedded.pixel(0, 0) == pic.pixel(0, 0)))
+print("invalid_source:" + str(ui.picture(uri + "!!!!") is None and
+                              ui.picture("https://example.com/pic.png") is None and
+                              ui.picture("C:/pic.png") is None))
 if pic is not None:
     # 单点与整块必须给出同一个颜色：两处各走一次解码/锁位图，通道顺序或
     # 行对齐错任何一个，这一条就红。
@@ -4165,6 +4259,7 @@ def main(argv):
             'vbar_cursor_text:text\n'
             'hscroll:True\n'
             'scroll_x_to:60\n'
+            'long_line:True\nlong_copy:True\n'
             'set_highlight:True\n'
             'custom_base:python\n'
             'custom_rule:True\n'
@@ -4209,6 +4304,7 @@ def main(argv):
             'scrollable:True\n'
             'wheel:True\n'
             'scroll_to:40\n'
+            'scroll_events:True\n'
             'md_bar_cursor:arrow\n'
             'md_bar_cursor_text:text\n'
             'style_default:#F1F2F5\n'
@@ -4239,6 +4335,12 @@ def main(argv):
             'fmt_open::::note Open no end|Heading\n'
             'fmt_fenced:True\n'
             'fmt_eof:First||last\n'
+            'nested_style:True\n'
+            'nested_copy:Hello|Test|link|    code|Goodbye|link|A|B|a|b|OK\n'
+            'nested_pos:True\n'
+            'nested_refs:True\n'
+            'nested_wrap:True\n'
+            'trailing_link:True\ntrailing_wrap:True\n'
             'fmt_unified:True\n'
             'fmt_mixed:标题|徽章 TODO|TODO 正文\n'
             'fmt_literal:@@示例@@ 与 示例\n'
@@ -4270,6 +4372,7 @@ def main(argv):
             'image_alt:True\n'
             'image_inline:甲图乙 打开|https://example.com/docs\n'
             'image_missing:未找到\n'
+            'image_map:True\nimage_wrap:True\nimage_clear:True\n'
             'reference_links:True\n'
             'setext:True\n'
             'indent_block:if ok:|    run()||# literal|正文\n'
@@ -4279,7 +4382,7 @@ def main(argv):
             build_dir, lib_dir)
         if exe is not None:
             libtest.check_linked(pcc, 'MarkdownPreview 用例', exe, [
-                ('ui', 'window'), ('ui', 'view'), ('ui', 'markdown_preview')])
+                ('ui', 'window'), ('ui', 'view'), ('ui', 'markdown_preview'), ('ui', 'icon')])
 
         print()
         print('── CodeView：单栏、双栏、滚动联动与差异行对齐 ──')
@@ -4725,6 +4828,11 @@ def main(argv):
             # 双击必须走 on_double_click，不能被降级成「再点一次」。
             'double_args:30,30\n'
             'picture:True\n'
+            'embedded:True\n'
+            'thumbnail:4\n'
+            'shared_bitmap:True\n'
+            'clear_shared:True\n'
+            'invalid_source:True\n'
             # 单点与整块必须同色：通道顺序错一个，这条就红。
             'pixel_red:True\n'
             # 2×2 的图，整块读出来 16 字节（4 字节/像素）。

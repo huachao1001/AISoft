@@ -2345,7 +2345,8 @@ namespace {
 // 仅运行固定的 Git 子命令，以参数传入路径，不经过命令解释器。
 // 输出管道只继承写端，避免把应用其他可继承的句柄交给子进程。
 bool runGit(const std::wstring& exe, const std::wstring& cwd,
-            const std::wstring& args, std::string* output) {
+            const std::wstring& args, std::string* output,
+            std::size_t limit = 64u * 1024 * 1024) {
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
   HANDLE readEnd = nullptr, writeEnd = nullptr;
   if (!CreatePipe(&readEnd, &writeEnd, &sa, 0)) return false;
@@ -2399,7 +2400,7 @@ bool runGit(const std::wstring& exe, const std::wstring& cwd,
     char buffer[16384];
     DWORD got = 0;
     if (!ReadFile(readEnd, buffer, sizeof(buffer), &got, nullptr) || !got ||
-        output->size() + got > 64u * 1024 * 1024) break;
+        output->size() + got > limit) break;
     output->append(buffer, got);
   }
   CloseHandle(readEnd);
@@ -2416,7 +2417,8 @@ bool runGit(const std::wstring& exe, const std::wstring& cwd,
 }  // namespace
 
 bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
-                 std::string* patch, std::string* error) {
+                 std::string* patch, std::string* error, std::size_t limit) {
+  limit = (std::min)(limit, std::size_t{64u * 1024 * 1024});
   auto fail = [&](const char* message) { *error = message; return false; };
   if (path.empty() || path.find_first_of("\"\r\n") != std::string::npos ||
       path.find('\0') != std::string::npos) return fail("文件路径无效");
@@ -2455,12 +2457,14 @@ bool gitFileDiff(const std::string& path, std::string* before, std::string* afte
   if (entry.empty() && !exists) return fail("HEAD 和工作区中都没有该文件");
   if (!entry.empty()) {
     if (entry.compare(0, 3, "100") != 0 ||
-        !runGit(git, cwd, L"cat-file blob \"HEAD:./" + file + L"\"", before)) {
+        !runGit(git, cwd, L"cat-file blob \"HEAD:./" + file + L"\"", before, limit)) {
       return fail("无法读取 HEAD 中的文本文件");
     }
     if (before->compare(0, 3, "\xEF\xBB\xBF") == 0) before->erase(0, 3);
   }
-  if (exists && !readTextFile(path, after)) return fail("无法读取工作区文件");
+  if (exists && (!readTextFile(path, after) || after->size() > limit)) {
+    return fail("无法读取工作区文件或文件超过预览上限");
+  }
   if (before->find('\0') != std::string::npos || after->find('\0') != std::string::npos) {
     return fail("不支持二进制文件");
   }
@@ -2568,7 +2572,7 @@ bool openExternalUrl(const std::string&) { return false; }
 bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
 bool readTextFile(const std::string&, std::string*) { return false; }
 bool gitFileDiff(const std::string&, std::string*, std::string*, std::string*,
-                 std::string* error) {
+                 std::string* error, std::size_t) {
   *error = "当前平台未提供 Git 文件读取";
   return false;
 }

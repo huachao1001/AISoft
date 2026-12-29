@@ -17,6 +17,7 @@
 #include "platform/native.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -1927,7 +1928,21 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
   Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
   applyRunFormat(format);
 
-  if (hasEmoji(wide)) {
+  if (mono || hasEmoji(wide)) {
+    // 等宽编辑器逐字定位绘制，直接累加单字推进量。按字号和字重缓存，
+    // 避免每行重新测量相同字符，且不再对越来越长的前缀调用 GDI+。
+    struct WidthCache {
+      int size = -1;
+      bool bold = false;
+      std::array<int, 65536> widths{};
+    };
+    static thread_local WidthCache cache;
+    if (mono && (cache.size != pixelSize || cache.bold != bold)) {
+      cache.size = pixelSize;
+      cache.bold = bold;
+      cache.widths.fill(-1);
+    }
+    Gdiplus::Font* font = cachedFont(pixelSize, bold, mono, false);
     const std::vector<WideCp> cps = decodeWide(wide);
     std::vector<int> offsets;
     offsets.reserve(cps.size() + 1);
@@ -1951,19 +1966,21 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
         continue;
       }
       const WideCp& item = cps[i];
-      Gdiplus::Font* font = cachedFont(pixelSize, bold, mono, false);
-      int step = 0;
-      if (font != nullptr) {
-        const std::wstring part = wide.substr(item.at, item.len);
+      int* cached = mono && item.cp < cache.widths.size()
+                        ? &cache.widths[item.cp] : nullptr;
+      int step = cached ? *cached : -1;
+      if (step < 0) {
+        step = 0;
         const Gdiplus::RectF box(0, 0, 4096.0f, 4096.0f);
         Gdiplus::RectF bounds;
-        if (graphics->MeasureString(part.c_str(), static_cast<INT>(part.size()),
-                                    font, box, &format, &bounds) ==
-            Gdiplus::Ok) {
-          step = static_cast<int>(bounds.Width + 0.5f);
+        if (font && graphics->MeasureString(wide.data() + item.at,
+                                            static_cast<INT>(item.len),
+                                            font, box, &format, &bounds) ==
+                        Gdiplus::Ok) {
+          step = std::max(0, static_cast<int>(bounds.Width + 0.5f));
+          if (cached) *cached = step;
         }
       }
-      if (step < 0) step = 0;
       offsets.push_back(offsets.back() + step);
       ++i;
     }
@@ -2034,7 +2051,7 @@ std::vector<int> runOffsets(const std::string& utf8, int pixelSize, bool bold,
 // 用 WIC 解码。为什么不 `Gdiplus::Bitmap::FromFile`：那要一个文件路径，而
 // 图标在 exe 的内存里（资源区）。WIC 的 `CreateDecoderFromStream` 吃
 // IStream，`SHCreateMemStream` 把一段内存包成 IStream，中间不需要临时文件。
-std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size) {
+std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size, int maxEdge) {
   if (bytes == nullptr || size == 0) return nullptr;
   if (!ensureRuntime()) return nullptr;
 
@@ -2081,6 +2098,26 @@ std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size) {
   ComPtr<IWICBitmapFrameDecode> frame;
   if (FAILED(decoder->GetFrame(bestIndex, &frame))) return nullptr;
 
+  // 缩略图在 WIC 管道内缩小，避免为每个预览保留整张原图的像素。
+  ComPtr<IWICBitmapScaler> scaler;
+  IWICBitmapSource* source = frame.Get();
+  if (maxEdge > 0) {
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h ||
+        static_cast<unsigned long long>(w) * h > 100000000) return nullptr;
+    const UINT edge = std::max(w, h);
+    if (edge > static_cast<UINT>(maxEdge)) {
+      const double scale = static_cast<double>(maxEdge) / edge;
+      w = std::max(1u, static_cast<UINT>(w * scale + 0.5));
+      h = std::max(1u, static_cast<UINT>(h * scale + 0.5));
+      if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+          FAILED(scaler->Initialize(frame.Get(), w, h, WICBitmapInterpolationModeFant))) {
+        return nullptr;
+      }
+      source = scaler.Get();
+    }
+  }
+
   // 转到 32bppPBGRA：图标必须有 alpha，而源图可能是 24bpp。
   //
   // ── 必须是 PBGRA 而不是 PRGBA ──
@@ -2100,7 +2137,7 @@ std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size) {
   ComPtr<IWICFormatConverter> converter;
   if (FAILED(factory->CreateFormatConverter(&converter))) return nullptr;
   if (FAILED(converter->Initialize(
-          frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+          source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
           nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
     return nullptr;
   }
@@ -2555,7 +2592,7 @@ int advanceTextStyled(const std::string&, int, bool, bool, bool,
 std::vector<int> runOffsets(const std::string&, int, bool, bool) {
   return std::vector<int>();
 }
-std::shared_ptr<Image> loadImage(const void*, std::size_t) { return nullptr; }
+std::shared_ptr<Image> loadImage(const void*, std::size_t, int) { return nullptr; }
 std::shared_ptr<Image> loadShellIcon(const std::string&, int) { return nullptr; }
 Size imageSize(const Image*) { return Size{}; }
 bool imageHasTransparency(const Image*) { return false; }

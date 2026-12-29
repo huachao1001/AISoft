@@ -12,11 +12,10 @@ aipy::Value diffViewImpl(const aipy::Value* args, int count) {
     view->setProperty("git_path", args[0]);
     return aipy::ui::wrapView(view);
   }
-  if (count >= 1 && !args[0].isNone()) {
-    view->setProperty("before", args[0]);
-  }
-  if (count >= 2 && !args[1].isNone()) {
-    view->setProperty("after", args[1]);
+  if (count) {
+    std::static_pointer_cast<aipy::ui::DiffView>(view)->setTexts(
+        !args[0].isNone() ? args[0].toString() : "",
+        count >= 2 && !args[1].isNone() ? args[1].toString() : "");
   }
   if (count >= 3 && !args[2].isNone()) {
     view->setProperty("language", args[2]);

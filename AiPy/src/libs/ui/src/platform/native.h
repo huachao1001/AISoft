@@ -224,7 +224,7 @@ int advanceTextStyled(const std::string& utf8, int pixelSize, bool bold,
 // 解码一段图片字节。返回 shared_ptr 而不是裸指针，是因为 `Image` 在这个头里
 // 是不完整类型，`shared_ptr` 的删除器必须由**定义它的那个编译单元**生成——
 // 否则 `icon.cpp`（不认识 `Gdiplus::Bitmap`）没法安全地销毁它。
-std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size);
+std::shared_ptr<Image> loadImage(const void* bytes, std::size_t size, int maxEdge = 0);
 Size imageSize(const Image* image);
 // 位图里是否有半透明 / 全透明的像素（alpha < 255）。
 //
@@ -278,7 +278,8 @@ bool readSelfImage(std::vector<std::uint8_t>* out);
 bool readTextFile(const std::string& path, std::string* out);
 // 以 HEAD 为基准读取工作区文件与零上下文的差异区段。失败时给出可显示的原因。
 bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
-                 std::string* patch, std::string* error);
+                 std::string* patch, std::string* error,
+                 std::size_t limit = 64u * 1024 * 1024);
 
 }  // namespace native
 }  // namespace ui

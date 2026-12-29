@@ -340,6 +340,52 @@ print(json.loads(encoded)["count"])     # 2
 `append_text` 已删除——标准 Python 没有这些（`pathlib` 才有），留着就等于
 发明一套与 CPython 不一致的接口。
 
+### 在后台读取 Git 差异
+
+`ui.git_file_diff(path, max_bytes)` 只获取数据，可以从后台线程调用。成功时返回
+`[before_bytes, after_bytes, ranges]`，前两项分别为 HEAD 和工作区的原始字节（去除
+UTF-8 BOM），最后一项只含零上下文差异的区段头。每侧默认上限为 64 MB，允许指定更小的上限。
+读取失败、二进制文件或超过上限时返回 `None`。未跟踪的文件没有 HEAD，区段头为空。
+解码后，在窗口线程用 `diff.set_texts(before, after, ranges)` 一起更新。
+省略区段头时使用控件的文本对比。只调整字体和配色不会重新绑定文档。
+
+### 在 Markdown 预览中使用应用提供的图片
+
+在自定义块中设置 `trailing_link: True` 时，最后一行的独立 Markdown 链接会作为右侧
+按钮，前面的正文自动为按钮留出空间。适用于纯文本或行内 Markdown 块。按钮沿用
+`on_link` 回调，`links` 返回整个按钮的点击范围。
+
+`MarkdownPreview` 和 `CodeEditor` 的 `on_scroll` 回调接收与控件的 `scroll` 属性同单位的
+当前纵向位置。滚轮、键盘、拖动滚动条或程序设置位置引起的滚动都会触发回调。
+
+`MarkdownPreview` 和双栏 Markdown 视图都支持 `image_sources`。应用负责选择和解码图片，
+用 Markdown 图片目标作为字典的键。预览优先匹配这个字典，其余图片仍从打包的
+`assets` 查找。文档中的路径和网址不会触发磁盘读取或网络请求。
+
+```python
+import ui
+
+preview = ui.markdown_preview("![湖面](memory:lake)")
+with open("lake.png", "rb") as f:
+    photo = ui.picture(f.read())
+preview.image_sources = {
+    "memory:lake": {"image": photo, "width": 120, "height": 80,
+                    "margin_y": 3, "border_radius": 8, "border_color": "#DDE0E3"}
+}
+```
+
+映射值也可以直接使用 `ui.picture(...)` 或 `ui.icon(...)`。尺寸使用逻辑像素，
+只指定一边时按原图比例推算另一边，同时指定两边时等比缩放并居中。
+`tint` 可指定矢量图颜色。表格中的图片按行内图标大小显示。
+替换图片时重新赋值，设为 `{}` 可清空映射。未解析的图片显示替代文字。
+
+`ui.picture(data, max_edge)` 接受图片字节或内嵌 Base64 的图片 data URI，例如
+`data:image/png;base64,...`。支持 PNG、JPEG、GIF、BMP 和系统可解码的 WebP。
+data URI 的 Base64 部分最多 16 MiB。可选的 `max_edge` 按像素限制长边，等比缩小，
+不放大。解码失败返回 `None`。文件路径和网络地址不会被打开。
+可把返回的位图赋给 `ui.photo()` 的 `image` 属性来缩放和拖动预览。控件共享已解码的位图，
+将 `image` 设为 `None` 即可清空。
+
 ### `open` 是裸名：库提供实现，脚本当内建用
 
 `open` 在 CPython 里是**内建**，不是 `os` 的函数。所以 AiPy 也让它这样用：

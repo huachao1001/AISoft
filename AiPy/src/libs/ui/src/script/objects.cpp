@@ -282,6 +282,10 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* field = dynamic_cast<Input*>(view.get());
     if (field == nullptr) return false;
     field->onSubmit = handler;
+  } else if (name == "on_scroll") {
+    auto* pane = dynamic_cast<CodePane*>(view.get());
+    if (!pane) return false;
+    pane->onScroll = handler;
   } else if (name == "on_link") {
     auto* code = dynamic_cast<MarkdownCodeView*>(view.get());
     auto* preview = dynamic_cast<MarkdownPreview*>(code ? code->rightPane().get() : view.get());
@@ -688,6 +692,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("selection_color"),
     AIPY_UI_PROP("auto_height"),
     AIPY_UI_PROP("render_style"),
+    AIPY_UI_PROP("image_sources"),
     {"plain_text",
      [](const Value& self) { return readViewProp(self, "plain_text"); }, nullptr},
     {"links", [](const Value& self) { return readViewProp(self, "links"); },
@@ -820,6 +825,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_input"),
     AIPY_UI_HANDLER_PROP("on_submit"),
     AIPY_UI_HANDLER_PROP("on_link"),
+    AIPY_UI_HANDLER_PROP("on_scroll"),
     {nullptr, nullptr, nullptr},
 };
 
@@ -1013,6 +1019,14 @@ ViewPtr primaryView(const Value& self) {
     return code->mode() == CodeView::Mode::Preview ? code->rightPane() : code->leftPane();
   }
   return view;
+}
+
+Value diffSetTexts(const Value& self, const Value* args, int count) {
+  auto* diff = dynamic_cast<DiffView*>(viewOf(self).get());
+  if (!diff || count < 2 || count > 3) return Value(false);
+  diff->setTexts(args[0].toString(), args[1].toString(),
+                 count == 3 ? args[2].toString() : std::string());
+  return Value(true);
 }
 
 Value diffLoadGit(const Value& self, const Value* args, int count) {
@@ -1235,6 +1249,7 @@ const MethodEntry kViewMethods[] = {
     {"reset_highlight", &editorResetHighlight},
     {"load_language", &editorLoadLanguage},
     {"load_git", &diffLoadGit},
+    {"set_texts", &diffSetTexts},
     // MarkdownPreview 专属：渲染样式字典与 JSON 文件。
     {"set_style", &previewSetStyle},
     {"get_style", &previewGetStyle},

@@ -713,7 +713,18 @@ struct TokenState {
 
 // 只给当前可视区（加少量 overscan）用的行对象。素材复用同一个 Line，
 // 字符串/向量 clear 后保留容量，滚出视口的行由后面的行回收覆盖。
+// 超长行只保存分段的起始字节、制表列与像素位置。命中测试和绘制
+// 都使用同一段布局，原始文档的字节位置、行号和复制内容保持不变。
+constexpr std::size_t kLongLineBytes = 4096;
+constexpr std::size_t kChunkBytes = 512;
+struct LineChunk {
+  std::size_t byte;
+  std::size_t column;
+  int x;
+};
+
 struct Line {
+  std::vector<LineChunk> chunks;
   std::size_t docStart = 0;
   std::string raw;
   std::string display;
@@ -862,7 +873,11 @@ struct CodeEditor::Impl {
   bool lineBounds(std::size_t index, std::size_t* start, std::size_t* end,
                   bool* hasNewline) const;
   void fillLine(Line& line, std::size_t index) const;
+  void expandLine(Line& line, std::size_t col) const;
   void measureLineOffsets(Line& line) const;
+  void layoutChunk(const Line& line, std::size_t index, Line& part) const;
+  int byteX(const Line& line, std::size_t byte) const;
+  std::size_t byteAtX(const Line& line, int x) const;
   void ensurePoolCapacity(std::size_t needed) const;
   void setFrameRange(std::size_t first, std::size_t last) const;
   Line* lineAt(std::size_t index) const;
@@ -985,6 +1000,7 @@ void CodeEditor::Impl::resetLineCache() const {
     Line& line = slot.line;
     line.docStart = 0;
     line.raw.clear();
+    line.chunks.clear();
     line.display.clear();
     line.hasNewline = false;
     line.dispBoundaryBytes.clear();
@@ -1025,16 +1041,10 @@ void CodeEditor::Impl::fillLine(Line& line, std::size_t index) const {
   bool hasNL = false;
   if (!lineBounds(index, &start, &end, &hasNL)) return;
   const std::string& text = owner->text;
-  const int tabs = std::max(1, owner->tabSize);
   line.docStart = start;
   line.hasNewline = hasNL;
-  line.raw.clear();
   line.raw.assign(text, start, end - start);
-  line.display.clear();
-  line.displayToRaw.clear();
-  line.displayToRaw.push_back(0);
-  line.dispBoundaryBytes.clear();
-  line.rawToDisp.assign(line.raw.size() + 1, 0);
+  line.chunks.clear();
   line.offsetsValid = false;
   line.offsets.clear();
   line.width = 0;
@@ -1042,7 +1052,21 @@ void CodeEditor::Impl::fillLine(Line& line, std::size_t index) const {
   line.tokensValid = false;
   line.tokensStartState = TokenState{};
   line.tokensEndState = TokenState{};
-  std::size_t col = 0;
+  if (line.raw.size() <= kLongLineBytes) {
+    expandLine(line, 0);
+  } else {
+    line.display.clear();
+    line.displayToRaw.clear();
+  }
+}
+
+void CodeEditor::Impl::expandLine(Line& line, std::size_t col) const {
+  const int tabs = std::max(1, owner->tabSize);
+  line.display.clear();
+  line.displayToRaw.clear();
+  line.displayToRaw.push_back(0);
+  line.dispBoundaryBytes.clear();
+  line.rawToDisp.assign(line.raw.size() + 1, 0);
   for (std::size_t at = 0; at < line.raw.size();) {
     int cp = 0;
     std::size_t len = 0;
@@ -1075,22 +1099,68 @@ void CodeEditor::Impl::fillLine(Line& line, std::size_t index) const {
 
 void CodeEditor::Impl::measureLineOffsets(Line& line) const {
   if (line.offsetsValid) return;
+  if (line.raw.size() > kLongLineBytes) {
+    line.chunks.clear();
+    std::size_t col = 0;
+    int x = 0;
+    Line part;
+    // 常见的压缩文本只包含可打印 ASCII，建索引时直接查表累加，
+    // 不必为看不到的分段生成逐字节映射。
+    std::string alphabet;
+    for (char ch = 32; ch <= 126; ++ch) alphabet.push_back(ch);
+    const auto widths = native::runOffsets(alphabet, fontPx(), owner->bold, true);
+    line.chunks.reserve(line.raw.size() / kChunkBytes + 1);
+    // 分段时保留完整的 UTF-8 码点及相邻的 emoji 修饰符和连接序列。
+    for (std::size_t at = 0; at < line.raw.size();) {
+      const std::size_t begin = at;
+      at = std::min(begin + kChunkBytes, line.raw.size());
+      while (at < line.raw.size() && (line.raw[at] & 0xc0) == 0x80) ++at;
+      while (at < line.raw.size()) {
+        int cp = 0;
+        std::size_t len = 0;
+        decodeUtf8(line.raw, at, &cp, &len);
+        if (cp != 0x200D && cp != 0xFE0E && cp != 0xFE0F && cp != 0x20E3 &&
+            !(cp >= 0x1F3FB && cp <= 0x1F3FF) &&
+            !(cp >= 0x1F1E6 && cp <= 0x1F1FF) &&
+            !(cp >= 0xE0020 && cp <= 0xE007F) &&
+            line.raw.compare(at - 3, 3, "\xE2\x80\x8D") != 0) break;
+        if (!len || at - begin >= kChunkBytes * 2) break;
+        at += len;
+      }
+      line.chunks.push_back({begin, col, x});
+      if (widths.size() == alphabet.size() + 1) {
+        std::size_t j = begin;
+        int advance = 0;
+        for (; j < at; ++j) {
+          const unsigned char ch = line.raw[j];
+          if (ch < 32 || ch > 126) break;
+          advance += widths[ch - 31] - widths[ch - 32];
+        }
+        if (j == at) {
+          x += advance;
+          col += at - begin;
+          continue;
+        }
+      }
+      part.raw.assign(line.raw, begin, at - begin);
+      expandLine(part, col);
+      part.offsetsValid = false;
+      measureLineOffsets(part);
+      x += part.width;
+      col += part.displayChars();
+    }
+    line.width = x;
+    line.offsetsValid = true;
+    return;
+  }
   const int pixel = fontPx();
   const std::size_t chars = line.displayChars();
-  std::vector<int> offs = native::runOffsets(line.display, pixel, false, true);
+  auto offs = native::runOffsets(line.display, pixel, owner->bold, true);
   if (offs.size() != chars + 1) {
-    offs.clear();
-    offs.reserve(chars + 1);
-    offs.push_back(0);
-    if (line.dispBoundaryBytes.size() == chars + 1) {
-      for (std::size_t i = 1; i <= chars; ++i) {
-        const std::string prefix =
-            line.display.substr(0, line.dispBoundaryBytes[i]);
-        offs.push_back(native::advanceText(prefix, pixel, false, true));
-      }
-    } else {
-      offs.assign(chars + 1, 0);
-    }
+    // 测量后端暂不可用时也保持线性开销。
+    offs.resize(chars + 1);
+    const int step = std::max(1, native::advanceText("M", pixel, owner->bold, true));
+    for (std::size_t i = 0; i <= chars; ++i) offs[i] = static_cast<int>(i) * step;
   }
   for (std::size_t i = 1; i < offs.size(); ++i) {
     if (offs[i] < offs[i - 1]) offs[i] = offs[i - 1];
@@ -1098,6 +1168,49 @@ void CodeEditor::Impl::measureLineOffsets(Line& line) const {
   line.offsets = std::move(offs);
   line.width = line.offsets.empty() ? 0 : line.offsets.back();
   line.offsetsValid = true;
+}
+
+void CodeEditor::Impl::layoutChunk(const Line& line, std::size_t index,
+                                   Line& part) const {
+  const auto& chunk = line.chunks[index];
+  const auto end = index + 1 < line.chunks.size()
+                       ? line.chunks[index + 1].byte : line.raw.size();
+  part.raw.assign(line.raw, chunk.byte, end - chunk.byte);
+  expandLine(part, chunk.column);
+  part.offsetsValid = false;
+  measureLineOffsets(part);
+}
+
+static std::size_t chunkAtX(const Line& line, int x) {
+  auto it = std::upper_bound(line.chunks.begin(), line.chunks.end(), x,
+      [](int value, const LineChunk& chunk) { return value < chunk.x; });
+  return it == line.chunks.begin() ? 0 : it - line.chunks.begin() - 1;
+}
+
+int CodeEditor::Impl::byteX(const Line& line, std::size_t byte) const {
+  if (byte >= line.raw.size()) return line.width;
+  if (line.chunks.empty()) return line.offsets[line.rawToDisp[byte]];
+  const auto it = std::upper_bound(line.chunks.begin(), line.chunks.end(), byte,
+      [](std::size_t value, const LineChunk& chunk) { return value < chunk.byte; }) - 1;
+  Line part;
+  layoutChunk(line, it - line.chunks.begin(), part);
+  return it->x + byteX(part, byte - it->byte);
+}
+
+std::size_t CodeEditor::Impl::byteAtX(const Line& line, int x) const {
+  if (x <= 0) return 0;
+  if (x >= line.width) return line.raw.size();
+  if (!line.chunks.empty()) {
+    const auto index = chunkAtX(line, x);
+    const auto& chunk = line.chunks[index];
+    Line part;
+    layoutChunk(line, index, part);
+    return chunk.byte + byteAtX(part, x - chunk.x);
+  }
+  const auto& offsets = line.offsets;
+  auto it = std::lower_bound(offsets.begin(), offsets.end(), x);
+  if (x - it[-1] <= *it - x) --it;
+  return line.displayToRaw[it - offsets.begin()];
 }
 
 void CodeEditor::Impl::ensurePoolCapacity(std::size_t needed) const {
@@ -1204,10 +1317,7 @@ void CodeEditor::Impl::ensureMaxWidth() const {
     }
   }
   if (bestWeight <= 0) return;
-  Line scratch;
-  fillLine(scratch, bestIndex);
-  maxLineWidth =
-      native::advanceText(scratch.display, fontPx(), owner->bold, true);
+  if (const Line* line = lineAt(bestIndex)) maxLineWidth = line->width;
 }
 
 TokenState CodeEditor::Impl::stateAtLine(std::size_t target) const {
@@ -1223,6 +1333,11 @@ TokenState CodeEditor::Impl::stateAtLine(std::size_t target) const {
     --it;
     startLine = it->first;
     state = it->second;
+  }
+  // 跳到远处时只回看邻近的代码，避免在首帧扫描数十万行正则。
+  if (lineStarts.size() > 4096 && target - startLine > kTokenCheckpointStride * 2) {
+    startLine = target - kTokenCheckpointStride;
+    state = TokenState{};
   }
   if (startLine < target) {
     Line scratch;
@@ -1372,6 +1487,8 @@ void CodeEditor::Impl::pushToken(Line& line, std::size_t dStart,
 void CodeEditor::Impl::tokenizeLine(Line& line, TokenState& state,
                                     const LanguageSpec& spec,
                                     bool enabled) const {
+  // 超长行保留纯文本，避免用正则在整行上反复查找。
+  if (line.raw.size() > kLongLineBytes) return;
   if (!enabled || spec.rules.empty()) {
     pushToken(line, 0, line.display.size(), TokenKind::plain);
     return;
@@ -1490,24 +1607,7 @@ std::size_t CodeEditor::Impl::hitTestOffset(int localX, int localY) const {
   if (resolved == nullptr) return 0;
   const Line& line = *resolved;
   const int x = localX - textLeft() + scrollXValue;
-  if (x <= 0 || line.offsets.empty()) return line.docStart;
-  const std::vector<int>& offs = line.offsets;
-  auto it = std::lower_bound(offs.begin(), offs.end(), x);
-  std::size_t cp = 0;
-  if (it == offs.end()) {
-    cp = offs.size() - 1;
-  } else if (it == offs.begin()) {
-    cp = 0;
-  } else {
-    const std::size_t rightIndex = static_cast<std::size_t>(it - offs.begin());
-    const int leftDelta = x - offs[rightIndex - 1];
-    const int rightDelta = offs[rightIndex] - x;
-    cp = leftDelta <= rightDelta ? rightIndex - 1 : rightIndex;
-  }
-  if (cp >= line.displayToRaw.size()) {
-    cp = line.displayToRaw.empty() ? 0 : line.displayToRaw.size() - 1;
-  }
-  return line.docStart + line.displayToRaw[cp];
+  return line.docStart + byteAtX(line, x);
 }
 
 void CodeEditor::Impl::updateImeCaret() const {
@@ -1521,11 +1621,7 @@ void CodeEditor::Impl::updateImeCaret() const {
   const Line& line = *resolved;
   const std::size_t local =
       std::min(caretPos - line.docStart, line.raw.size());
-  const std::size_t cp =
-      local < line.rawToDisp.size() ? line.rawToDisp[local] : 0;
-  const int caretX =
-      line.offsets.empty() ? 0
-                           : line.offsets[std::min(cp, line.offsets.size() - 1)];
+  const int caretX = byteX(line, local);
   const Rect abs = owner->absoluteBounds();
   const int x = abs.left + textLeft() + caretX - scrollXValue;
   const int y = abs.top + topPad() +
@@ -1564,11 +1660,7 @@ void CodeEditor::Impl::ensureCaretVisible() {
   const Line& line = *resolved;
   const std::size_t local =
       std::min(caretPos - line.docStart, line.raw.size());
-  const std::size_t cp =
-      local < line.rawToDisp.size() ? line.rawToDisp[local] : 0;
-  const int caretX =
-      line.offsets.empty() ? 0
-                           : line.offsets[std::min(cp, line.offsets.size() - 1)];
+  const int caretX = byteX(line, local);
   const int viewLeft = textLeft();
   const int viewRight =
       width - rightPad() - (vScrollable() ? barThickness() : 0);
@@ -1684,12 +1776,7 @@ bool CodeEditor::Impl::moveVertical(int direction, bool extend, bool page) {
   if (desiredCol < 0) {
     const std::size_t local =
         std::min(caretPos - current->docStart, current->raw.size());
-    const std::size_t cp =
-        local < current->rawToDisp.size() ? current->rawToDisp[local] : 0;
-    desiredCol =
-        current->offsets.empty()
-            ? 0
-            : current->offsets[std::min(cp, current->offsets.size() - 1)];
+    desiredCol = byteX(*current, local);
   }
 
   int stride = 1;
@@ -1711,27 +1798,7 @@ bool CodeEditor::Impl::moveVertical(int direction, bool extend, bool page) {
   const Line* resolved = lineAt(targetLine);
   if (resolved == nullptr) return false;
   const Line& next = *resolved;
-  std::size_t targetCp = 0;
-  if (!next.offsets.empty()) {
-    auto it =
-        std::lower_bound(next.offsets.begin(), next.offsets.end(), desiredCol);
-    if (it == next.offsets.end()) {
-      targetCp = next.offsets.size() - 1;
-    } else if (it == next.offsets.begin()) {
-      targetCp = 0;
-    } else {
-      const std::size_t rightIndex =
-          static_cast<std::size_t>(it - next.offsets.begin());
-      const int leftDelta = desiredCol - next.offsets[rightIndex - 1];
-      const int rightDelta = next.offsets[rightIndex] - desiredCol;
-      targetCp = leftDelta <= rightDelta ? rightIndex - 1 : rightIndex;
-    }
-  }
-  if (targetCp >= next.displayToRaw.size()) {
-    targetCp =
-        next.displayToRaw.empty() ? 0 : next.displayToRaw.size() - 1;
-  }
-  setCaret(next.docStart + next.displayToRaw[targetCp], extend, false);
+  setCaret(next.docStart + byteAtX(next, desiredCol), extend, false);
   return true;
 }
 
@@ -2029,19 +2096,11 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
       if (selBegin > lineStart) {
         const std::size_t local =
             std::min(selBegin - lineStart, line.raw.size());
-        const std::size_t cp =
-            local < line.rawToDisp.size() ? line.rawToDisp[local] : 0;
-        x1 = line.offsets.empty()
-                 ? 0
-                 : line.offsets[std::min(cp, line.offsets.size() - 1)];
+        x1 = byteX(line, local);
       }
       if (selEnd < lineEnd) {
         const std::size_t local = selEnd - lineStart;
-        const std::size_t cp =
-            local < line.rawToDisp.size() ? line.rawToDisp[local] : 0;
-        x2 = line.offsets.empty()
-                 ? 0
-                 : line.offsets[std::min(cp, line.offsets.size() - 1)];
+        x2 = byteX(line, local);
       } else if (line.hasNewline && selEnd > lineEnd) {
         if (line.raw.empty() && selBegin >= lineStart) {
           x2 = std::min(contentRight - textX, px(8));
@@ -2098,58 +2157,79 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
       if (y >= height || y + lineHeightPx <= 0) continue;
       Line* resolved = frame[static_cast<std::size_t>(i - firstLine)];
       if (resolved == nullptr) continue;
-      const Line& line = *resolved;
-      const std::size_t maxCp = line.displayChars();
-      if (maxCp == 0) continue;
+      auto drawPart = [&](const Line& line, int partX) {
+        const std::size_t maxCp = line.displayChars();
+        if (maxCp == 0 || partX + line.width < scrollXValue) return;
+        // 先裁到视口，再复制 UTF-8 片段与偏移。相同偏移属于同一个字形簇。
+        const auto& xs = line.offsets;
+        const int left = scrollXValue - partX;
+        const int right = left + contentRight - textX;
+        const auto first = std::upper_bound(xs.begin(), xs.end(), left);
+        std::size_t from = first == xs.begin() ? 0 : first - xs.begin() - 1;
+        while (from && xs[from] == xs[from - 1]) --from;
+        const std::size_t to = std::lower_bound(xs.begin(), xs.end(), right) - xs.begin();
+        auto drawRange = [&](std::size_t a, std::size_t b, Color color) {
+          a = std::max(a, from);
+          b = std::min(b, to);
+          if (b <= a || b > maxCp || line.dispBoundaryBytes.size() <= b ||
+              line.offsets.size() < maxCp + 1) {
+            return;
+          }
+          const std::size_t byteStart = line.dispBoundaryBytes[a];
+          const std::size_t byteEnd = line.dispBoundaryBytes[b];
+          if (byteEnd <= byteStart) return;
+          const std::string part = line.display.substr(byteStart,
+                                                        byteEnd - byteStart);
+          if (part.empty()) return;
+          const int baseOffset = line.offsets[a];
+          std::vector<int> localOffsets;
+          localOffsets.reserve(b - a + 1);
+          for (std::size_t j = a; j <= b; ++j) {
+            localOffsets.push_back(line.offsets[j] - baseOffset);
+          }
+          const int originX = textX + partX + baseOffset - scrollXValue;
+          if (originX > contentRight) return;
+          const Rect box{originX, y,
+                         originX + std::max(px(2), line.offsets[b] - baseOffset +
+                                                       px(4)),
+                         y + lineHeightPx};
+          canvas.drawRunAtMono(part, localOffsets, originX, box, color,
+                               pixelSize, owner->bold);
+        };
 
-      auto drawRange = [&](std::size_t a, std::size_t b, Color color) {
-        if (b <= a || b > maxCp || line.dispBoundaryBytes.size() <= b ||
-            line.offsets.size() < maxCp + 1) {
-          return;
+        if (line.tokens.empty()) {
+          drawRange(0, maxCp, palette.tokens[tokenIndex(TokenKind::plain)]);
+        } else {
+          std::size_t cursor = 0;
+          for (const Token& token : line.tokens) {
+            const std::size_t a = std::min(token.dispStart, maxCp);
+            const std::size_t b = std::min(token.dispEnd, maxCp);
+            if (a > cursor) {
+              drawRange(cursor, a, palette.tokens[tokenIndex(TokenKind::plain)]);
+            }
+            if (b > a) {
+              const std::size_t kindIndex = tokenIndex(token.kind);
+              Color ink = palette.tokens[kindIndex];
+              if (token.color != kNoColor) ink = token.color;
+              drawRange(a, b, ink);
+            }
+            if (b > cursor) cursor = b;
+          }
+          if (cursor < maxCp) {
+            drawRange(cursor, maxCp,
+                      palette.tokens[tokenIndex(TokenKind::plain)]);
+          }
         }
-        const std::size_t byteStart = line.dispBoundaryBytes[a];
-        const std::size_t byteEnd = line.dispBoundaryBytes[b];
-        if (byteEnd <= byteStart) return;
-        const std::string part = line.display.substr(byteStart,
-                                                      byteEnd - byteStart);
-        if (part.empty()) return;
-        const int baseOffset = line.offsets[a];
-        std::vector<int> localOffsets;
-        localOffsets.reserve(b - a + 1);
-        for (std::size_t j = a; j <= b; ++j) {
-          localOffsets.push_back(line.offsets[j] - baseOffset);
-        }
-        const int originX = textX + baseOffset - scrollXValue;
-        if (originX > contentRight) return;
-        const Rect box{originX, y,
-                       originX + std::max(px(2), line.width - baseOffset +
-                                                     px(4)),
-                       y + lineHeightPx};
-        canvas.drawRunAtMono(part, localOffsets, originX, box, color,
-                             pixelSize, owner->bold);
       };
-
-      if (line.tokens.empty()) {
-        drawRange(0, maxCp, palette.tokens[tokenIndex(TokenKind::plain)]);
+      if (resolved->chunks.empty()) {
+        drawPart(*resolved, 0);
       } else {
-        std::size_t cursor = 0;
-        for (const Token& token : line.tokens) {
-          const std::size_t a = std::min(token.dispStart, maxCp);
-          const std::size_t b = std::min(token.dispEnd, maxCp);
-          if (a > cursor) {
-            drawRange(cursor, a, palette.tokens[tokenIndex(TokenKind::plain)]);
-          }
-          if (b > a) {
-            const std::size_t kindIndex = tokenIndex(token.kind);
-            Color ink = palette.tokens[kindIndex];
-            if (token.color != kNoColor) ink = token.color;
-            drawRange(a, b, ink);
-          }
-          if (b > cursor) cursor = b;
-        }
-        if (cursor < maxCp) {
-          drawRange(cursor, maxCp,
-                    palette.tokens[tokenIndex(TokenKind::plain)]);
+        Line part;
+        for (auto k = chunkAtX(*resolved, scrollXValue); k < resolved->chunks.size(); ++k) {
+          const int x = resolved->chunks[k].x;
+          if (x - scrollXValue >= contentRight - textX) break;
+          layoutChunk(*resolved, k, part);
+          drawPart(part, x);
         }
       }
     }
@@ -2164,12 +2244,7 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
           const Line& line = *resolved;
           const std::size_t local =
               std::min(caretPos - line.docStart, line.raw.size());
-          const std::size_t cp =
-              local < line.rawToDisp.size() ? line.rawToDisp[local] : 0;
-          const int caretX =
-              line.offsets.empty()
-                  ? 0
-                  : line.offsets[std::min(cp, line.offsets.size() - 1)];
+          const int caretX = byteX(line, local);
           const int x = textX + caretX - scrollXValue;
           const int y =
               top + displayRow(index) * lineHeightPx - scrollValue;
@@ -2510,9 +2585,10 @@ void CodeEditor::drawSelf(Canvas& canvas) { impl_->draw(canvas); }
 
 bool CodeEditor::setProperty(const std::string& name, const Value& value) {
   if (name == "text") {
-    const std::string next = normalizeNewlines(value.toString());
+    std::string next = value.toString();
+    if (next.find('\r') != std::string::npos) next = normalizeNewlines(next);
     if (next == text) return true;
-    text = next;
+    text = std::move(next);
     impl_->displayRows.clear();
     impl_->displayCount = 0;
     impl_->caretPos = 0;

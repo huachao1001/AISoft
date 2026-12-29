@@ -59,6 +59,11 @@ struct CustomFormat {
   bool lineOnly = false;
   int group = 0;  // 默认显示完整匹配，正数指定要显示的捕获组。
   bool markdown = false;
+  bool blockMarkdown = false;
+  bool fitWidth = false;
+  bool alignRight = false;
+  bool trailingLink = false;
+  int maxWidthPercent = 100;
   bool hasEndRegex = false;
   std::string endPattern;
   MiniRegex endRegex;
@@ -386,6 +391,9 @@ struct Span {
   unsigned char kind = 0;
   IconPtr image;
   int imageWidth = 0;  // 单独成段时按栏宽缩放，行内图片按字号占位。
+  int imageHeight = 0;
+  int imageMarginY = 0;
+  Color imageTint = kNoColor;
 };
 
 struct StyledText {
@@ -393,12 +401,39 @@ struct StyledText {
   std::vector<Span> spans;
 };
 
-// 图片只从随程序打包的 assets 读取，排版宽度变化时复用已解码的图片。
+// 文档不能直接访问网络或文件。应用可按名称提供已解码的图片，其余仍从 assets 查找。
 struct InlineContext {
   std::map<std::string, std::string> references;
   std::map<std::string, IconPtr> images;
+  Value imageSources = Value::dict({}, {});
 
-  IconPtr image(std::string name) {
+  void resolveImage(const std::string& name, Span& span) {
+    const Value source = dictGetOr(imageSources, Value(name), Value());
+    if (source.isNone()) {
+      span.image = asset(name);
+      return;
+    }
+    if (!source.isDict()) {
+      span.image = unwrapIcon(source);
+      return;
+    }
+    span.image = unwrapIcon(dictGetOr(source, Value("image"), Value()));
+    if (!span.image) return;
+    auto dimension = [&](const char* key) {
+      const Value value = dictGetOr(source, Value(key), Value());
+      return value.isNumber() ? static_cast<int>(std::clamp(value.toInt(), 0LL, 8192LL)) : 0;
+    };
+    span.imageWidth = dimension("width");
+    span.imageHeight = dimension("height");
+    span.imageMarginY = dimension("margin_y");
+    span.borderRadius = dimension("border_radius");
+    const Value tint = dictGetOr(source, Value("tint"), Value());
+    if (tint.type() == Value::Type::kString) span.imageTint = colorFromValue(tint);
+    const Value border = dictGetOr(source, Value("border_color"), Value());
+    if (border.type() == Value::Type::kString) span.borderColor = colorFromValue(border);
+  }
+
+  IconPtr asset(std::string name) {
     if (startsAt(name, "./", 0)) name.erase(0, 2);
     if (startsAt(name, "assets/", 0)) name.erase(0, 7);
     if (name.empty() || name.find(':') != std::string::npos) return {};
@@ -499,7 +534,7 @@ bool linkTarget(const std::string& text, std::size_t open,
 struct InlineBuilder {
   explicit InlineBuilder(InlineContext& ctx) : context(ctx) {}
   InlineContext& context;
-  std::map<std::size_t, IconPtr> images;
+  std::map<std::size_t, std::string> images;
   std::string text;
   std::vector<Color> colors;
   std::vector<unsigned char> flags;  // bit0 bold, bit1 mono, bit2 italic
@@ -552,7 +587,7 @@ struct InlineBuilder {
       span.italic = (f & 4) != 0;
       span.kind = kind;
       const auto image = images.find(start);
-      if (image != images.end()) span.image = image->second;
+      if (image != images.end()) context.resolveImage(image->second, span);
       if (linkId > 0 && linkId <= static_cast<int>(urls.size())) {
         span.url = urls[static_cast<std::size_t>(linkId - 1)];
       }
@@ -625,8 +660,7 @@ void parseInlineInto(const std::string& text, Color baseColor, bool baseBold,
       if (linkTarget(text, i + (image ? 1 : 0), out.context, &label, &url, &next)) {
         if (image) {
           // 保留替代文字用于复制和加载失败时的回退。图片本身不是超链接。
-          IconPtr icon = out.context.image(url);
-          if (icon) out.images.emplace(out.text.size(), std::move(icon));
+          out.images.emplace(out.text.size(), url);
           out.pushBytes(label.empty() ? "图片" : label, baseColor, baseBold,
                         false, linkId, static_cast<unsigned char>(kind | kSpanImage));
         } else {
@@ -1225,7 +1259,17 @@ bool parseCustomFormat(const Value& item, CustomFormat* out) {
         rule.group = std::max(0, static_cast<int>(v.toInt()));
       }
     } else if (key == "markdown") {
-      rule.markdown = v.toBool();
+      // True 保留逐行解析行内标记的语义，"block" 允许完整的 Markdown 结构。
+      rule.blockMarkdown = v.type() == Value::Type::kString && v.toString() == "block";
+      rule.markdown = rule.blockMarkdown || v.toBool();
+    } else if (key == "width") {
+      rule.fitWidth = v.toString() == "fit";
+    } else if (key == "trailing_link") {
+      rule.trailingLink = v.toBool();
+    } else if (key == "align") {
+      rule.alignRight = v.toString() == "right";
+    } else if (key == "max_width_percent" && v.isNumber()) {
+      rule.maxWidthPercent = static_cast<int>(std::clamp(v.toInt(), 1LL, 100LL));
     } else if (key == "end_regex" || key == "end_pattern") {
       if (assignStyleString(v, &rule.endPattern)) {
         rule.hasEndRegex = !rule.endPattern.empty();
@@ -1555,7 +1599,13 @@ Value customFormatsToValue(const std::vector<CustomFormat>& rules) {
         rule.lineOnly ? "line" : rule.isBlock ? "block" : "inline";
     rput("scope", Value(scope));
     rput("group", Value(static_cast<long long>(rule.group)));
-    rput("markdown", Value(rule.markdown));
+    rput("markdown", rule.blockMarkdown ? Value("block") : Value(rule.markdown));
+    if (rule.fitWidth) rput("width", Value("fit"));
+    if (rule.alignRight) rput("align", Value("right"));
+    if (rule.trailingLink) rput("trailing_link", Value(true));
+    if (rule.maxWidthPercent != 100) {
+      rput("max_width_percent", Value(rule.maxWidthPercent));
+    }
     if (rule.hasEndRegex) rput("end_regex", Value(rule.endPattern));
     rput("font_size", Value(static_cast<long long>(rule.fontSize)));
     rput("pad_x", Value(static_cast<long long>(rule.padX)));
@@ -1752,6 +1802,7 @@ struct MarkdownPreview::Impl {
     std::string family;
     std::vector<Span> spans;
     std::size_t docStart = 0;
+    int linkPadX = 0;
     // 两端对齐行：按块定位绘制，xMap 给选区/命中测试提供字节到行内 x 的映射。
     bool justified = false;
     std::vector<int> chunkStarts;
@@ -2037,6 +2088,7 @@ struct MarkdownPreview::Impl {
       span.start = i - start;
       i = std::min(span.end, end);
       span.end = i - start;
+      line.height = std::max(line.height, span.imageHeight + 2 * span.imageMarginY);
       line.spans.push_back(std::move(span));
     }
     bool uniform = line.spans.size() == 1 &&
@@ -2170,12 +2222,27 @@ struct MarkdownPreview::Impl {
     return part;
   }
 
-  int addRuns(const StyledText& styled, int x, int top, int firstW, int contX,
+  int addRuns(StyledText& styled, int x, int top, int firstW, int contX,
               int contW, int fontPx, int lineH, Color baseColor,
               bool baseBold, bool justify = true, bool baseItalic = false,
               const std::string& baseFamily = std::string()) const {
     if (firstW < 20) firstW = 20;
     if (contW < 20) contW = 20;
+    // 显式尺寸以逻辑像素指定。过宽图片整体缩放，避免按替代文字拆成多行。
+    for (Span& span : styled.spans) {
+      if (!span.image || (!span.imageWidth && !span.imageHeight)) continue;
+      const Size size = span.image->intrinsicSize();
+      const int sw = std::max(1, size.width);
+      const int sh = std::max(1, size.height);
+      long long w = px(span.imageWidth);
+      long long h = px(span.imageHeight);
+      if (!w) w = std::max(1LL, (h * sw + sh / 2) / sh);
+      if (!h) h = std::max(1LL, (w * sh + sw / 2) / sw);
+      span.imageWidth = static_cast<int>(std::min<long long>(w, std::min(firstW, contW)));
+      span.imageHeight = static_cast<int>(std::clamp(
+          (h * span.imageWidth + w / 2) / w, 1LL, static_cast<long long>(px(8192))));
+      span.imageMarginY = px(span.imageMarginY);
+    }
     const std::size_t total = styled.text.size();
     if (total == 0) {
       emitLine(styled, 0, 0, x, top, fontPx, lineH, firstW, baseColor,
@@ -2205,7 +2272,7 @@ struct MarkdownPreview::Impl {
                       baseColor, baseBold, doJustify && justify, baseItalic,
                       baseFamily);
       }
-      y += lineH;
+      y += lines.back().height;
       lineUnits.clear();
       width = 0;
       lineX = contX;
@@ -2248,7 +2315,7 @@ struct MarkdownPreview::Impl {
       emitLine(styled, 0, 0, lineX, y, fontPx, lineH, limit, baseColor,
                baseBold, baseItalic, baseFamily);
     }
-    return y + lineH;
+    return y + lines.back().height;
   }
 
   // 代码按原文换行。段落排版会清掉行首尾空格，还会在换行时拉宽词间距。
@@ -2287,7 +2354,7 @@ struct MarkdownPreview::Impl {
                 int fontPx, int lineH, Color color, bool bold,
                 bool italic = false,
                 const std::string& family = std::string()) const {
-    const StyledText styled =
+    StyledText styled =
         parseInline(inlineContext, text, color, bold, style, italic, family);
     return addRuns(styled, x, top, maxW, x, maxW, fontPx, lineH, color, bold,
                    true, italic, family);
@@ -2389,7 +2456,13 @@ struct MarkdownPreview::Impl {
     return out;
   }
 
-  // 命中测试：返回指针位置处的链接 URL；不在链接上返回空串。
+  Rect linkBox(const Line& line, const Span& span) const {
+    const int left = line.x + xAtByte(line, span.start) - line.linkPadX;
+    const int right = line.x + xAtByte(line, span.end) + line.linkPadX;
+    return Rect{left, line.y, std::max(left + 1, right), line.y + line.height};
+  }
+
+  // 链接的命中区域与脚本取得的 links 使用同一个矩形。
   std::string linkAt(int lx, int ly) const {
     ensureLayout();
     const int contentY = ly + scrollPx;
@@ -2398,9 +2471,8 @@ struct MarkdownPreview::Impl {
       if (line.spans.empty()) continue;
       for (const Span& span : line.spans) {
         if (span.url.empty()) continue;
-        const int x1 = line.x + xAtByte(line, span.start);
-        const int x2 = line.x + xAtByte(line, span.end);
-        if (lx >= x1 && lx <= std::max(x2, x1 + 1)) return span.url;
+        const Rect box = linkBox(line, span);
+        if (lx >= box.left && lx <= box.right) return span.url;
       }
     }
     return std::string();
@@ -2414,9 +2486,9 @@ struct MarkdownPreview::Impl {
       const int top = line.y - scrollPx;
       for (const Span& span : line.spans) {
         if (span.url.empty()) continue;
-        const int x1 = line.x + xAtByte(line, span.start);
-        const int x2 = line.x + xAtByte(line, span.end);
-        const int w = std::max(1, x2 - x1);
+        const Rect box = linkBox(line, span);
+        const int x1 = box.left;
+        const int w = box.width();
         Value::List item;
         item.push_back(Value(static_cast<long long>(toDesign(x1))));
         item.push_back(Value(static_cast<long long>(toDesign(top))));
@@ -2483,6 +2555,149 @@ struct MarkdownPreview::Impl {
     return Value::list(std::move(out));
   }
 
+  // 块内沿用文档的行、选区和命中坐标。只排版一次，再按实际行宽收紧外框。
+  int layoutCustomBlock(const CustomFormat& rule,
+                        const std::vector<std::string>& content,
+                        int sourceLine, int x, int top, int maxW,
+                        int bodyFont, int bodyH) const {
+    const int padX = px(rule.padX);
+    const int padY = px(rule.padY);
+    const int limit = std::max(1, maxW * rule.maxWidthPercent / 100);
+    const int innerX = x + padX;
+    const int innerW = std::max(px(20), limit - 2 * padX);
+    const auto firstLine = lines.size();
+    const auto firstTable = tables.size();
+    const auto firstMarker = taskMarkers.size();
+    const auto background = blocks.size();
+    // 外框要先于内部的代码块、引用和表格绘制。
+    const bool framed = rule.bg != kNoColor || rule.borderColor != kNoColor;
+    if (framed) blocks.emplace_back();
+    const auto firstBlock = blocks.size();
+    int y = top + padY;
+    if (rule.blockMarkdown) {
+      std::string fragment;
+      for (std::size_t k = 0; k < content.size(); ++k) {
+        if (k) fragment.push_back('\n');
+        fragment += content[k];
+      }
+      // 引用定义只在所在的子文档生效，图片缓存仍由整个预览复用。
+      auto references = std::move(inlineContext.references);
+      y = layoutDocument(fragment, innerX, y, innerW, sourceLine, false);
+      inlineContext.references = std::move(references);
+    } else {
+      const int bFont = rule.fontSize > 0
+                            ? std::max(1, px(rule.fontSize))
+                            : bodyFont;
+      int bLine = bodyH;
+      if (rule.fontSize > 0 && owner->lineHeight <= 0) {
+        bLine = std::max(1, static_cast<int>(bFont * 1.5f + 0.5f));
+      }
+      const Color bColor = rule.hasColor ? rule.color : style.body;
+      const bool bBold = rule.hasBold ? rule.bold : false;
+      const bool bItalic = rule.hasItalic ? rule.italic : false;
+      const std::string bFamily =
+          rule.hasFamily ? rule.family : style.fontFamily;
+      // 最后一行若只有一个链接，可独立排在右侧。正文按剩余宽度正常换行，
+      // 按钮沿用链接的选择、命中和回调，不占用额外子窗口。
+      std::size_t count = content.size();
+      Line action;
+      int textWidth = innerW;
+      if (rule.trailingLink && count >= 2) {
+        auto link = parseInline(inlineContext, content.back(), bColor, false,
+                                style, false, bFamily);
+        if (link.spans.size() == 1 && !link.spans[0].url.empty() &&
+            !link.spans[0].image) {
+          link.spans[0].color = bColor;
+          action = buildLine(link, 0, link.text.size(), 0, 0, bFont,
+                             std::max(bLine, bFont + px(14)), bColor, false,
+                             false, bFamily);
+          action.linkPadX = px(12);
+          textWidth -= action.width + 2 * action.linkPadX + px(12);
+          --count;
+        }
+      }
+      const bool stacked = textWidth < px(48);
+      if (stacked) textWidth = innerW;
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto& cl = content[i];
+        StyledText styled;
+        if (rule.markdown) {
+          styled = parseInline(inlineContext, cl, bColor, bBold, style,
+                               bItalic, bFamily);
+        } else {
+          styled.text = cl;
+          Span sp;
+          sp.start = 0;
+          sp.end = cl.size();
+          sp.color = bColor;
+          sp.bold = bBold;
+          sp.italic = bItalic;
+          sp.family = bFamily;
+          styled.spans.push_back(sp);
+          applyInlineFormats(styled, style);
+        }
+        y = addRuns(styled, innerX, y, textWidth, innerX, textWidth, bFont, bLine,
+                    bColor, bBold, rule.markdown, bItalic, bFamily);
+      }
+      if (action.linkPadX) {
+        const int startY = stacked ? y + px(6) : top + padY;
+        const int rowHeight = std::max(y - startY, action.height);
+        if (!stacked && y - startY < rowHeight) {
+          const int shift = (rowHeight - (y - startY)) / 2;
+          for (auto k = firstLine; k < lines.size(); ++k) lines[k].y += shift;
+        }
+        action.x = innerX + std::max(action.linkPadX,
+                                    innerW - action.width - action.linkPadX);
+        action.y = startY + (rowHeight - action.height) / 2;
+        Block frame;
+        frame.rect = linkBox(action, action.spans.front());
+        frame.radius = px(10);
+        frame.stroke = rule.borderColor != kNoColor ? rule.borderColor : style.rule;
+        blocks.push_back(frame);
+        lines.push_back(std::move(action));
+        y = startY + rowHeight;
+      }
+    }
+    y += padY;
+    int width = limit;
+    // 表格已按可用宽度分配列宽，保留网格和单元格的相对位置。
+    if (rule.fitWidth && firstTable == tables.size() && firstLine < lines.size()) {
+      int needed = px(20);
+      for (auto k = firstLine; k < lines.size(); ++k) {
+        const Line& line = lines[k];
+        // 代码等有内缩的行，右侧也要留同样的空间。
+        needed = std::max(needed, 2 * (line.x - innerX) + line.width + px(2));
+      }
+      width = std::min(limit, needed + 2 * padX);
+    }
+    const int dx = rule.alignRight ? maxW - width : 0;
+    if (dx || width < limit) {
+      auto shift = [dx](Rect& rect) {
+        rect.left += dx;
+        rect.right += dx;
+      };
+      for (auto k = firstLine; k < lines.size(); ++k) lines[k].x += dx;
+      for (auto k = firstMarker; k < taskMarkers.size(); ++k) shift(taskMarkers[k].box);
+      for (auto k = firstTable; k < tables.size(); ++k) shift(tables[k].rect);
+      for (auto k = firstBlock; k < blocks.size(); ++k) {
+        Rect& rect = blocks[k].rect;
+        if (rect.left == innerX && rect.width() == innerW) {
+          rect.right -= limit - width;
+        }
+        shift(rect);
+      }
+    }
+    if (framed) {
+      Block& block = blocks[background];
+      block.rect = Rect{x + dx, top, x + dx + width, y};
+      block.radius = px(rule.borderRadius);
+      block.strokeWidth = rule.borderWidth;
+      block.fill = rule.bg;
+      block.stroke = rule.borderColor;
+    }
+    return y + px(rule.marginBottom);
+  }
+
   void layoutAt(int widthPx) const {
     layoutWidthPx = widthPx;
     layoutFontPx = baseFontPx();
@@ -2498,8 +2713,24 @@ struct MarkdownPreview::Impl {
     contentHeightPx = 0;
 
     const int maxW = std::max(40, widthPx - 2 * layoutPadX);
-    const int x = layoutPadX;
-    const int baseX = x;
+    const int y = layoutDocument(normalizeNewlines(owner->text), layoutPadX,
+                                 layoutPadY, maxW, 0, true);
+    contentHeightPx = y + layoutPadY;
+    std::size_t pos = 0;
+    for (std::size_t k = 0; k < lines.size(); ++k) {
+      lines[k].docStart = pos;
+      plainText += lines[k].text;
+      pos += lines[k].text.size();
+      if (k + 1 < lines.size()) {
+        plainText.push_back('\n');
+        ++pos;
+      }
+    }
+    layoutDirty = false;
+  }
+
+  int layoutDocument(const std::string& document, int x, int y, int maxW,
+                     int sourceOffset, bool allowCustomBlocks) const {
     const int baseFont = layoutFontPx;
     const int bodyFont =
         style.bodyFontSize > 0 ? std::max(1, px(style.bodyFontSize))
@@ -2510,7 +2741,6 @@ struct MarkdownPreview::Impl {
     }
     const int codeFont = std::max(1, px(style.codeFontSize));
     const int codeH = std::max(1, px(style.codeLineHeight));
-    int y = layoutPadY;
     const int startY = y;
     bool prevBlank = true;
     // 连续正文先合成段落，遇到空行、显式换行或其他块时再统一排版。
@@ -2526,13 +2756,12 @@ struct MarkdownPreview::Impl {
       if (styled.spans.size() == 1 && styled.spans.front().image) {
         // 单独成段的图片保留原始比例，只在超出内容区时缩小。
         Span& image = styled.spans.front();
-        const Size size = image.image->intrinsicSize();
-        if (size.width > 0 && size.height > 0) {
-          image.imageWidth = std::min(maxW, std::max(1, px(size.width)));
-          lineHeight = std::max(1, static_cast<int>(
-              (static_cast<long long>(image.imageWidth) * size.height +
-               size.width / 2) / size.width));
+        if (!image.imageWidth && !image.imageHeight) {
+          const Size size = image.image->intrinsicSize();
+          image.imageWidth = std::max(1, size.width);
+          image.imageHeight = std::max(1, size.height);
         }
+        lineHeight = 1;
       }
       y = addRuns(styled, x, y, maxW, x, maxW, bodyFont, lineHeight,
                   style.body, style.bodyBold, true, style.bodyItalic,
@@ -2551,7 +2780,6 @@ struct MarkdownPreview::Impl {
     };
 
     // 直接在同一份正文上按行起点匹配，避免每行都复制后面的整段文本。
-    const std::string document = normalizeNewlines(owner->text);
     std::vector<std::size_t> starts;
     const auto src = splitLines(document, &starts);
     const auto definitions = collectReferences(src, inlineContext);
@@ -2576,6 +2804,7 @@ struct MarkdownPreview::Impl {
       // 自定义块级格式：正则定义的全新语法，优先于标准 Markdown 结构。
       bool customBlockHandled = false;
       for (const CustomFormat& rule : style.customFormats) {
+        if (!allowCustomBlocks) break;
         if (!rule.isBlock) continue;
         std::size_t ms = 0;
         std::size_t me = 0;
@@ -2588,6 +2817,7 @@ struct MarkdownPreview::Impl {
                                    &groups, scope)) {
           continue;
         }
+        int contentLine = i;
         std::vector<std::string> contentLines;
         int nextI = i + 1;
         while (multiline && nextI < n && starts[nextI] < me) ++nextI;
@@ -2612,6 +2842,7 @@ struct MarkdownPreview::Impl {
                   static_cast<std::size_t>(gb - ga)));
             }
           }
+          if (contentLines.empty()) ++contentLine;
           for (int k = i + 1; k < endLine; ++k) {
             contentLines.push_back(src[static_cast<std::size_t>(k)]);
           }
@@ -2621,6 +2852,10 @@ struct MarkdownPreview::Impl {
           const int ga = groups[static_cast<std::size_t>(rule.group)].first;
           const int gb = groups[static_cast<std::size_t>(rule.group)].second;
           if (ga >= 0 && gb >= ga) {
+            while (multiline && contentLine + 1 < nextI &&
+                   starts[contentLine + 1] <= static_cast<std::size_t>(ga)) {
+              ++contentLine;
+            }
             contentLines = splitLines(input.substr(
                 static_cast<std::size_t>(ga),
                 static_cast<std::size_t>(gb - ga)));
@@ -2631,56 +2866,9 @@ struct MarkdownPreview::Impl {
         if (contentLines.empty()) contentLines.push_back(std::string());
 
         flushParagraph();
-        const int bFont = rule.fontSize > 0
-                              ? std::max(1, px(rule.fontSize))
-                              : bodyFont;
-        int bLine = bodyH;
-        if (rule.fontSize > 0 && owner->lineHeight <= 0) {
-          bLine = std::max(1, static_cast<int>(bFont * 1.5f + 0.5f));
-        }
-        const Color bColor = rule.hasColor ? rule.color : style.body;
-        const bool bBold = rule.hasBold ? rule.bold : false;
-        const bool bItalic = rule.hasItalic ? rule.italic : false;
-        const std::string bFamily =
-            rule.hasFamily ? rule.family : style.fontFamily;
-        const int padX = px(rule.padX);
-        const int padY = px(rule.padY);
         if (y > startY) y += px(rule.marginTop);
-        const int blockTop = y;
-        const int innerX = x + padX;
-        const int innerW = std::max(px(20), maxW - padX * 2);
-        y += padY;
-        for (const std::string& cl : contentLines) {
-          StyledText styled;
-          if (rule.markdown) {
-            styled = parseInline(inlineContext, cl, bColor, bBold, style,
-                                 bItalic, bFamily);
-          } else {
-            styled.text = cl;
-            Span sp;
-            sp.start = 0;
-            sp.end = cl.size();
-            sp.color = bColor;
-            sp.bold = bBold;
-            sp.italic = bItalic;
-            sp.family = bFamily;
-            styled.spans.push_back(sp);
-            applyInlineFormats(styled, style);
-          }
-          y = addRuns(styled, innerX, y, innerW, innerX, innerW, bFont, bLine,
-                      bColor, bBold, rule.markdown, bItalic, bFamily);
-        }
-        y += padY;
-        if (rule.bg != kNoColor || rule.borderColor != kNoColor) {
-          Block block;
-          block.rect = Rect{x, blockTop, x + maxW, y};
-          block.radius = px(rule.borderRadius);
-          block.strokeWidth = rule.borderWidth;
-          block.fill = rule.bg;
-          block.stroke = rule.borderColor;
-          blocks.push_back(block);
-        }
-        y += px(rule.marginBottom);
+        y = layoutCustomBlock(rule, contentLines, sourceOffset + contentLine,
+                              x, y, maxW, bodyFont, bodyH);
         prevBlank = true;
         i = nextI;
         customBlockHandled = true;
@@ -2820,14 +3008,14 @@ struct MarkdownPreview::Impl {
       }
 
       int level = 0;
-      int headingLine = i;
+      int headingLine = sourceOffset + i;
       std::string htext;
       // 上一段紧接一整行 = 或 - 时是 Setext 标题，独立的 --- 仍是分隔线。
       if (!paragraph.empty() && !codeIndent(raw) &&
           (stripped.front() == '=' || stripped.front() == '-') &&
           stripped.find_first_not_of(stripped.front()) == std::string::npos) {
         level = stripped.front() == '=' ? 1 : 2;
-        headingLine = paragraphStart;
+        headingLine = sourceOffset + paragraphStart;
         htext.swap(paragraph);
       }
       if (level > 0 || parseHeading(raw, &level, &htext)) {
@@ -2845,7 +3033,7 @@ struct MarkdownPreview::Impl {
               (headings.empty() || hTop > headings.back().top)) {
             headings.push_back({headingLine, hTop});
           }
-          const StyledText styled = parseInline(
+          StyledText styled = parseInline(
               inlineContext, htext, style.headingColor, style.headingBold, style,
               style.headingItalic, hFamily);
           y = addRuns(styled, x, y, maxW, x, maxW, hFont, hLine,
@@ -2935,9 +3123,13 @@ struct MarkdownPreview::Impl {
                 c < static_cast<int>(rawRows[r].size())
                     ? rawRows[r][static_cast<std::size_t>(c)]
                     : std::string();
-            cells[r][static_cast<std::size_t>(c)] =
-                parseInline(inlineContext, rawCell, baseColor, baseBold,
-                            style, baseItalic, baseFamily);
+            StyledText& cell = cells[r][static_cast<std::size_t>(c)];
+            cell = parseInline(inlineContext, rawCell, baseColor, baseBold,
+                               style, baseItalic, baseFamily);
+            // 表格单元格使用固定行高，图片沿用行内图标尺寸以免覆盖相邻单元格。
+            for (Span& span : cell.spans) {
+              if (span.image) span.imageWidth = span.imageHeight = span.imageMarginY = 0;
+            }
           }
         }
 
@@ -3265,20 +3457,7 @@ struct MarkdownPreview::Impl {
       ++i;
     }
     flushParagraph();
-
-    contentHeightPx = y + layoutPadY;
-    std::size_t pos = 0;
-    for (std::size_t k = 0; k < lines.size(); ++k) {
-      lines[k].docStart = pos;
-      plainText += lines[k].text;
-      pos += lines[k].text.size();
-      if (k + 1 < lines.size()) {
-        plainText.push_back('\n');
-        ++pos;
-      }
-    }
-    (void)baseX;
-    layoutDirty = false;
+    return y;
   }
 
   int layoutWidthFor(const View& view) const {
@@ -3593,8 +3772,17 @@ struct MarkdownPreview::Impl {
           if (span.image) {
             const int left = line.x + xAtByte(line, span.start);
             const int w = spanWidth(line.text, span, line.fontPx);
-            span.image->drawInto(canvas, Rect{left, top, left + w, top + line.height},
-                                 span.color);
+            const int h = span.imageHeight > 0 ? span.imageHeight : line.height;
+            const int y = top + (line.height - h) / 2;
+            const Rect area{left, y, left + w, y + h};
+            const int radius = std::min(px(span.borderRadius), std::min(w, h) / 2);
+            if (radius > 0) canvas.pushClipRound(area, radius);
+            span.image->drawInto(canvas, area,
+                                 span.imageTint == kNoColor ? span.color : span.imageTint);
+            if (radius > 0) canvas.popClip();
+            if (span.borderColor != kNoColor) {
+              canvas.strokeRoundRect(area, radius, std::max(1, px(1)), span.borderColor);
+            }
             continue;
           }
           if (span.background == kNoColor &&
@@ -3725,6 +3913,13 @@ Size MarkdownPreview::measureSelf(const Size& available) {
 void MarkdownPreview::drawSelf(Canvas& canvas) { impl_->draw(canvas); }
 
 bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
+  if (name == "image_sources") {
+    if (!value.isDict() && !value.isNone()) return false;
+    impl_->inlineContext.imageSources = value.isNone() ? Value::dict({}, {}) : value;
+    impl_->markDirty();
+    invalidateSelf();
+    return true;
+  }
   if (name == "text") {
     const std::string next = normalizeNewlines(value.toString());
     if (next == text) return true;
@@ -3865,6 +4060,7 @@ bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
 }
 
 Value MarkdownPreview::getProperty(const std::string& name) const {
+  if (name == "image_sources") return impl_->inlineContext.imageSources;
   impl_->ensureLayout();
   if (name == "line_height") {
     return Value(static_cast<long long>(lineHeight));
@@ -4370,7 +4566,7 @@ bool MarkdownCodeView::setProperty(const std::string& name, const Value& value) 
   if (name == "language" || name == "read_only" || name == "readonly" ||
       name == "line_numbers" || name == "tab_size" || name == "highlight" ||
       name == "caret") return leftPane()->setProperty(name, value);
-  if (name == "render_style" || name == "selectable") {
+  if (name == "render_style" || name == "image_sources" || name == "selectable") {
     return rightPane()->setProperty(name, value);
   }
   if (name == "font_size" || name == "line_height" || name == "highlight_colors") {
@@ -4385,7 +4581,7 @@ Value MarkdownCodeView::getProperty(const std::string& name) const {
   if (name == "text" || name == "language" || name == "read_only" || name == "readonly" ||
       name == "line_numbers" || name == "tab_size" || name == "highlight" ||
       name == "line_count" || name == "caret") return leftPane()->getProperty(name);
-  if (name == "render_style" || name == "selectable" || name == "plain_text" ||
+  if (name == "render_style" || name == "image_sources" || name == "selectable" || name == "plain_text" ||
       name == "links" || name == "layout_lines" || name == "tables" || name == "tasks") {
     return rightPane()->getProperty(name);
   }
