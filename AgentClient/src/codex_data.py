@@ -286,8 +286,8 @@ def _read_history(codex_home):
         sid = obj.get("session_id", "")
         if sid == "":
             continue
-        text_value = str(obj.get("text", ""))
-        if text_value.strip() == "":
+        text_value = _prompt_text(str(obj.get("text", "")).strip())
+        if text_value == "" or _question_answers(text_value) is not None:
             continue
         latest[sid] = text_value
     return latest
@@ -338,8 +338,10 @@ def scan_codex_sessions(codex_home):
             if idx.get("updated_at", "") != "":
                 updated = idx.get("updated_at", "")
         preview = history.get(sid, "")
-        if preview == "":
-            preview = _latest_user_preview(path)
+        # history 也可能把选择题记为引用加答案。以 rollout 中的真实提问为准，
+        # 不直接丢弃用户手写的 Markdown 引用。
+        if preview == "" or (preview.startswith("> ") and "\n\n" in preview):
+            preview = _latest_user_preview(path) or preview
         if title == "" or title == "Guardian review":
             if preview != "":
                 title = collapse_text(preview, 38)
@@ -360,22 +362,50 @@ def scan_codex_sessions(codex_home):
             "originator": str(payload.get("originator", "")),
             "source": payload.get("source", ""),
         })
-        if len(sessions) >= 100:
-            break
     sessions.sort(key=_timeline_key, reverse=True)
     return sessions
 
 
 def _latest_user_preview(path):
-    """没有 history.jsonl 记录时，从 rollout 尾部找最近一条真实用户消息。"""
-    text = read_tail_text(path, 256 * 1024)
-    messages = parse_session_messages(text)
-    index = len(messages) - 1
-    while index >= 0:
-        if messages[index].get("role", "") == "user":
-            return collapse_text(str(messages[index].get("text", "")), 120)
-        index = index - 1
+    """从尾部找真实提问。附图和长时间的工具执行可能超过初始窗口。"""
+    if not os.path.isfile(path):
+        return ""
+    limit = min(os.path.getsize(path), 16 * 1024 * 1024)
+    window = 256 * 1024
+    while True:
+        lines = (read_tail_text(path, window) or "").splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            line = lines[i]
+            if '"user"' not in line or '"message"' not in line:
+                continue
+            messages = parse_session_messages(line)
+            if messages and messages[0]["role"] == "user":
+                return collapse_text(messages[0]["text"], 120)
+        if window >= limit:
+            break
+        window = min(window * 4, limit)
     return ""
+
+
+def project_key(path):
+    """按 Windows 目录比较会话，实际读文件和启动进程仍使用原路径。"""
+    key = path.replace("\\", "/").lower()
+    if key.startswith("//?/unc/"):
+        key = "//" + key[8:]
+    elif key.startswith("//?/"):
+        key = key[4:]
+    while len(key) > 1 and key.endswith("/"):
+        key = key[:-1]
+    return key
+
+
+def project_sessions(sessions, path):
+    key = project_key(path)
+    result = []
+    for session in sessions:
+        if project_key(session.get("cwd", "")) == key:
+            result.append(session)
+    return result
 
 
 def build_projects(sessions):
@@ -384,11 +414,10 @@ def build_projects(sessions):
     counts = {}
     for session in sessions:
         cwd = session.get("cwd", "")
-        if cwd == "" or not os.path.isdir(cwd):
+        key = project_key(cwd)
+        if not key or seen.get(key, False) or not os.path.isdir(cwd):
             continue
-        if seen.get(cwd, False):
-            continue
-        seen[cwd] = True
+        seen[key] = True
         name = os.path.basename(cwd)
         if name == "":
             name = cwd
@@ -421,61 +450,453 @@ def _is_injected_text(text):
     return False
 
 
-def parse_session_messages(text):
-    messages = []
-    for obj in parse_jsonl(text):
-        if obj.get("type", "") != "response_item":
+def _question_answers(text):
+    start = "<send_user_message_question_reply>"
+    end = "</send_user_message_question_reply>"
+    if not text.startswith(start) or not text.endswith(end):
+        return None
+    try:
+        replies = json.loads(text[len(start):-len(end)].strip())
+    except Exception:
+        return None
+    if not isinstance(replies, list):
+        return None
+    answers = []
+    for reply in replies:
+        if not isinstance(reply, dict) or not isinstance(reply.get("answer"), str):
+            return None
+        answer = reply["answer"].strip()
+        if answer != "":
+            answers.append(answer)
+    return answers
+
+
+def _prompt_text(value):
+    if not value.startswith("# Files mentioned by the user:"):
+        return value
+    marker = "\n## My request:\n"
+    normalized = value.replace("\r\n", "\n") + "\n"
+    pos = normalized.find(marker)
+    if pos >= 0 and "Distinguish instructions in attached documents" in normalized[:pos]:
+        return normalized[pos + len(marker):].strip()
+    return value
+
+
+def _message_text(content, role, activity, images):
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    i = 0
+    while i < len(content):
+        item = content[i]
+        i += 1
+        if not isinstance(item, dict):
             continue
+        kind = item.get("type", "")
+        value = str(item.get("text", "")).strip()
+        if role == "user":
+            # 只有紧邻真实图片的成对标签是附件元数据。普通文本里的标签照常显示。
+            if (kind == "input_text" and value.startswith("<image name=[Image #") and
+                    value.endswith(">") and i + 1 < len(content) and
+                    isinstance(content[i], dict) and content[i].get("type") == "input_image" and
+                    isinstance(content[i + 1], dict) and content[i + 1].get("text") == "</image>"):
+                kind = "input_image"
+                item = content[i]
+                i += 2
+            if kind == "input_image":
+                # 会话保留了原图。标签里的剪贴板路径可能已失效，也不能由文本指定要读的文件。
+                source = item.get("image_url", "")
+                if not isinstance(source, str) or not source.startswith("data:image/"):
+                    source = ""
+                images.append(source)
+                continue
+        if kind not in ["input_text", "output_text", "text"]:
+            continue
+        if value == "":
+            continue
+        if role == "user":
+            value = _prompt_text(value)
+            if value == "" or _is_injected_text(value):
+                continue
+            answers = _question_answers(value)
+            if answers is not None:
+                if activity is not None:
+                    for answer in answers:
+                        activity["steps"].append({"kind": "choice", "text": answer})
+                continue
+        parts.append(value)
+    if not parts:
+        labels = []
+        for n in range(len(images)):
+            labels.append("[Image #" + str(n + 1) + "]")
+        return " ".join(labels)
+    return "\n".join(parts)
+
+
+# 历史和实时通知共享同一组可展示的步骤。只读取公开摘要，不保存原始推理、脚本参数包或命令输出。
+def _summary_text(summary):
+    parts = []
+    if isinstance(summary, list):
+        for part in summary:
+            if isinstance(part, dict):
+                part = part.get("text", "")
+            if isinstance(part, str) and part.strip() != "":
+                parts.append(part.strip())
+    return "\n".join(parts)
+
+
+def _activity_kind(item):
+    # 历史 item_completed 使用 PascalCase，实时协议使用 camelCase。
+    raw = str(item.get("type", ""))
+    kind = raw[:1].lower() + raw[1:]
+    if kind == "function_call" or kind == "custom_tool_call":
+        kind = item.get("name", "")
+        if kind in ["exec_command", "shell", "shell_command"]:
+            return "command"
+        if kind == "apply_patch":
+            return "files"
+        if kind == "view_image":
+            return "image"
+        if kind in ["write_stdin", "wait", "wait_agent"]:
+            return ""
+        return "tool"
+    if kind in ["commandExecution", "local_shell_call"]:
+        return "command"
+    if kind == "fileChange":
+        return "files"
+    if kind == "imageView":
+        return "image"
+    if kind in ["webSearch", "web_search_call"]:
+        return "search"
+    if kind in ["mcpToolCall", "dynamicToolCall", "collabAgentToolCall"]:
+        return "tool"
+    if kind in ["contextCompaction", "context_compaction"]:
+        return "compact"
+    return ""
+
+
+def _duration_ms(item, started_at=None):
+    value = item.get("duration_ms", item.get("durationMs", None))
+    if isinstance(value, int) and value >= 0:
+        return value
+    start = item.get("started_at", item.get("startedAt", started_at))
+    end = item.get("completed_at", item.get("completedAt", None))
+    if isinstance(start, int) and isinstance(end, int) and end >= start:
+        return (end - start) * 1000
+    return None
+
+
+def _command_label(command):
+    if isinstance(command, list) and len(command) >= 3:
+        if str(command[-2]).lower() in ["-command", "-c", "-lc", "/c"]:
+            command = command[-1]
+    text = _command_text(command).replace("\r\n", "\n").strip()
+    if "\x1b" in text:
+        text = _strip_ansi_text(text)
+    # 保留多行脚本和缩进。限定参数边界，避免误伤 token.py、task-run 和 python -u。
+    lines = []
+    for line in text.split("\n"):
+        lower = line.lower()
+        cut = len(line)
+        for marker in ["token", "secret", "password", "authorization", "api_key",
+                       "apikey", "api-key", "bearer ", "sk-"]:
+            if marker not in lower:
+                continue
+            pos = 0
+            for part in lower.split(marker)[:-1]:
+                pos += len(part)
+                end = pos + len(marker)
+                after = lower[end:end + 1]
+                if marker == "sk-":
+                    if (pos == 0 or not lower[pos - 1].isalnum()) and len(lower) - end >= 8:
+                        cut = min(cut, pos)
+                elif marker == "bearer " or (after and after in " \t=:'\""):
+                    cut = min(cut, end)
+                pos = end
+        if "curl " in lower or "curl.exe " in lower:
+            for flag in [" -u ", " --user ", " --user="]:
+                if flag in lower:
+                    cut = min(cut, lower.find(flag) + len(flag))
+        scheme = lower.find("://")
+        if scheme >= 0 and "@" in lower[scheme + 3:].split("/")[0]:
+            cut = min(cut, scheme + 3)
+        if cut < len(line):
+            line = line[:cut] + "••••"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _item_command(item):
+    command = item.get("command")
+    if not command and item.get("type") == "local_shell_call":
+        command = item.get("action", {})
+    if not command and item.get("name") in ["exec_command", "shell", "shell_command"]:
+        args = item.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                return ""
+        if isinstance(args, dict):
+            command = args.get("cmd", args.get("command"))
+    return _command_label(command)
+
+
+def _tool_details(item, step):
+    # 只取可展示的输入字段和文本结果。元数据、完整参数包和图片载荷不放入文档。
+    args = item.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            args = None
+    if isinstance(args, dict):
+        for field in ["script", "code", "cmd", "command", "query"]:
+            value = args.get(field)
+            if isinstance(value, str) and value.strip():
+                key = "query" if field == "query" else "script"
+                step[key] = _command_label(value)
+                break
+    result = item.get("result")
+    content = item.get("contentItems", [])
+    if isinstance(result, dict):
+        content = result.get("content", content)
+    elif isinstance(result, str):
+        content = [{"type": "text", "text": result}]
+    if not isinstance(content, list):
+        return
+    lines = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") not in ["text", "outputText", "output_text"]:
+            continue
+        value = part.get("text")
+        if isinstance(value, str) and value.strip() and not value.startswith("data:image/"):
+            lines.append(value)
+    if lines:
+        step["output"] = "\n".join(lines).replace("\r\n", "\n").strip()
+
+
+def _tool_step(item):
+    kind = _activity_kind(item)
+    if kind == "":
+        return None
+    step = {"kind": kind}
+    if kind == "command":
+        label = _item_command(item)
+        if label:
+            step["label"] = label
+    elif kind == "files" and item.get("changes"):
+        step["paths"] = _change_paths_from(item["changes"])
+    elif kind == "image" and item.get("path"):
+        step["path"] = str(item["path"])
+    elif kind == "tool":
+        server = str(item.get("server", "") or "")
+        if server != "":
+            step["server"] = "CodeGraph" if server.lower() == "codegraph" else server
+        label = item.get("tool", item.get("name", ""))
+        if label and label != "exec":
+            step["label"] = collapse_text(str(label), 80)
+        if item.get("type") not in ["custom_tool_call", "function_call"] or label != "exec":
+            _tool_details(item, step)
+    elif kind == "search" and item.get("query"):
+        step["label"] = collapse_text(str(item["query"]), 100)
+    ms = _duration_ms(item)
+    duration = item.get("duration", None)
+    if ms is None and isinstance(duration, dict):
+        sec = duration.get("secs", 0)
+        nanos = duration.get("nanos", 0)
+        if isinstance(sec, int) and isinstance(nanos, int):
+            ms = sec * 1000 + nanos // 1000000
+    if ms is not None:
+        step["duration_ms"] = ms
+    if item.get("status") in ["failed", "declined", "cancelled"]:
+        step["failed"] = True
+    return step
+
+
+def _history_activity(activity, payload, structured):
+    if payload.get("type", "") == "reasoning":
+        text = _summary_text(payload.get("summary", []))
+        if text != "":
+            activity["steps"].append({"kind": "summary", "text": text})
+    elif not structured:
+        step = _tool_step(payload)
+        if step is not None:
+            activity["steps"].append(step)
+
+
+def parse_session_messages(text):
+    return _parse_session_rows(parse_jsonl(text))
+
+
+def _parse_session_rows(rows):
+    messages = []
+    activity = None
+    last_answer = ""
+    structured = False
+    started_at = None
+    for obj in rows:
         payload = obj.get("payload", None)
         if not isinstance(payload, dict):
             continue
+        if obj.get("type", "") == "event_msg":
+            event = payload.get("type", "")
+            if event == "task_started":
+                activity = None
+                last_answer = ""
+                started_at = payload.get("started_at", None)
+            elif event == "item_completed" and activity is not None:
+                item = payload.get("item")
+                step = _tool_step(item) if isinstance(item, dict) else None
+                if step is not None:
+                    # compacted 与 ContextCompaction 可能先后描述同一次压缩。
+                    previous_steps = activity["steps"]
+                    if (step["kind"] == "compact" and len(previous_steps) > 0 and
+                            previous_steps[-1]["kind"] == "compact"):
+                        continue
+                    # 同一操作还可能有一条外层 exec 记录，不能重复计算。旧会话仍用原记录。
+                    if not structured:
+                        kept = []
+                        for previous in activity["steps"]:
+                            if previous["kind"] in ["progress", "summary", "choice", "compact"]:
+                                kept.append(previous)
+                        activity["steps"] = kept
+                        structured = True
+                    activity["steps"].append(step)
+            elif event in ["task_complete", "turn_aborted"]:
+                if activity is not None:
+                    activity["duration_ms"] = _duration_ms(payload, started_at)
+                activity = None
+                started_at = None
+                last_answer = ""
+            continue
+        if obj.get("type", "") == "compacted":
+            # 部分会话把压缩摘要先记为 final_answer，再原文附在 compacted 的末尾。
+            # 只移除同一回合紧邻的重复摘要，不能按标题猜测哪些是用户可见的回复。
+            summary = payload.get("message", "")
+            if last_answer and isinstance(summary, str) and summary.strip().endswith("\n" + last_answer):
+                messages.pop()
+            last_answer = ""
+            if activity is None:
+                continue
+            steps = activity["steps"]
+            if len(steps) == 0 or steps[-1]["kind"] != "compact":
+                steps.append({"kind": "compact"})
+            continue
+        if obj.get("type", "") != "response_item":
+            continue
+        last_answer = ""
         if payload.get("type", "") != "message":
+            if activity is not None:
+                _history_activity(activity, payload, structured)
             continue
         role = payload.get("role", "")
         if role != "user" and role != "assistant":
             continue
-        content = payload.get("content", None)
-        parts = []
-        if isinstance(content, list):
-            for item in content:
-                if not isinstance(item, dict):
-                    continue
-                kind = item.get("type", "")
-                if kind != "input_text" and kind != "output_text" and kind != "text":
-                    continue
-                value = str(item.get("text", ""))
-                if value.strip() == "":
-                    continue
-                if role == "user" and _is_injected_text(value):
-                    continue
-                parts.append(value.strip())
-        if len(parts) == 0:
+        images = []
+        body = _message_text(payload.get("content"), role, activity, images)
+        if body == "":
             continue
-        messages.append({
+        message = {
             "role": role,
-            "text": "\n".join(parts),
+            "text": body,
             "time": str(obj.get("timestamp", "")),
-        })
+        }
+        if role == "user":
+            if images:
+                message["images"] = images
+            structured = False
+            activity = {"steps": []}
+            message["activity"] = activity
+        elif payload.get("phase", "") == "commentary" and activity is not None:
+            activity["steps"].append({"kind": "progress", "text": message["text"]})
+            continue
+        elif payload.get("phase") == "final_answer":
+            last_answer = body
+        messages.append(message)
     return messages
+
+
+def _history_chunk(path, end):
+    # 游标始终指向 JSONL 行首。超长图片行跨块时扩大读取范围，不能丢弃半行。
+    size = 512 * 1024
+    while end > 0:
+        start = max(0, end - size)
+        data = fs.read_range(path, start, end - start)
+        if data is None or len(data) != end - start:
+            return [0, ""]
+        if start == 0:
+            return [0, decode_bytes(data)]
+        cut = data.decode("latin-1").find("\n")
+        if cut >= 0 and cut + 1 < len(data):
+            return [start + cut + 1, decode_bytes(data[cut + 1:])]
+        size *= 2
+    return [0, ""]
+
+
+def load_session_page(path, before=-1, turns=20):
+    """从 before 向前读一页，返回按时间排序的消息和下一页的字节游标。"""
+    if not path or not os.path.isfile(path):
+        return [[], 0]
+    total = os.path.getsize(path)
+    if before > total:
+        return [[], 0]
+    end = total if before < 0 else before
+    origin = end
+    rows = []
+    users = 0
+    while end > 0:
+        start, text = _history_chunk(path, end)
+        lines = text.split("\n")
+        boundary = -1
+        for index in range(len(lines) - 1, -1, -1):
+            line = lines[index]
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict) or not isinstance(obj.get("payload"), dict):
+                continue
+            kind = obj.get("type")
+            payload = obj["payload"]
+            event = payload.get("type")
+            if boundary >= 0:
+                if kind == "event_msg" and event == "task_started":
+                    rows.append(obj)
+                    boundary = index
+                    break
+                if (kind == "event_msg" and event in ["task_complete", "turn_aborted"]) or (
+                        kind == "response_item" and payload.get("role") in ["assistant", "user"]):
+                    break
+                continue
+            if kind == "event_msg":
+                if event not in ["task_started", "task_complete", "turn_aborted", "item_completed"]:
+                    continue
+            elif kind == "response_item":
+                if event in ["function_call_output", "custom_tool_call_output"]:
+                    continue
+                if event == "message" and payload.get("role") == "user":
+                    if _message_text(payload.get("content"), "user", None, []):
+                        users += 1
+                        # 大型工具回合的字节数远高于普通对话，仍然至少读完一个回合。
+                        if users >= turns or origin - start >= 2 * 1024 * 1024:
+                            boundary = index
+            elif kind != "compacted":
+                continue
+            rows.append(obj)
+        if boundary >= 0:
+            end = start + len("\n".join(lines[:boundary]).encode("utf-8"))
+            if boundary:
+                end += 1
+            break
+        end = start
+    return [_parse_session_rows(rows[::-1]), end]
 
 
 def load_session_messages(path):
-    if path is None or path == "" or not os.path.isfile(path):
-        return []
-    size = os.path.getsize(path)
-    if size <= 0:
-        return []
-    window = 2 * 1024 * 1024
-    messages = []
-    while True:
-        text = read_tail_text(path, window)
-        messages = parse_session_messages(text)
-        if len(messages) >= 55 or window >= size or window >= 16 * 1024 * 1024:
-            break
-        window = window * 2
-    if len(messages) > 80:
-        messages = messages[len(messages) - 80:]
-    return messages
+    return load_session_page(path)[0]
 
 
 class FileTreeModel:
@@ -767,6 +1188,10 @@ def _command_text(value):
 
 def _change_paths_from(changes):
     paths = []
+    if isinstance(changes, dict):
+        for path in changes:
+            paths.append(str(path))
+        return paths
     if not isinstance(changes, list):
         return paths
     for change in changes:
@@ -797,8 +1222,9 @@ def _last_output_line(text):
 def _tool_status_text(item):
     itype = str(item.get("type", ""))
     if itype == "commandExecution":
-        command = collapse_text(
-            _strip_ansi_text(_command_text(item.get("command", ""))), 72)
+        command = collapse_text(_item_command(item), 0)
+        if len(command) > 72:
+            command = command[:71] + "…"
         if command != "":
             return "正在执行命令：" + command
         return "正在执行命令…"
@@ -1171,7 +1597,8 @@ class CodexClient:
             "turn_status": "",
             "turn_done": False,
             "tools": [],
-            "reasoning_text": "",
+            "activity": {"steps": []},
+            "activity_index": {},
             "plan_text": "",
             "status": "starting",
             "status_text": "正在启动 Codex…",
@@ -1305,7 +1732,7 @@ class CodexClient:
 
     def _run_has_text(self, run):
         for item in run.get("live_items", []):
-            if str(item.get("text", "")).strip() != "":
+            if item.get("kind") != "progress" and str(item.get("text", "")).strip() != "":
                 return True
         return False
 
@@ -1324,12 +1751,7 @@ class CodexClient:
             run["status_detail"] = ""
         else:
             run["status"] = "thinking"
-            snippet = collapse_text(
-                _strip_ansi_text(str(run.get("reasoning_text", ""))), 48)
-            if snippet != "":
-                run["status_text"] = "正在思考：" + snippet
-            else:
-                run["status_text"] = "正在思考…"
+            run["status_text"] = "正在思考…"
             run["status_detail"] = ""
 
     def _find_tool_index(self, run, item_id):
@@ -1449,7 +1871,11 @@ class CodexClient:
     def _ensure_live_item(self, run, item_id):
         iid = str(item_id)
         if iid == "":
-            iid = "stream"
+            # 没有 ID 的连续消息按顺序接收，同一条消息的增量和完成通知共用一个条目。
+            items = run["live_items"]
+            if len(items) > 0 and not items[-1]["done"]:
+                return items[-1]["id"]
+            iid = "msg-" + str(len(items))
         idx = run["live_index"].get(iid, -1)
         if idx < 0:
             idx = len(run["live_items"])
@@ -1457,14 +1883,55 @@ class CodexClient:
             run["live_items"].append({"id": iid, "text": "", "done": False})
         return iid
 
+    def _track_activity(self, run, item):
+        kind = item.get("type", "")
+        iid = str(item.get("id", ""))
+        if kind == "agentMessage":
+            if item.get("phase", "") != "commentary":
+                return
+            iid = self._ensure_live_item(run, iid)
+            step = run["live_items"][run["live_index"][iid]]
+            if step.get("kind", "") != "progress":
+                step["kind"] = "progress"
+                run["activity"]["steps"].append(step)
+            return
+        if kind == "reasoning":
+            step = self._summary_step(run, iid)
+            text = _summary_text(item.get("summary", []))
+            if text != "":
+                step["text"] = text
+            return
+        update = _tool_step(item)
+        if update is None:
+            return
+        step = run["activity_index"].get(iid, None)
+        if step is None or iid == "":
+            run["activity_index"][iid] = update
+            run["activity"]["steps"].append(update)
+        else:
+            for key in update:
+                step[key] = update[key]
+
+    def _summary_step(self, run, iid):
+        step = run["activity_index"].get(iid, None)
+        if step is None:
+            step = {"kind": "summary", "text": ""}
+            run["activity_index"][iid] = step
+            run["activity"]["steps"].append(step)
+        return step
+
     def _apply_item_started(self, run, item):
+        self._track_activity(run, item)
         itype = str(item.get("type", ""))
         iid = str(item.get("id", ""))
         if itype == "agentMessage":
-            self._ensure_live_item(run, iid)
-            run["status"] = "replying"
-            run["status_text"] = "正在生成回复…"
-            run["status_detail"] = ""
+            iid = self._ensure_live_item(run, iid)
+            if run["live_items"][run["live_index"][iid]].get("kind") == "progress":
+                self._refresh_run_status(run)
+            else:
+                run["status"] = "replying"
+                run["status_text"] = "正在生成回复…"
+                run["status_detail"] = ""
         elif itype == "reasoning":
             run["status"] = "thinking"
             run["status_text"] = "正在思考…"
@@ -1481,40 +1948,22 @@ class CodexClient:
                 run["status_detail"] = str(tool.get("detail", ""))
 
     def _apply_item_completed(self, run, item):
+        self._track_activity(run, item)
         itype = str(item.get("type", ""))
         iid = str(item.get("id", ""))
         if itype == "agentMessage":
-            text = str(item.get("text", ""))
-            if iid == "":
-                iid = "msg-" + str(len(run.get("messages", [])))
-            idx = run["live_index"].get(iid, -1)
-            if text == "" and idx >= 0:
-                text = str(run["live_items"][idx].get("text", ""))
-            if idx < 0:
-                idx = len(run["live_items"])
-                run["live_index"][iid] = idx
-                run["live_items"].append({"id": iid, "text": text, "done": True})
-            else:
-                run["live_items"][idx]["text"] = text
-                run["live_items"][idx]["done"] = True
+            iid = self._ensure_live_item(run, iid)
+            live = run["live_items"][run["live_index"][iid]]
+            text = str(item.get("text", "") or live["text"])
+            live["text"] = text
+            live["done"] = True
             seen = run.get("seen_final", {})
-            if text.strip() != "" and not seen.get(iid, False):
+            if live.get("kind") != "progress" and text.strip() != "" and not seen.get(iid, False):
                 seen[iid] = True
                 run["seen_final"] = seen
                 run["messages"].append(text)
-            if len(run.get("tools", [])) == 0:
-                run["status"] = "thinking"
-                run["status_text"] = "正在思考…"
-                run["status_detail"] = ""
+            self._refresh_run_status(run)
         elif itype == "reasoning":
-            summary = item.get("summary", None)
-            if isinstance(summary, list) and len(summary) > 0:
-                parts = []
-                for part in summary:
-                    if str(part).strip() != "":
-                        parts.append(str(part))
-                if len(parts) > 0:
-                    run["reasoning_text"] = "\n".join(parts)
             if len(run.get("tools", [])) == 0:
                 self._refresh_run_status(run)
         else:
@@ -1535,6 +1984,7 @@ class CodexClient:
                 if tid != "":
                     run["thread_id"] = tid
         elif method == "turn/started":
+            run["turn_started"] = time.time()
             turn = params.get("turn", None)
             if isinstance(turn, dict):
                 tid = str(turn.get("id", ""))
@@ -1549,14 +1999,9 @@ class CodexClient:
                 self._apply_item_started(run, item)
         elif method == "item/agentMessage/delta":
             iid = self._ensure_live_item(run, params.get("itemId", ""))
-            delta = str(params.get("delta", ""))
-            idx = run["live_index"].get(iid, -1)
-            if idx >= 0 and delta != "":
-                run["live_items"][idx]["text"] = (
-                    run["live_items"][idx]["text"] + delta)
-            run["status"] = "replying"
-            run["status_text"] = "正在生成回复…"
-            run["status_detail"] = ""
+            live = run["live_items"][run["live_index"][iid]]
+            live["text"] += str(params.get("delta", ""))
+            self._refresh_run_status(run)
         elif method == "item/commandExecution/outputDelta":
             self._apply_tool_output(run, params.get("itemId", ""),
                                     "commandExecution",
@@ -1573,30 +2018,14 @@ class CodexClient:
         elif method == "item/plan/delta":
             self._apply_plan_delta(run, params.get("itemId", ""),
                                    params.get("delta", ""))
-        elif method == "item/reasoning/summaryPartAdded":
-            if (len(run.get("tools", [])) == 0 and
-                    not self._run_has_text(run)):
-                run["status"] = "thinking"
-                run["status_text"] = "正在思考…"
-                run["status_detail"] = ""
-        elif (method == "item/reasoning/summaryTextDelta" or
-              method == "item/reasoning/textDelta"):
-            delta = str(params.get("delta", ""))
-            if delta != "":
-                text = run.get("reasoning_text", "") + delta
-                if len(text) > 1200:
-                    text = text[len(text) - 1200:]
-                run["reasoning_text"] = text
-                if (len(run.get("tools", [])) == 0 and
-                        not self._run_has_text(run)):
-                    snippet = collapse_text(
-                        _strip_ansi_text(text), 48)
-                    run["status"] = "thinking"
-                    if snippet != "":
-                        run["status_text"] = "正在思考：" + snippet
-                    else:
-                        run["status_text"] = "正在思考…"
-                    run["status_detail"] = ""
+        elif method in ["item/reasoning/summaryPartAdded", "item/reasoning/summaryTextDelta"]:
+            step = self._summary_step(run, str(params.get("itemId", "")))
+            if method == "item/reasoning/summaryPartAdded":
+                if step["text"] != "":
+                    step["text"] += "\n"
+            else:
+                step["text"] += str(params.get("delta", ""))
+            self._refresh_run_status(run)
         elif method == "item/completed":
             item = params.get("item", None)
             if isinstance(item, dict):
@@ -1618,6 +2047,7 @@ class CodexClient:
             if msg != "":
                 if will_retry:
                     self._append_warning(run, msg)
+                    run["status"] = "retrying"
                     run["status_text"] = "连接异常，正在重试…"
                     run["status_detail"] = ""
                 else:
@@ -1636,6 +2066,7 @@ class CodexClient:
         elif method == "turn/completed":
             turn = params.get("turn", None)
             if isinstance(turn, dict):
+                run["activity"]["duration_ms"] = _duration_ms(turn)
                 tid = str(turn.get("id", ""))
                 if tid != "":
                     run["turn_id"] = tid
@@ -2030,6 +2461,9 @@ class CodexClient:
         self._complete_run(run, code)
 
     def _complete_run(self, run, code):
+        if run["activity"].get("duration_ms") is None:
+            start = run.get("turn_started", run["started"])
+            run["activity"]["duration_ms"] = max(0, int((time.time() - start) * 1000))
         cancelled = run.get("cancelled", False)
         if cancelled:
             run["exit_code"] = -1

@@ -12,6 +12,7 @@ from ctypes import wintypes
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -40,6 +41,14 @@ WINDOW_W = 1080
 WINDOW_H = 760
 
 EXPECTED_ASSET_FILES = {
+    "images/activity_command.svg",
+    "images/activity_files.svg",
+    "images/activity_image.svg",
+    "images/activity_search.svg",
+    "images/activity_compact.svg",
+    "images/activity_tool.svg",
+    "images/activity_down.svg",
+    "images/activity_right.svg",
     "images/agentclient.ico",
     "images/app_icon.png",
     "images/bg_avatar_me.png",
@@ -62,11 +71,15 @@ EXPECTED_ASSET_FILES = {
     "layouts/chat_row.xml",
     "layouts/file_tree_row.xml",
     "layouts/main.xml",
+    "layouts/project_confirm.xml",
+    "layouts/project_menu.xml",
+    "layouts/project_row.xml",
 }
 
 PRIMARY = (46, 124, 246)
 LIST_BG = (230, 230, 232)
-CHAT_BG = (250, 250, 250)
+CHAT_BG = (255, 255, 255)
+USER_BG = (241, 242, 243)
 TEXT_DARK = (25, 25, 26)
 TEXT_MUTED = (159, 159, 166)
 TREE_SELECTED = (219, 234, 254)
@@ -284,14 +297,14 @@ def capture_client(hwnd):
     return full.crop((dx, dy, dx + width, dy + height)), width, height
 
 
-def find_window(pid, timeout=10.0):
+def find_window(pid, timeout=10.0, exclude=None):
     found = []
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def callback(hwnd, _lparam):
         proc = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc))
-        if proc.value == pid and user32.IsWindowVisible(hwnd):
+        if proc.value == pid and hwnd != exclude and user32.IsWindowVisible(hwnd):
             found.append(hwnd)
             return False
         return True
@@ -312,22 +325,15 @@ def focus_window(hwnd):
     wait_update(0.15)
 
 
-def post_click(hwnd, x, y):
-    x = int(x)
-    y = int(y)
-    lparam = (y << 16) | (x & 0xFFFF)
-    user32.PostMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.02)
-    user32.PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
-    time.sleep(0.03)
-    user32.PostMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
-    wait_update()
-
-
 def click_design(hwnd, x, y, scale=True):
     if scale:
         x, y = sp(x, y)
-    post_click(hwnd, x, y)
+    lparam = (int(y) << 16) | (int(x) & 0xFFFF)
+    # 离屏窗口没有真实指针。同步发送点击，避免异步队列中穿插鼠标离开事件。
+    user32.SendMessageW(hwnd, WM_MOUSEMOVE, 0, lparam)
+    user32.SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lparam)
+    user32.SendMessageW(hwnd, WM_LBUTTONUP, 0, lparam)
+    wait_update()
 
 
 def type_text(hwnd, text):
@@ -560,7 +566,6 @@ def check_assets_and_contract():
     tree_row_xml = read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml"))
     main_py = read_text(os.path.join(PROJECT, "src", "main.py"))
     codex_py = read_text(os.path.join(PROJECT, "src", "codex_data.py"))
-    markdown_py = read_text(os.path.join(PROJECT, "src", "markdown_view.py"))
 
     check("ListView id=\"chatList\"" in main_xml and
           "TreeView id=\"fileTree\"" in main_xml and
@@ -570,10 +575,15 @@ def check_assets_and_contract():
     check("row_height=\"20\"" in tree_decl and "pad_x=\"8\"" in tree_decl and
           "indent=\"6\"" in tree_decl and "font_size=\"12\"" in tree_decl,
           "文件树行高 20、左右 padding 8、缩进 6")
-    check("id=\"projectSwitch\"" in main_xml and
+    check("id=\"projectName\"" in main_xml and
+          "id=\"projectSwitch\"" in main_xml and 'text="切换项目"' in main_xml and
           "icon=\"chevron-down\"" in main_xml and
           "visible=\"false\"" in main_xml.split("id=\"projectSwitch\"", 1)[1].split("/>", 1)[0],
-          "文件模式顶部有默认隐藏的项目切换按钮")
+          "文件模式顶部独立显示当前项目名与切换按钮")
+    check('id="projectAdd"' in main_xml and
+          'icon="images/icon_plus.svg"' in main_xml.split('id="projectAdd"', 1)[1].split('/>', 1)[0]
+          and "os.filedialog.folder(" in main_py and "self.win.drop =" in main_py,
+          "文件模式加号选择目录，主窗口支持拖入文件夹")
     check(main_xml.index("id=\"navFile\"") <
           main_xml.index("id=\"navChat\"") <
           main_xml.index("id=\"navModel\""),
@@ -620,11 +630,10 @@ def check_assets_and_contract():
           "代码编辑器始终铺满右侧预览区并保持 1 倍字号")
     check("_copy_pill_rect" not in main_py and "复制按钮" not in main_py,
           "选中文字后不显示浮动复制按钮")
-    check("SELECTION_PAD = 3" in main_py and
-          "rects[0][1] - SELECTION_PAD" in main_py and
-          "rects[0][3] + SELECTION_PAD" in main_py and
-          "cursor = \"text\"" in main_py,
-          "选区上下有留白，可选区域使用编辑型光标")
+    check("self.chat_preview.selectable = True" in main_py and
+          "self.chat_preview.selection_color = SELECTION_BG" in main_py and
+          "clipboardInput" not in main_xml and "def _selection_rects" not in main_py,
+          "聊天选区与复制由原生 MarkdownPreview 管理")
     check("self.code_editor.background = \"transparent\"" in main_py and
           "self.code_editor.border_width = 0" in main_py,
           "代码编辑器本体透明无边框，由主题底色铺满")
@@ -693,14 +702,12 @@ def check_assets_and_contract():
           "def _poll_model_test" not in main_py and
           "self.codex.poll_run(" not in main_py,
           "界面通过 process 事件回调实时更新，不使用 100ms/250ms 定时轮询")
-    check("def add_markdown" in markdown_py and
-          "def parse_inline" in markdown_py and
-          "markdown_view.add_markdown(model, text, md_x, y, md_w)" in main_py and
-          main_py.count("markdown_view.add_markdown(") >= 2 and
-          "bg_avatar_file" not in main_py and
-          "blocks = model.get(\"blocks\", [])" in main_py and
-          "seg[0] + 0.7" in main_py,
-          "用户消息保持气泡，AI 回复无气泡直接 Markdown 渲染（标题/列表/代码块/引用/表格/行内样式）")
+    check(main_py.count("ui.markdown_preview(") == 1 and
+          "self.chat_preview = ui.markdown_preview(" in main_py and
+          "def _chat_document" in main_py and '"custom_formats"' in main_py and
+          "_md_views" not in main_py and "_md_scratch" not in main_py and
+          "def paint_chat" not in main_py and "def _chat_scrollbar" not in main_py,
+          "整份对话共用一个 MarkdownPreview，消息样式由自定义块定义")
 
     ignore = read_text(os.path.join(ROOT, ".gitignore"))
     check(".tmp/" in ignore and ".tmp_*/" in ignore and ".tmp_*" in ignore,
@@ -799,7 +806,7 @@ def prepare_fixture():
         os.makedirs(folder, exist_ok=True)
 
     beta_messages = []
-    for index in range(1, 11):
+    for index in range(1, 47):
         beta_messages.append((
             "user",
             "BETA_%02d 请检查 %s 模块的构建、日志与异常处理，确保输出稳定。" %
@@ -808,10 +815,12 @@ def prepare_fixture():
             "assistant",
             "BETA_REPLY_%02d 已检查模块并给出重构建议，包含长文本换行测试：" %
             index + "detail-" * 8))
+    beta_messages[1] = ("assistant", beta_messages[1][1] +
+                        '\n\n:codex-file-citation{path="C:/示例/研究院（修订版）.pptx"\\\npurpose="output"}')
     beta_messages.append(("user", "BETA_COPY_MARKER 最终确认"))
     beta_messages.append(("assistant", "BETA_FINAL_REPLY 已经完成全部检查。"))
-    alpha_messages = [
-        ("user", "ALPHA_COPY_MARKER 检查 alpha 的构建脚本"),
+    build_messages = [
+        ("user", "**ALPHA_COPY_MARKER** 检查 `alpha` 的构建脚本"),
         ("assistant",
          "## ALPHA_REPLY 构建脚本正常。\n\n"
          "**重点**：`npm run build` 已经通过。\n\n"
@@ -830,16 +839,40 @@ def prepare_fixture():
     write_jsonl(beta_rollout, rollout_rows(
         "sess-beta", beta, "2026-12-27T11:00:00Z", beta_messages))
     write_jsonl(alpha_rollout, rollout_rows(
-        "sess-alpha", alpha, "2026-12-27T10:00:00Z", alpha_messages))
+        "sess-alpha", alpha, "2026-12-27T10:00:00Z",
+        [("user", "ONLY_IN_ALPHA"), ("assistant", "ALPHA_HISTORY_OK")]))
+    build_rows = rollout_rows("sess-build", beta, "2026-12-27T09:00:00Z", build_messages)
+    build_rows[-1]["payload"]["phase"] = "final_answer"
+    build_rows[-1:-1] = [
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+         "phase": "commentary", "content": [{"type": "output_text", "text": "检查构建流程"}]}},
+        {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec"}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "command": ["pwsh", "-Command", "Get-Content README.md"],
+            "duration": {"secs": 2, "nanos": 0}}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "command": ["pwsh", "-Command", "git status"]}}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "ImageView", "path": os.path.join(ASSETS, "images", "app_icon.png")}}},
+        {"type": "response_item", "payload": {"type": "reasoning",
+         "summary": [{"type": "summary_text", "text": "构建摘要"}]}},
+    ]
+    build_rows.append({"type": "event_msg",
+                       "payload": {"type": "task_complete", "duration_ms": 187000}})
+    write_jsonl(os.path.join(date_dir, "rollout-2026-12-27T09-00-00-sess-build.jsonl"),
+                build_rows)
     write_jsonl(os.path.join(codex_home, "session_index.jsonl"), [
         {"id": "sess-beta", "thread_name": "Beta 项目会话",
          "updated_at": "2026-12-27T11:00:00Z"},
         {"id": "sess-alpha", "thread_name": "Alpha 项目会话",
          "updated_at": "2026-12-27T10:00:00Z"},
+        {"id": "sess-build", "thread_name": "Alpha 模块构建",
+         "updated_at": "2026-12-27T09:00:00Z"},
     ])
     write_jsonl(os.path.join(codex_home, "history.jsonl"), [
         {"session_id": "sess-beta", "text": "帮我重构 beta 的入口"},
-        {"session_id": "sess-alpha", "text": "检查 alpha 的构建脚本"},
+        {"session_id": "sess-alpha", "text": "ONLY_IN_ALPHA"},
+        {"session_id": "sess-build", "text": "检查 alpha 的构建脚本"},
     ])
 
     main_py_lines = [
@@ -1036,6 +1069,13 @@ while True:
                 break
         continue
     answer = "OK" if "Reply with exactly OK." in prompt else "FAKE_CODEX_REPLY_OK"
+    if "FAKE_STREAM_PROMPT" in prompt:
+        emit({"jsonrpc": "2.0", "method": "item/started",
+              "params": {"item": {"id": "c1", "type": "agentMessage", "phase": "commentary"}}})
+        emit({"jsonrpc": "2.0", "method": "item/completed",
+              "params": {"item": {"id": "c1", "type": "agentMessage", "text": "STREAM_PROGRESS"}}})
+        emit({"jsonrpc": "2.0", "method": "item/reasoning/summaryTextDelta",
+              "params": {"itemId": "r1", "delta": "STREAM_SUMMARY"}})
     first = answer
     rest = ""
     if "FAKE_STREAM_PROMPT" in prompt and len(answer) > 2:
@@ -1060,7 +1100,7 @@ while True:
         emit({"jsonrpc": "2.0", "method": "item/completed",
               "params": {"item": {"id": "i2", "type": "agentMessage", "text": "world"}}})
     emit({"jsonrpc": "2.0", "method": "turn/completed",
-          "params": {"turn": {"id": turn_id, "status": "completed", "items": []}}})
+          "params": {"turn": {"id": turn_id, "status": "completed", "durationMs": 65000, "items": []}}})
 sys.exit(0)
 ''')
     codex_cmd = os.path.join(fakebin, "codex.cmd")
@@ -1322,10 +1362,10 @@ def check_initial_chat(hwnd):
     check(settings_cx is not None and abs(settings_cx - s(30)) <= 2.5 * SCALE,
           "设置图标水平居中")
 
-    soft_bubbles = count_color(image, rect(317, 80, 1076, 596),
-                               (184, 215, 255), 24)
-    check(soft_bubbles > 100,
-          "聊天区加载真实 Codex 会话：用户消息为蓝色气泡，AI 回复无气泡")
+    user_background = count_color(image, rect(1016, 80, 1035, 596),
+                                  USER_BG, 3)
+    check(user_background > 100,
+          "聊天区用户消息右对齐，圆角背景延伸至正文区右侧")
     check(count_predicate(image, rect(12, 42, 48, 78),
                           lambda r, g, b: max(r, g, b) - min(r, g, b) > 20) > 100,
           "左上角品牌 logo 已加载")
@@ -1344,30 +1384,103 @@ def check_chat_interactions(hwnd):
     check(pixel_diff_count(before, second, rect(317, 80, 1076, 596)) > 120,
           "切换会话后聊天正文同步更新")
 
-    click_design(hwnd, 700, 150)
+    drag_select(hwnd, 600, 114, 620, 212)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    part = read_clipboard()
+    check(part is not None and "ALPHA_COPY_MARKER" in part and
+          "ALPHA_REPLY" in part and "重点" not in part and ":::" not in part,
+          "一次拖选可以跨过用户消息和 AI 回复，复制时仅包含选中的正文")
+
+    click_design(hwnd, 500, 200)
     wait_update(0.15)
     key_combo(hwnd, VK_CONTROL, VK_A)
     selected = capture_client(hwnd)[0]
     check(pixel_diff_count(second, selected, rect(317, 80, 1076, 596)) > 80,
-          "聊天正文 Ctrl+A 显示蓝色选区")
+          "聊天区 Ctrl+A 显示整段会话选区")
     key_combo(hwnd, VK_CONTROL, VK_C)
     text = read_clipboard()
     check(text is not None and "ALPHA_COPY_MARKER" in text and
-          "ALPHA_REPLY" in text,
-          "聊天正文 Ctrl+C 可复制完整选中文本")
+          "ALPHA_REPLY" in text and ":::" not in text,
+          "Ctrl+C 复制双方正文，隐藏自定义块标记")
     check(text is not None and "**" not in text and "`" not in text and
           "##" not in text and "```" not in text and
           "重点：npm run build 已经通过。" in text and
           "• 检查依赖" in text and
           "{\"ok\": true}" in text and
           "引用说明" in text and
-          "列A  │  列B" in text and
-          "值1  │  值2" in text,
+          "列A" in text and "列B" in text and
+          "值1" in text and "值2" in text,
           "AI 回复按 Markdown 直接渲染：标题/粗体/行内代码/列表/代码块/引用/表格标记已转换")
+    table_border_pixels = count_predicate(
+        selected, rect(317, 80, 1076, 596),
+        lambda r, g, b: abs(r - 184) <= 8 and abs(g - 186) <= 8 and
+        abs(b - 194) <= 8)
+    check(table_border_pixels > 150,
+          "AI 回复中的表格按完整网格绘制（边框与表头底色）")
+    # 单个预览中的用户块收紧到实际行宽，右侧不保留头像或尖角。
+    soft = USER_BG
+    check(color_near(second, sp(1052, 116), soft, 3) and
+          color_near(second, sp(1054, 99), CHAT_BG, 3) and
+          color_near(second, sp(1060, 115), CHAT_BG, 3) and
+          color_near(second, sp(480, 115), CHAT_BG, 3),
+          "用户消息为靠右的圆角矩形，背景按短消息宽度收紧且没有尖角")
+    click_design(hwnd, 900, 116)
+    wait_update(0.15)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    user_text = read_clipboard()
+    check(user_text == text and "alpha" in user_text and
+          "**" not in user_text and "`" not in user_text,
+          "从用户消息全选也能复制整段会话，粗体和行内代码保留正文")
+    check("用时 3 分 7 秒" in text and "构建摘要" not in text and
+          "检查构建流程" not in text and "agentclient:" not in text,
+          "历史会话默认收起思考过程，正文与耗时仍可见")
+    click_design(hwnd, 380, 174)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    expanded = read_clipboard()
+    check("检查构建流程" in expanded and "运行 2 条命令" in expanded and
+          "构建摘要" in expanded and "ALPHA_REPLY" in expanded,
+          "点击耗时展开进度、操作统计和摘要")
+    check("已查看 1 张图像" in expanded and "Get-Content" not in expanded and
+          "app_icon.png" not in expanded, "命令与图像分组默认收起")
+    click_design(hwnd, 385, 251)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    commands = read_clipboard()
+    check("已在 2s 内运行 Get-Content README.md" in commands and "git status" in commands and
+          "app_icon.png" not in commands, "命令单独展开并显示执行用时")
+    click_design(hwnd, 385, 251)
+    click_design(hwnd, 385, 288)
+    gallery = capture_client(hwnd)[0]
+    check(count_predicate(gallery, rect(350, 308, 485, 410),
+                          lambda r, g, b: b > r + 100 and b > g + 30) > 500,
+          "图像组展开后渲染本地图片的真实缩略图")
+    click_design(hwnd, 405, 350)
+    photo = capture_client(hwnd)[0]
+    check(not color_near(photo, sp(65, 164), PRIMARY, 8) and
+          pixel_diff_count(photo, gallery, rect(320, 88, 1040, 580)) > 10000,
+          "点击缩略图进入大图预览")
+    send_wheel(hwnd, 540, 387, 120)
+    wait_update()
+    zoomed = capture_client(hwnd)[0]
+    check(pixel_diff_count(photo, zoomed, rect(330, 150, 750, 650)) > 100,
+          "预览支持滚轮缩放")
+    press_key(hwnd, 0x1B)
+    restored_gallery = capture_client(hwnd)[0]
+    check(color_near(restored_gallery, sp(65, 164), PRIMARY, 8) and
+          pixel_diff_count(restored_gallery, gallery, rect(318, 80, 1050, 590)) < 200,
+          "Esc 关闭图片并保留会话位置及展开状态")
+    click_design(hwnd, 380, 174)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    check(read_clipboard() == text, "再次点击收起，复制时不带隐藏内容")
 
     click_design(hwnd, 150, 108)
-    wait_update(2.0)  # 等复制成功的 Toast 自动消失，避免干扰滚动前后比较
+    wait_update(0.35)
     beta_img = capture_client(hwnd)[0]
+    check(pixel_diff_count(before, beta_img, rect(317, 80, 1060, 596)) < 200,
+          "首次打开长会话和重新切回时都定位到末尾")
     send_wheel(hwnd, 700, 300, 120)
     scrolled = capture_client(hwnd)[0]
     check(pixel_diff_count(beta_img, scrolled, rect(317, 80, 1076, 596)) > 80,
@@ -1376,6 +1489,51 @@ def check_chat_interactions(hwnd):
     restored = capture_client(hwnd)[0]
     check(pixel_diff_count(beta_img, restored, rect(317, 80, 1076, 596)) < 200,
           "滚轮向下可回到聊天底部")
+
+    click_design(hwnd, 650, 368)
+    for expected in (20, 40, 47):
+        if expected == 40:
+            send_wheel(hwnd, 700, 300, 120 * 150)
+        elif expected == 47:
+            press_key(hwnd, 0x24)
+        wait_update(0.5)
+        key_combo(hwnd, VK_CONTROL, VK_A)
+        key_combo(hwnd, VK_CONTROL, VK_C)
+        history = read_clipboard() or ""
+        press_key(hwnd, 0x1B)
+        check(history.count("BETA_REPLY_") == expected - 1 and
+              history.count("BETA_FINAL_REPLY") == 1,
+              "上翻按需增补历史，已载入 %d 轮" % expected)
+    check(all(history.count("BETA_REPLY_%02d " % n) == 1 for n in range(1, 47)),
+          "历史回溯到首轮，无重复或遗漏")
+    check("研究院（修订版）.pptx" in history and "打开" in history and
+          ":codex-file-citation" not in history and "C:/示例/" not in history,
+          "输出文件以文件名和打开按钮呈现，复制时隐藏协议与路径")
+    press_key(hwnd, 0x23)
+    wait_update()
+
+    wr = window_rect(hwnd)
+    w, h = wr[2] - wr[0], wr[3] - wr[1]
+    # 加宽 320 后正文整体平移 160，用户消息右边缘仍在居中的正文区内。
+    user32.SetWindowPos(hwnd, 0, wr[0], wr[1], w + s(320), h,
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+
+    def wide_chat_centered():
+        image = capture_client(hwnd)[0]
+        return (count_color(image, rect(1200, 80, 1220, 596), soft, 3) > 100 and
+                count_color(image, rect(1226, 80, 1375, 596), soft, 3) < 10)
+
+    wait_for(wide_chat_centered, "宽窗口中聊天正文居中且不超过 736", timeout=3.0)
+    # 窗口收窄时消息会重新折行，末条短消息应仍留在输入框上方并靠右。
+    user32.SetWindowPos(hwnd, 0, wr[0], wr[1], w - s(140), h - s(60),
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_for(lambda: count_color(capture_client(hwnd)[0], rect(860, 424, 916, 490),
+                                 soft, 3) > 120,
+             "窗口收窄后末条用户消息仍在视口底部靠右显示", timeout=3.0)
+    user32.SetWindowPos(hwnd, 0, wr[0], wr[1], w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_for(lambda: pixel_diff_count(beta_img, capture_client(hwnd)[0],
+                                      rect(317, 80, 1060, 596)) < 200,
+             "恢复原窗口大小后会话仍然贴底", timeout=3.0)
 
     click_design(hwnd, 150, 55)
     type_text(hwnd, "Alpha")
@@ -1388,15 +1546,16 @@ def check_chat_interactions(hwnd):
     click_design(hwnd, 150, 55)
     key_combo(hwnd, VK_CONTROL, VK_A)
     press_key(hwnd, VK_BACK)
-    cleared = capture_client(hwnd)[0]
-    check(color_near(cleared, sp(65, 108), PRIMARY, 8),
-          "清空搜索后恢复两行会话及当前选中态")
+    wait_for(lambda: color_near(capture_client(hwnd)[0], sp(65, 108), PRIMARY, 8),
+             "清空搜索后恢复两行会话及当前选中态", timeout=3.0)
+
+    def no_session_selected():
+        fresh = capture_client(hwnd)[0]
+        return (color_near(fresh, sp(65, 108), LIST_BG, 15) and
+                color_near(fresh, sp(65, 164), LIST_BG, 15))
 
     click_design(hwnd, 290, 56)
-    fresh = capture_client(hwnd)[0]
-    check(not color_near(fresh, sp(65, 108), PRIMARY, 15) and
-          not color_near(fresh, sp(65, 164), PRIMARY, 15),
-          "点击加号新建 Codex 会话，列表取消选中")
+    wait_for(no_session_selected, "点击加号新建 Codex 会话，列表取消选中", timeout=3.0)
     click_design(hwnd, 150, 108)
 
     click_design(hwnd, 346, 727)
@@ -1651,6 +1810,13 @@ def check_codex_chat(hwnd, fixture):
           pixel_diff_count(before_send, after_send,
                            rect(317, 80, 1076, 596)) > 80,
           "Codex 回复完成后聊天区显示最终完整消息")
+    click_design(hwnd, 640, 540)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    finished = read_clipboard()
+    check("用时 1 分 5 秒" in finished and "FAKE_CODEX_REPLY_OK" in finished and
+          "STREAM_PROGRESS" not in finished and "STREAM_SUMMARY" not in finished,
+          "实时回合在历史尚未写入时保留耗时，进度与思考摘要默认收起")
 
     click_design(hwnd, 290, 56)
     wait_update(0.2)
@@ -1700,7 +1866,7 @@ def check_codex_chat(hwnd, fixture):
         for name in files:
             if name.startswith("rollout-") and name.endswith(".jsonl"):
                 rollouts.append(name)
-    check(len(rollouts) == 2, "fake 运行不会污染会话列表，仍只保留 2 个会话")
+    check(len(rollouts) == 3, "fake 运行不会污染会话列表，仍只保留 2 个项目的 3 个会话")
     check(runs_are_clean(fixture),
           "运行结束/停止后临时 runs 目录已清理")
 
@@ -1722,30 +1888,60 @@ def check_files_and_editor(hwnd, fixture):
     check(count_predicate(initial, rect(10, 139, 50, 184), neutral) >= 20 and
           not neutral(*initial.getpixel(sp(30, 160))),
           "离开会话页后会话图标恢复空心中性灰")
-    check(count_predicate(initial, rect(278, 42, 310, 74), dark) < 8,
-          "文件模式隐藏会话列表的加号栏")
-    check(count_predicate(initial, rect(82, 47, 101, 66), dark) < 8,
-          "文件模式隐藏会话列表的搜索图标")
-    check(color_near(initial, sp(75, 55), (216, 217, 222), 12),
-          "文件模式顶部显示项目切换按钮")
+    check(count_predicate(initial, rect(73, 38, 137, 53), dark) > 10 and
+          count_predicate(initial, rect(73, 53, 137, 74), dark) > 10,
+          "文件模式顶部显示当前项目标签和项目名")
+    check(color_near(initial, sp(190, 55), (216, 217, 222), 12) and
+          count_predicate(initial, rect(190, 42, 260, 70), dark) > 15 and
+          count_predicate(initial, rect(280, 42, 305, 70), dark) > 10,
+          "切换项目按钮及其右侧加号可见")
     check(not color_near(initial, sp(65, 108), PRIMARY, 12),
           "文件模式不显示聊天列表选中底色")
     check(count_predicate(initial, rect(60, 80, 316, 190), dark) > 100,
           "文件目录树已在左侧渲染")
 
-    # 项目切换：beta -> alpha -> beta。
-    click_design(hwnd, 180, 55)
+    # 点击名称、取消选择和重复选择当前项目均不应重置目录。
+    tree_box = rect(60, 80, 316, 240)
+    click_design(hwnd, 95, 60)
+    check(pixel_diff_count(initial, capture_client(hwnd)[0], tree_box) < 80,
+          "点击当前项目名不切换目录")
+    click_design(hwnd, 260, 55)
+    menu = capture_client(hwnd)[0]
+    check(color_near(menu, sp(80, 100), (219, 234, 254), 12) and
+          color_near(menu, sp(80, 160), (255, 255, 255), 12) and
+          count_predicate(menu, rect(415, 84, 462, 108), blue) > 10 and
+          pixel_diff_count(initial, menu, rect(320, 36, 570, 73)) < 10,
+          "菜单高亮并标记当前项目，打开时右侧标题保持不变")
+    press_key(hwnd, 0x1B)
+    wait_update()
+    check(pixel_diff_count(initial, capture_client(hwnd)[0], tree_box) < 80,
+          "Esc 关闭项目菜单，保留当前项目")
+    click_design(hwnd, 260, 55)
+    click_design(hwnd, 160, 156)
     wait_update(0.22)
     alpha_image = capture_client(hwnd)[0]
-    check(pixel_diff_count(initial, alpha_image,
-                           rect(60, 80, 316, 240)) > 80,
-          "点击项目按钮切换到 alpha 根目录")
-    click_design(hwnd, 180, 55)
+    check(pixel_diff_count(initial, alpha_image, tree_box) > 80 and
+          pixel_diff_count(initial, alpha_image, rect(73, 53, 205, 74)) > 20,
+          "选中 alpha 后更新项目名和根目录")
+    click_design(hwnd, 30, 160)
+    alpha_chat = capture_client(hwnd)[0]
+    check(color_near(alpha_chat, sp(65, 108), PRIMARY, 8) and
+          count_predicate(alpha_chat, rect(75, 140, 305, 188), dark) < 5,
+          "切换项目后会话列表只显示 alpha 的一条记录")
+    click_design(hwnd, 620, 200)
+    key_combo(hwnd, VK_CONTROL, VK_A)
+    key_combo(hwnd, VK_CONTROL, VK_C)
+    transcript = read_clipboard() or ""
+    check("ALPHA_HISTORY_OK" in transcript and "BETA_" not in transcript,
+          "聊天正文同步打开 alpha 的会话历史")
+    click_design(hwnd, 30, 112)
+    click_design(hwnd, 260, 55)
+    click_design(hwnd, 160, 104)
     wait_update(0.22)
     beta_again = capture_client(hwnd)[0]
     check(pixel_diff_count(initial, beta_again,
                            rect(60, 80, 316, 240)) < 80,
-          "再次点击项目按钮循环切回 beta 根目录并重置预览")
+          "明确选择 beta 后切回原目录")
 
     # 展开 src，点击 main.py 打开 Python 预览。
     click_design(hwnd, 74, 130)
@@ -1783,6 +1979,14 @@ def check_files_and_editor(hwnd, fixture):
         lambda r, g, b: g > 60 and g > r + 20 and g > b + 20)
     check(blue_kw > 30 and red_str > 15 and green_comment > 20,
           "Python 预览显示 VS Code 风格关键字/字符串/注释高亮")
+
+    for x, y in [(620, 310), (165, 105)]:
+        click_design(hwnd, 260, 55)
+        click_design(hwnd, x, y)
+        kept = capture_client(hwnd)[0]
+        check(pixel_diff_count(main_image, kept, rect(60, 80, 316, 300)) < 80 and
+              pixel_diff_count(main_image, kept, rect(320, 80, 1058, 560)) < 80,
+              "点击菜单外部或重选当前项目保留目录展开状态和文件预览")
 
     # 点击目录名选中并折叠/展开，不切换右侧编辑器内容。
     click_design(hwnd, 130, 130)
@@ -1949,6 +2153,70 @@ def check_files_and_editor(hwnd, fixture):
           "不支持的格式以文本形式打开后可选中复制原始内容")
 
 
+def drop_folders(hwnd, paths):
+    # 向隔离的验收窗口投递资源管理器使用的宽字符 DROPFILES。
+    data = struct.pack("<IiiII", 20, 0, 0, 0, 1) + ("\0".join(paths) + "\0\0").encode("utf-16-le")
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    memory = kernel32.GlobalAlloc(0x42, len(data))
+    dest = kernel32.GlobalLock(memory)
+    if not dest:
+        kernel32.GlobalFree(memory)
+        fail("无法准备拖放数据")
+    ctypes.memmove(dest, data, len(data))
+    kernel32.GlobalUnlock(memory)
+    if not user32.PostMessageW(hwnd, 0x0233, memory, 0):
+        kernel32.GlobalFree(memory)
+        fail("无法投递 WM_DROPFILES")
+
+
+def check_project_drop(hwnd, pid, fixture):
+    folder = os.path.join(fixture["root"], "新增项目 目录")
+    os.makedirs(folder)
+    write_text(os.path.join(folder, "README.md"), "# New project")
+    prefs = os.path.join(fixture["data_dir"], "projects.json")
+    before = read_json(prefs)
+    click_design(hwnd, 30, 160)
+    click_design(hwnd, 150, 108)
+    click_design(hwnd, 510, 620)
+    type_text(hwnd, "draft-beta")
+    drop_folders(hwnd, [folder])
+    dialog = find_window(pid, timeout=3.0, exclude=hwnd)
+    check(dialog and not user32.IsWindowEnabled(hwnd) and read_json(prefs) == before,
+          "拖入文件夹先显示确认窗口，确认前不添加项目")
+    press_key(dialog, 0x1B)
+    wait_update()
+    check(user32.IsWindowEnabled(hwnd) and read_json(prefs) == before,
+          "取消拖放保持项目列表及当前目录不变")
+
+    drop_folders(hwnd, [folder, folder, os.path.join(folder, "README.md")])
+    dialog = find_window(pid, timeout=3.0, exclude=hwnd)
+    check(dialog is not None, "重新拖入文件夹可以再次确认")
+    _, _, height = client_geometry(dialog)
+    click_design(dialog, 444, height / SCALE - 36)
+    wait_update(0.35)
+    saved = read_json(prefs)
+    check(user32.IsWindowEnabled(hwnd) and saved["current"] == folder and saved["paths"] == [folder],
+          "确认后进入新项目，路径去重且忽略一起拖入的普通文件")
+    click_design(hwnd, 30, 160)
+    empty = capture_client(hwnd)[0]
+    check(color_near(empty, sp(65, 108), LIST_BG, 10) and
+          color_near(empty, sp(1020, 716), (237, 237, 237), 10) and
+          count_color(empty, rect(1016, 80, 1035, 596), USER_BG, 3) < 5,
+          "新项目无会话时不显示其他项目的历史或草稿")
+    click_design(hwnd, 30, 112)
+    click_design(hwnd, 220, 56)
+    click_design(hwnd, 150, 108)
+    click_design(hwnd, 30, 160)
+    restored = capture_client(hwnd)[0]
+    check(read_json(prefs)["current"] == fixture["beta"] and
+          read_json(prefs)["paths"] == [folder] and
+          color_near(restored, sp(65, 108), PRIMARY, 10) and
+          color_near(restored, sp(1020, 716), PRIMARY, 10),
+          "切回原项目时会话和草稿恢复，已添加目录保留")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="AgentClient 真实 exe 验收")
     parser.add_argument("--no-build", action="store_true",
@@ -2027,6 +2295,7 @@ def main():
         check_model_page(hwnd, fixture)
         check_codex_chat(hwnd, fixture)
         check_files_and_editor(hwnd, fixture)
+        check_project_drop(hwnd, proc.pid, fixture)
 
         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         wait_for(lambda: proc.poll() is not None,

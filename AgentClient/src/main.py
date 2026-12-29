@@ -7,7 +7,7 @@
 顶部、左侧栏以及右/下边缘不铺底色，露出亚克力模糊；内容面板保持不透明。
 右上角标题栏按钮使用 AiPy 原生 Button role，图标由系统图标字体提供。
 左侧导航与功能图标使用 SVG 矢量图，主题主色为蓝色；会话列表使用 ListView，
-文件目录使用 AiPy 原生 TreeView：顶部按钮切换不同项目根目录，目录节点不显示
+文件目录使用 AiPy 原生 TreeView：顶部显示当前项目并提供项目列表，目录节点不显示
 文件夹图标，点击目录只折叠/展开；点击文件在右侧直接用铺满预览区的代码编辑器
 展示正文（无标题/文件信息栏），文本类文件按后缀直接预览，不支持的格式提供
 “以文本形式打开 / 以十六进制形式打开”；聊天区与文件预览均支持滚轮滚动、
@@ -17,19 +17,21 @@
 import json
 import os
 import os.path
+import os.filedialog
+import threading
 import time
 
 import fs
 import ui
 import src.codex_data as codex_data
 import src.model_store as model_store
-import src.markdown_view as markdown_view
 
 
 DESIGN_W = 783
 DESIGN_H = 556
 WINDOW_W = 1080
 WINDOW_H = 760
+CHAT_CONTENT_MAX_WIDTH = 736
 UI_SCALE = 1.0
 
 
@@ -97,7 +99,9 @@ CHAT_BG = "#FAFAFA"
 PRIMARY = "#2E7CF6"
 PRIMARY_DARK = "#2468D8"
 PRIMARY_HOVER = "#2670E8"
-PRIMARY_SOFT = "#B8D7FF"
+CHAT_USER_BG = "#F1F2F3"
+CHAT_TEXT = "#202124"
+CHAT_HINT = "#898F94"
 CARD_BG = "#EEEEF0"
 TEXT_DARK = "#19191A"
 TEXT_BODY = "#161616"
@@ -107,11 +111,6 @@ SELECTED_TITLE = "#EAF3FF"
 SELECTED_SUB = "#C0DBFF"
 SELECTION_BG = "#662E7CF6"
 HOVER_BG = "#33A6A6A6"
-SCROLL_TRACK = "#14A6A6A6"
-SCROLL_THUMB = "#66A0A0A0"
-SCROLL_THUMB_HOVER = "#A6A0A0A0"
-SCROLL_THUMB_ACTIVE = "#CDA0A0A0"
-SELECTION_PAD = 3
 NAV_ACTIVE = PRIMARY
 NAV_ACTIVE_HOVER = "#4A8DF8"
 NAV_INACTIVE = "#34363A"
@@ -138,6 +137,56 @@ STAMP_SIZES = {
 
 MAX_TEXT_PREVIEW = 8 * 1024 * 1024
 MAX_HEX_PREVIEW = 64 * 1024
+
+
+def _history_worker(path, before, generation):
+    try:
+        messages, cursor = codex_data.load_session_page(path, before)
+        return ["history", generation, before, cursor, messages]
+    except Exception:
+        return ["history", generation, before, -1, []]
+
+
+def _preview_text(raw, truncated):
+    # 截断位置可能正好落在 UTF-8 码点内部，不能让整份预览因此回退到 Latin-1。
+    if truncated and len(raw) > 3:
+        end = len(raw)
+        while end > len(raw) - 4 and 128 <= raw[end - 1] < 192:
+            end = end - 1
+        lead = raw[end - 1]
+        count = len(raw) - end + 1
+        if ((194 <= lead <= 223 and count < 2) or
+                (224 <= lead <= 239 and count < 3) or
+                (240 <= lead <= 244 and count < 4)):
+            raw = raw[:end - 1]
+    return _sanitize_editor_text(codex_data.decode_bytes(raw))
+
+
+def _read_file_worker(path, generation, mode, supported, size):
+    """在后台完成读取、解码和 Git 区段提取，一次发布同一版本的左右文本。"""
+    try:
+        limit = MAX_HEX_PREVIEW
+        if supported:
+            limit = MAX_TEXT_PREVIEW
+            if size <= limit:
+                diff = ui.git_file_diff(path, limit)
+                if diff is not None:
+                    text = _preview_text(diff[1], False)
+                    before = None
+                    if diff[2] != "":
+                        before = _preview_text(diff[0], False)
+                    return ["file", generation, mode, text, before, diff[2]]
+        raw = fs.read_range(path, 0, limit)
+        if raw is not None:
+            if mode == "hex":
+                text = _hex_dump_model(raw)["text"]
+            else:
+                text = _preview_text(raw, size > limit)
+            return ["file", generation, mode, text, None, ""]
+    except Exception:
+        pass
+    return ["file", generation, mode, None, None, ""]
+
 
 HEX_BYTE_TEXT = []
 HEX_ASCII_TEXT = []
@@ -276,6 +325,34 @@ def _truncate_text(text, limit):
 
 def _highlight_config_path():
     return os.path.join(_theme_data_dir(), "highlight.json")
+
+
+def _project_settings_path():
+    return os.path.join(model_store.data_dir(), "projects.json")
+
+
+def _project_paths(paths, require_existing):
+    unique = []
+    seen = {}
+    if isinstance(paths, list):
+        for path in paths:
+            if not isinstance(path, str) or not path or "\x00" in path:
+                continue
+            if require_existing and not os.path.isdir(path):
+                continue
+            key = codex_data.project_key(path)
+            if key and not seen.get(key):
+                seen[key] = True
+                unique.append(path)
+    return unique
+
+
+def _load_project_settings():
+    data = model_store.read_json_file(_project_settings_path()) or {}
+    current = data.get("current", "")
+    # 暂时离线的目录保留在配置里，交给 build_projects 判断是否显示。
+    return [_project_paths(data.get("paths", []), False),
+            current if isinstance(current, str) else ""]
 
 
 def _theme_data_dir():
@@ -645,6 +722,127 @@ def _load_theme_config():
     return _build_theme(data, 0)
 
 
+_REGEX_SPECIAL = "\\.^$|?*+()[]{}"
+
+
+def _regex_escape(text):
+    out = []
+    for ch in str(text):
+        if ch in _REGEX_SPECIAL:
+            out.append("\\")
+        out.append(ch)
+    return "".join(out)
+
+
+def _as_text_list(value):
+    if isinstance(value, str):
+        return [value]
+    out = []
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str):
+                out.append(item)
+    return out
+
+
+def _theme_language_config(rules):
+    """把主题里的语言覆盖项转成 CodeEditor 的配置接口格式（rules 正则列表）。"""
+    out = {}
+    for key in ("base", "case_insensitive", "font_size", "bold",
+                "line_height", "line_numbers", "read_only", "highlight"):
+        if key in rules:
+            out[key] = rules[key]
+    colors = rules.get("colors", None)
+    if isinstance(colors, dict):
+        out["colors"] = dict(colors)
+    out_rules = []
+    raw_rules = rules.get("rules", None)
+    if isinstance(raw_rules, list):
+        for item in raw_rules:
+            if isinstance(item, dict):
+                out_rules.append(dict(item))
+    for field, kind in (("keywords", "keyword"), ("types", "type"),
+                        ("builtins", "builtin"), ("constants", "constant")):
+        words = _as_text_list(rules.get(field, None))
+        if len(words) > 0:
+            parts = []
+            for word in words:
+                parts.append(_regex_escape(word))
+            out_rules.append({
+                "type": kind,
+                "regex": "\\b(?:" + "|".join(parts) + ")\\b",
+            })
+    comments = _as_text_list(rules.get("line_comment", None))
+    if len(comments) == 0:
+        comments = _as_text_list(rules.get("line_comments", None))
+    if len(comments) > 0:
+        parts = []
+        for marker in comments:
+            parts.append(_regex_escape(marker) + ".*$")
+        out_rules.append({"type": "comment",
+                          "regex": "(?:" + "|".join(parts) + ")"})
+    blocks = rules.get("block_comment", None)
+    if blocks is None:
+        blocks = rules.get("block_comments", None)
+    if isinstance(blocks, list):
+        for item in blocks:
+            if isinstance(item, list) and len(item) >= 2:
+                start = str(item[0])
+                end = str(item[1])
+                out_rules.append({"type": "comment",
+                                  "regex": _regex_escape(start),
+                                  "end": _regex_escape(end)})
+            elif isinstance(item, str) and len(blocks) >= 2 and \
+                    len(blocks) % 2 == 0:
+                continue
+        has_pair_list = False
+        for item in blocks:
+            if isinstance(item, list):
+                has_pair_list = True
+                break
+        if len(blocks) >= 2 and len(blocks) % 2 == 0 and not has_pair_list:
+            i = 0
+            while i + 1 < len(blocks):
+                start = str(blocks[i])
+                end = str(blocks[i + 1])
+                out_rules.append({"type": "comment",
+                                  "regex": _regex_escape(start),
+                                  "end": _regex_escape(end)})
+                i = i + 2
+    for delim in _as_text_list(rules.get("strings", None)):
+        if delim == "":
+            continue
+        d = _regex_escape(delim)
+        if len(delim) >= 3:
+            out_rules.append({"type": "string", "regex": d, "end": d})
+        elif len(delim) == 1:
+            out_rules.append({
+                "type": "string",
+                "regex": d + "(?:\\\\.|[^" + d + "\\\\])*" + d,
+            })
+    operators = rules.get("operators", None)
+    if isinstance(operators, list):
+        operator_parts = []
+        for item in operators:
+            operator_parts.append(str(item))
+        operators = "".join(operator_parts)
+    if isinstance(operators, str) and operators != "":
+        cls = []
+        for ch in operators:
+            if ch in "\\-]^":
+                cls.append("\\")
+            cls.append(ch)
+        out_rules.append({"type": "operator",
+                          "regex": "[" + "".join(cls) + "]+"})
+    out_rules.append({
+        "type": "number",
+        "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?"
+                 "(?:[eE][+-]?\\d+)?)\\b",
+    })
+    out["rules"] = out_rules
+    return out
+
+
 def _file_preview_geometry(width, height):
     right = width - 4
     x = 317
@@ -848,16 +1046,13 @@ def _sanitize_editor_text(text):
     """把文本剪贴板无法承载的控制字符替换为可见替代符，保留换行与 Tab。"""
     if not isinstance(text, str):
         return ""
-    out = []
-    for ch in text:
-        code = ord(ch)
-        if code == 9 or code == 10 or code == 13:
-            out.append(ch)
-        elif code < 32 or (127 <= code < 160):
-            out.append("\ufffd")
-        else:
-            out.append(ch)
-    return "".join(out)
+    # 用原生子串查找跳过不存在的控制字符，避免在脚本中逐字符构造列表。
+    for code in range(160):
+        if code < 9 or code == 11 or code == 12 or 14 <= code < 32 or code >= 127:
+            ch = chr(code)
+            if ch in text:
+                text = "\ufffd".join(text.split(ch))
+    return text
 
 
 def _file_notice_buttons(geo, content_y):
@@ -885,123 +1080,6 @@ def _clamp(value, low, high):
     return value
 
 
-def _visible_range(items, origin_y, top, bottom, margin):
-    count = len(items)
-    if count == 0:
-        return [0, 0]
-    min_y = top - origin_y - margin
-    max_y = bottom - origin_y + margin
-    lo = 0
-    hi = count
-    while lo < hi:
-        mid = (lo + hi) // 2
-        item = items[mid]
-        if item["y"] + item["h"] < min_y:
-            lo = mid + 1
-        else:
-            hi = mid
-    start = lo
-    end = start
-    while end < count and items[end]["y"] <= max_y:
-        end = end + 1
-    return [start, end]
-
-
-def _line_index_near(lines, y):
-    lo = 0
-    hi = len(lines)
-    while lo < hi:
-        mid = (lo + hi) // 2
-        line = lines[mid]
-        if line["y"] + line["h"] < y:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
-
-
-def _selection_rects(lines, sel_start, sel_end, origin_y, first, last):
-    rects = []
-    idx = first
-    while idx < last:
-        line = lines[idx]
-        idx = idx + 1
-        text = line["text"]
-        lstart = line["doc_start"]
-        lend = lstart + len(text)
-        if sel_end <= lstart or sel_start >= lend:
-            continue
-        a0 = sel_start - lstart
-        b0 = sel_end - lstart
-        if a0 < 0:
-            a0 = 0
-        if b0 > len(text):
-            b0 = len(text)
-        if b0 <= a0:
-            continue
-        sy = line["y"] + origin_y
-        hx0 = line["x"] + _text_width(text[:a0], line["size"])
-        hx1 = line["x"] + _text_width(text[:b0], line["size"])
-        rects.append([hx0, sy, hx1 - hx0, line["h"]])
-    total = len(rects)
-    if total == 0:
-        return rects
-    rects[0][1] = rects[0][1] - SELECTION_PAD
-    rects[0][3] = rects[0][3] + SELECTION_PAD
-    rects[total - 1][3] = rects[total - 1][3] + SELECTION_PAD
-    return rects
-
-
-def _chat_scrollbar_geometry(layout):
-    max_scroll = layout["max_scroll"]
-    if max_scroll <= 0:
-        return None
-    view_h = layout["view_h"]
-    track_h = view_h - 16
-    if track_h <= 24:
-        return None
-    natural_h = layout["model"]["natural_h"]
-    if natural_h <= 0:
-        return None
-    right = layout["right"]
-    track_x = right - 11
-    track_y = 88
-    track_w = 6
-    thumb_h = int(track_h * view_h / natural_h + 0.5)
-    if thumb_h < 32:
-        thumb_h = 32
-    if thumb_h > track_h:
-        thumb_h = track_h
-    travel = track_h - thumb_h
-    if travel < 1:
-        travel = 1
-    ratio = _clamp(layout["scroll_up"] / float(max_scroll), 0.0, 1.0)
-    thumb_y = track_y + travel * (1.0 - ratio)
-    return {
-        "track_x": track_x,
-        "track_y": track_y,
-        "track_w": track_w,
-        "track_h": track_h,
-        "thumb_y": thumb_y,
-        "thumb_h": thumb_h,
-        "travel": travel,
-        "max_scroll": max_scroll,
-    }
-
-
-def _chat_scrollbar_hit(geo, x, y):
-    if geo is None:
-        return ""
-    track_x = geo["track_x"]
-    if x < track_x - 7 or x >= track_x + geo["track_w"] + 7:
-        return ""
-    if y < geo["track_y"] - 4 or y >= geo["track_y"] + geo["track_h"] + 4:
-        return ""
-    if y >= geo["thumb_y"] - 2 and y < geo["thumb_y"] + geo["thumb_h"] + 2:
-        return "thumb"
-    return "track"
-
-
 def _char_width(ch, size):
     code = ord(ch)
     if code >= 0x2E80:
@@ -1022,88 +1100,6 @@ def _text_width(text, size):
     for ch in text:
         total += _char_width(ch, size)
     return total
-
-
-def _wrap_text_spans(text, max_width, size):
-    wrapped = []
-    pos = 0
-    for raw in text.split("\n"):
-        if raw == "":
-            wrapped.append(["", pos])
-        else:
-            line = ""
-            line_width = 0.0
-            start = pos
-            for ch in raw:
-                cw = _char_width(ch, size)
-                if line != "" and line_width + cw > max_width:
-                    wrapped.append([line, start])
-                    start = pos
-                    line = ch
-                    line_width = cw
-                else:
-                    line = line + ch
-                    line_width = line_width + cw
-                pos += 1
-            if line != "":
-                wrapped.append([line, start])
-        pos += 1
-    if len(wrapped) == 0:
-        wrapped.append(["", 0])
-    return wrapped
-
-
-def _wrap_text(text, max_width, size):
-    spans = _wrap_text_spans(text, max_width, size)
-    wrapped = []
-    for span in spans:
-        wrapped.append(span[0])
-    return wrapped
-
-
-def _char_index_at_x(text, x, size):
-    if x <= 0.0:
-        return 0
-    acc = 0.0
-    index = 0
-    for ch in text:
-        cw = _char_width(ch, size)
-        if x < acc + cw * 0.5:
-            return index
-        acc += cw
-        index += 1
-    return len(text)
-
-
-def _char_kind(ch):
-    code = ord(ch)
-    if ch == " " or ch == "\t":
-        return 0
-    if ((code >= 48 and code <= 57) or
-            (code >= 65 and code <= 90) or
-            (code >= 97 and code <= 122) or code == 95):
-        return 1
-    if code >= 0x2E80:
-        return 2
-    return 3
-
-
-def _word_range(text, index):
-    size = len(text)
-    if size == 0:
-        return 0, 0
-    if index < 0:
-        index = 0
-    if index >= size:
-        index = size - 1
-    kind = _char_kind(text[index])
-    left = index
-    right = index + 1
-    while left > 0 and _char_kind(text[left - 1]) == kind:
-        left -= 1
-    while right < size and _char_kind(text[right]) == kind:
-        right += 1
-    return left, right
 
 
 def _in_rect(x, y, rx, ry, rw, rh):
@@ -1162,155 +1158,609 @@ def _tool_hit(x, y, input_top, send_x):
     return ""
 
 
-def _add_text_line(model, text, x, y, size, color, h, max_w):
-    model["lines"].append({
-        "text": text,
-        "x": x,
-        "y": y,
-        "size": size,
-        "color": color,
-        "h": h,
-        "max_w": max_w,
-        "segments": None,
-        "doc_start": 0,
-    })
-
-
-def _add_message(model, right, chat_right, is_me, text, top, gap, avatar_name):
-    lines = _wrap_text(text, 282, 14)
-    maxw = 0.0
-    for line in lines:
-        lw = _text_width(line, 14)
-        if lw > maxw:
-            maxw = lw
-    bw = int(maxw + 24.5)
-    if bw < 48:
-        bw = 48
-    if bw > 304:
-        bw = 304
-    bh = len(lines) * 20 + 14
-    if bh < 36:
-        bh = 36
-    if is_me:
-        bx = chat_right - bw
-        fill = PRIMARY_SOFT
-        stroke = ""
-        tail_side = "right"
-        tail_x = chat_right
-        avatar = "bg_avatar_me.png"
-        avatar_x = right - 58
-    else:
-        bx = 375
-        fill = "#FFFFFF"
-        stroke = "#E2E2E5"
-        tail_side = "left"
-        tail_x = bx
-        avatar = avatar_name
-        avatar_x = 331
-    model["bubbles"].append({
-        "x": bx, "y": top, "w": bw, "h": bh, "r": 6,
-        "fill": fill, "stroke": stroke,
-    })
-    model["tails"].append({
-        "side": tail_side, "x": tail_x, "y": top, "color": fill,
-    })
-    model["avatars"].append({
-        "name": avatar, "x": avatar_x, "y": top,
-    })
-    for i in range(len(lines)):
-        _add_text_line(model, lines[i], bx + 10, top + 8 + i * 20, 14,
-                       TEXT_BODY, 20, bw - 16)
-    return top + bh + gap
-
-
-def _chat_markdown_geometry(right):
-    md_x = 331
-    md_w = right - md_x - 18
-    if md_w < 80:
-        md_w = 80
-    return [md_x, md_w]
-
-
-def _build_history_chat(model, right, chat_right, messages):
-    md_x = _chat_markdown_geometry(right)[0]
-    md_w = _chat_markdown_geometry(right)[1]
-    y = 18
-    start = len(messages) - 50
-    if start < 0:
-        start = 0
-    while start < len(messages):
-        item = messages[start]
-        start = start + 1
-        role = item.get("role", "assistant")
-        text = item.get("text", "")
-        if len(text) > 6000:
-            text = text[:6000] + "\n…（消息过长，已截断显示）"
-        if role == "user":
-            y = _add_message(model, right, chat_right, True, text, y, 14,
-                             "bg_avatar_me.png")
-        else:
-            if y > 18:
-                y = y + 2
-            y = markdown_view.add_markdown(model, text, md_x, y, md_w)
-            y = y + 12
-    return y
-
-
-def _append_chat_tail(model, right, chat_right, y, pending_text,
-                      live_items, status_text, status_detail):
-    md_x = _chat_markdown_geometry(right)[0]
-    md_w = _chat_markdown_geometry(right)[1]
-    if pending_text != "":
-        y = _add_message(model, right, chat_right, True, pending_text, y,
-                         14, "bg_avatar_me.png")
-    if live_items is not None:
-        for item in live_items:
-            text = str(item.get("text", ""))
-            if text.strip() == "":
-                continue
-            if len(text) > 6000:
-                text = text[:6000] + "\n…（消息过长，已截断显示）"
-            if y > 18:
-                y = y + 2
-            y = markdown_view.add_markdown(model, text, md_x, y, md_w)
-            y = y + 12
-    if status_text != "":
-        detail = _truncate_text(str(status_detail), 108)
-        model["status"] = {
-            "text": _truncate_text(status_text, 68),
-            "x": md_x,
-            "y": y + 2,
-            "size": 12,
-            "h": 20,
-            "max_w": right - md_x - 18,
-            "detail": detail,
-            "detail_y": y + 21,
+def _chat_formats(end):
+    # 每条消息独立解析，流式回复里还没写完的代码围栏不能吞掉后面的状态。
+    formats = []
+    for role in ["user", "attachments", "assistant", "output", "fold",
+                 "trace", "entries", "status", "detail"]:
+        rule = {
+            "name": role, "scope": "block", "group": 1,
+            "regex": "^:::" + role + "\\n([\\s\\S]*?)\\n" + end + "$",
+            "markdown": "block", "pad_x": 0, "pad_y": 0,
+            "margin_top": 0, "margin_bottom": 17,
         }
-        y = y + 24
-        if detail != "":
-            y = y + 18
-    model["natural_h"] = y - 14 + 12
-    return y
+        if role in ["user", "attachments"]:
+            rule["align"] = "right"
+            rule["width"] = "fit"
+            rule["max_width_percent"] = 70
+        if role == "attachments":
+            rule["markdown"] = True
+            rule["margin_bottom"] = 6
+        elif role == "user":
+            rule["bg"] = CHAT_USER_BG
+            rule["border_radius"] = 20
+            rule["pad_x"] = 16
+            rule["pad_y"] = 9
+            rule["margin_bottom"] = 24
+        elif role == "output":
+            rule["markdown"] = False
+            rule["trailing_link"] = True
+            rule["font_size"] = 14
+            rule["bold"] = True
+            rule["color"] = CHAT_TEXT
+            rule["border_color"] = "#E6E9ED"
+            rule["border_width"] = 1
+            rule["border_radius"] = 16
+            rule["pad_x"] = 16
+            rule["pad_y"] = 14
+        elif role == "fold" or role == "trace":
+            rule["markdown"] = True
+            rule["font_size"] = 13
+            rule["color"] = CHAT_HINT
+            rule["margin_bottom"] = 14
+        elif role == "entries":
+            rule["pad_x"] = 7
+            rule["margin_bottom"] = 16
+        elif role == "status" or role == "detail":
+            rule["markdown"] = False
+            rule["font_size"] = 12 if role == "status" else 11
+            rule["color"] = PRIMARY if role == "status" else TEXT_MUTED
+            rule["margin_bottom"] = 2
+        formats.append(rule)
+    # 只给活动链接着灰色，普通链接沿用预览的主题色。
+    formats.append({"name": "activity_link", "scope": "inline",
+                    "regex": "⟦(.+?)⟧", "group": 1, "color": CHAT_HINT})
+    formats.append({"name": "tool_link", "scope": "inline",
+                    "regex": "⟪(.+?)⟫", "group": 1, "color": CHAT_TEXT})
+    return formats
 
 
-def _build_real_chat(model, right, chat_right, messages, pending_text,
-                     live_items=None, status_text="", status_detail=""):
-    if "blocks" not in model:
-        model["blocks"] = []
-    has_live = False
-    if live_items is not None:
-        for item in live_items:
-            if str(item.get("text", "")).strip() != "":
-                has_live = True
-                break
-    if (len(messages) == 0 and pending_text == "" and not has_live and
-            status_text == ""):
-        model["empty"] = True
-        model["natural_h"] = 56
+def _elapsed_text(ms):
+    if ms < 1000:
+        return "不到 1 秒"
+    seconds = ms // 1000
+    minutes = seconds // 60
+    if minutes == 0:
+        return str(seconds) + " 秒"
+    result = str(minutes) + " 分"
+    if seconds % 60 != 0:
+        result += " " + str(seconds % 60) + " 秒"
+    return result
+
+
+def _has_activity(steps):
+    # 开始通知可能早于首段文字，空摘要和空进度不显示展开箭头。
+    for step in steps:
+        if "text" not in step or step["text"].strip() != "":
+            return True
+    return False
+
+
+def _activity_icon(kind):
+    return "![ ](icon:" + kind + ")"
+
+
+def _activity_header(title, icon, target, url, links):
+    leading = _activity_icon(icon) + "  " if icon != "" else ""
+    if target is None:
+        return ":::fold\n" + leading + title
+    links[url] = target
+    arrow = "down" if target.get("expanded", False) else "right"
+    return (":::fold\n[" + leading + "⟦" + title + "⟧ " +
+            _activity_icon(arrow) + "](" + url + ")")
+
+
+def _trace_literal(text, compact=True):
+    # 命令和路径可能含有 Markdown 链接、反引号等，始终按原文显示。
+    if compact:
+        text = codex_data.collapse_text(text, 160)
+    for char in "\\[]_*~<>!&`":
+        text = text.replace(char, "\\" + char)
+    return text
+
+
+def _group_type(kind):
+    if kind in ["files", "command", "tool"]:
+        return "operation"
+    return kind
+
+
+def _entry(kind, text, width, target=""):
+    # 为图标和缩进留出空间，路径太长时缩略，避免两端对齐把命令拆成疏松的两行。
+    remaining = width - 76
+    for i in range(min(161, len(text))):
+        char = text[i]
+        if char > "~":
+            remaining -= 14
+        elif char in " iIlrtf.,:;/\\-":
+            remaining -= 5
+        elif char in "mwMW@":
+            remaining -= 12
+        else:
+            remaining -= 8
+        if remaining < 0 or i == 160:
+            text = text[:i] + "…"
+            break
+    value = _trace_literal(text, False)
+    if target != "":
+        if kind == "tool":
+            value = "⟪" + value + "⟫"
+        value = "[" + value + "](" + target + ")"
+    return "![ ](entry:" + kind + ")  " + value
+
+
+def _command_entry(step, prefix, width, url, links):
+    command = step["label"]
+    # 列表中只占一行，展开后保留脚本的空行、缩进和 Markdown 特殊字符。
+    first = command.split("\n")[0]
+    entry = _entry("command", prefix + first, width)
+    if "\n" not in command and not entry.endswith("…"):
+        return entry
+    entry = _entry("command", prefix + first, width - 52)
+    if not entry.endswith("…"):
+        entry += "…"
+    links[url] = step
+    if not step.get("command_expanded", False):
+        return entry + "  [展开](" + url + ")"
+    return entry + "  [收起](" + url + ")" + _literal_block(command)
+
+
+def _literal_block(value):
+    fence = "```"
+    while fence in value:
+        fence += "`"
+    return "\n\n" + fence + "\n" + value + "\n" + fence + "\n"
+
+
+def _tool_name(step):
+    server = step.get("server", "")
+    name = step.get("label", "")
+    if server and name.lower().startswith(server.lower() + "_"):
+        name = name[len(server) + 1:]
+    return (server + " " + name).strip() or "工具"
+
+
+def _tool_entry(step, prefix, width, url, links):
+    label = prefix + _tool_name(step)
+    if not (step.get("script") or step.get("query") or step.get("output")):
+        return _entry("tool", label, width)
+    links[url] = step
+    opened = step.get("tool_expanded", False)
+    arrow = "down" if opened else "right"
+    entry = _entry("tool", label, width - 24, url) + "  [" + _activity_icon(arrow) + "](" + url + ")"
+    if not opened:
+        return entry
+    for key in ["query", "script", "output"]:
+        value = step.get(key, "")
+        if not value:
+            continue
+        title = "查询" if key == "query" else ("脚本" if key == "script" else "返回文本")
+        if key == "output" and (len(value) > 1600 or value.count("\n") > 16):
+            full = step.get("output_expanded", False)
+            target = url + "/output"
+            links[target] = step
+            title += "  [" + ("收起全文" if full else "显示全文") + "](" + target + ")"
+            if not full:
+                value = "\n".join(value[:1600].split("\n")[:16]) + "\n…"
+        entry += "\n\n> " + title + _literal_block(value)
+    return entry
+
+
+def _thumbnail(images, kind, name, source):
+    alias = kind + ":" + str(len(images))
+    images[alias] = source
+    return "[![" + name + "](" + alias + ")](" + alias + ")"
+
+
+def _group_parts(parts, steps, url, links, images, width):
+    counts = {}
+    files = []
+    details = []
+    thumbnails = []
+    expanded = steps[0].get("expanded", False)
+    for step in steps:
+        kind = step["kind"]
+        if kind == "files" and step.get("paths"):
+            for path in step["paths"]:
+                if path not in files:
+                    files.append(path)
+                    if expanded:
+                        target = url + "/file/" + str(len(files))
+                        links[target] = {"kind": "file", "path": path}
+                        details.append(_entry(kind, path, width, target))
+            continue
+        key = "tool:" + step.get("server", "") if kind == "tool" else kind
+        counts[key] = counts.get(key, 0) + 1
+        if not expanded:
+            continue
+        if kind == "image" and step.get("path"):
+            path = step["path"].replace("\\", "/")
+            name = path.split("/")[-1].replace("[", "(").replace("]", ")")
+            thumbnails.append(_thumbnail(images, "preview", codex_data.collapse_text(name, 60), path))
+            continue
+        label = step.get("label", "")
+        if label != "" or (kind == "tool" and (step.get("script") or step.get("query") or step.get("output"))):
+            prefix = ""
+            ms = step.get("duration_ms", None)
+            if kind == "command":
+                prefix = "已运行 "
+                if ms is not None:
+                    prefix = "已在 " + str(max(1, (ms + 500) // 1000)) + "s 内运行 "
+            if step.get("failed"):
+                prefix = "执行失败 "
+            if kind == "command":
+                target = url + "/command/" + str(len(details))
+                details.append(_command_entry(step, prefix, width, target, links))
+            elif kind == "tool":
+                target = url + "/tool/" + str(len(details))
+                details.append(_tool_entry(step, prefix, width, target, links))
+            else:
+                details.append(_entry(kind, prefix + label, width))
+
+    title = []
+    icon = steps[0]["kind"]
+    if len(files) > 0 or "files" in counts:
+        icon = "files"
+        title.append("已编辑 " + str(len(files) + counts.get("files", 0)) + " 个文件")
+    for key in counts:
+        count = str(counts[key])
+        if key == "command":
+            title.append("已运行 " + count + " 条命令")
+        elif key == "image":
+            title.append("已查看 " + count + " 张图像")
+        elif key == "search":
+            title.append("已搜索 " + count + " 次")
+        elif key == "tool:":
+            title.append("已调用 " + count + " 次工具")
+        elif key.startswith("tool:"):
+            icon = "tool"
+            label = "已使用 " + _trace_literal(key[5:]) + " 集成"
+            if count != "1":
+                label += " " + count + " 次"
+            title.append(label)
+    target = None
+    if steps[0]["kind"] == "tool" and len(counts) == 1 and not files:
+        name = _tool_name(steps[0])
+        if _all_same_tool(steps, name):
+            title = [_trace_literal(name) + " · " + str(len(steps)) + " 次调用"]
+    for step in steps:
+        if (step.get("label") or step.get("path") or step.get("paths") or
+                step.get("script") or step.get("query") or step.get("output")):
+            target = steps[0]
+            break
+    parts.append(_activity_header("  ".join(title), icon, target, url, links))
+    if len(thumbnails) > 0:
+        details.append("  ".join(thumbnails))
+    if len(details) > 0:
+        parts.append(":::entries\n> " + "\n> ".join(details))
+
+
+def _all_same_tool(steps, name):
+    for step in steps:
+        if step["kind"] != "tool" or _tool_name(step) != name:
+            return False
+    return True
+
+
+def _activity_parts(parts, activity, links, running, url, images, width):
+    steps = activity.get("steps", [])
+    ms = activity.get("duration_ms", None)
+    title = "正在思考" if running else "思考过程"
+    if ms is not None:
+        title = "用时 " + _elapsed_text(ms)
+    if not _has_activity(steps):
+        if ms is not None or running:
+            parts.append(":::fold\n" + title)
         return
-    y = _build_history_chat(model, right, chat_right, messages)
-    _append_chat_tail(model, right, chat_right, y, pending_text,
-                      live_items, status_text, status_detail)
+    parts.append(_activity_header(title, "", activity, url, links))
+    if not activity.get("expanded", False):
+        return
+
+    # 同一回合的查看记录合成一个图库，放在首次查看的位置。其他操作按相邻分组。
+    gallery = []
+    for step in steps:
+        if step["kind"] == "image":
+            gallery.append(step)
+    i = 0
+    while i < len(steps):
+        step = steps[i]
+        kind = step["kind"]
+        if kind in ["progress", "summary"]:
+            if step["text"].strip() != "":
+                role = "assistant" if kind == "progress" else "trace"
+                parts.append(":::" + role + "\n" + step["text"])
+            i += 1
+        elif kind == "choice":
+            parts.append(":::trace\n已选择 " + _trace_literal(step["text"]))
+            i += 1
+        elif kind == "image":
+            if len(gallery) > 0:
+                _group_parts(parts, gallery, url + "/images", links, images, width)
+                gallery = []
+            i += 1
+        elif kind == "compact":
+            parts.append(_activity_header("上下文已自动压缩", kind, None, "", links))
+            i += 1
+        else:
+            j = i + 1
+            while j < len(steps) and _group_type(steps[j]["kind"]) == _group_type(kind):
+                j += 1
+            _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width)
+            i = j
+
+
+def _entry_icons():
+    resources = {
+        "command": "images/activity_command.svg",
+        "files": "images/activity_files.svg",
+        "image": "images/activity_image.svg",
+        "search": "images/activity_search.svg",
+        "compact": "images/activity_compact.svg",
+        "tool": "images/activity_tool.svg",
+        "down": "images/activity_down.svg",
+        "right": "images/activity_right.svg",
+    }
+    icons = {}
+    for name in resources:
+        picture = ui.icon(resources[name])
+        icons["icon:" + name] = {"image": picture, "tint": CHAT_HINT}
+        if name in ["command", "files", "tool", "search"]:
+            icons["entry:" + name] = {"image": picture, "width": 14, "height": 14,
+                                     "margin_y": 10, "tint": CHAT_HINT}
+    return icons
+
+
+def _decode_file_url(text):
+    # 只解码路径。网址交给默认浏览器，不能把其中的 %26 等提前还原成分隔符。
+    if "%" not in text:
+        return text
+    digits = "0123456789abcdef"
+    result = []
+    i = 0
+    while i < len(text):
+        encoded = []
+        while i + 2 < len(text) and text[i] == "%":
+            a = digits.find(text[i + 1].lower())
+            b = digits.find(text[i + 2].lower())
+            if a < 0 or b < 0:
+                break
+            encoded.append(chr(a * 16 + b))
+            i += 3
+        if encoded:
+            try:
+                result.append("".join(encoded).encode("latin-1").decode("utf-8"))
+            except Exception:
+                return ""
+        else:
+            result.append(text[i])
+            i += 1
+    return "".join(result)
+
+
+def _chat_file_path(target, cwd):
+    path = target.strip().replace("\\", "/")
+    if path.lower().startswith("file:///"):
+        path = path[8:]
+    elif path.lower().startswith("file://localhost/"):
+        path = path[17:]
+    elif path.lower().startswith("file:/") and not path.lower().startswith("file://"):
+        path = path[6:]
+    if path.startswith("//") or "\x00" in path or "\n" in path or "\r" in path:
+        return ""
+    # Markdown 的行号、页内锚点不属于文件名。保留实际文件名里的井号。
+    if "#" in path and not os.path.isfile(os.path.join(cwd, path)):
+        path = path.split("#")[0]
+    path = _decode_file_url(path).replace("\\", "/")
+    if path.startswith("/") and path[2:4] == ":/":
+        path = path[1:]
+    if not path or path.startswith("//") or "\x00" in path or "\n" in path or "\r" in path:
+        return ""
+    # 兼容代码引用中的 file.cpp:42 和 file.cpp:42:9。
+    for n in range(2):
+        tail = path.split(":")[-1]
+        if tail == "" or tail == path or not tail.isdigit():
+            break
+        path = path[:-len(tail) - 1]
+    if ":" in path and (path[1:3] != ":/" or ":" in path[2:]):
+        return ""
+    if not path or path.startswith("#"):
+        return ""
+    path = os.path.abspath(os.path.join(cwd, path))
+    if os.path.isfile(path) or os.path.isdir(path):
+        return path
+    return ""
+
+
+def _chat_picture(source, max_edge=320):
+    if source.startswith("data:image/"):
+        return ui.picture(source, max_edge)
+    if source.startswith("file:///"):
+        source = _decode_file_url(source[8:])
+    if len(source) < 4 or source[1:3] != ":/" or ":" in source[2:]:
+        return None
+    if source.split(".")[-1].lower() not in ["png", "jpg", "jpeg", "gif", "bmp", "webp"]:
+        return None
+    if not os.path.isfile(source):
+        return None
+    size = os.path.getsize(source)
+    if size <= 0 or size > 12 * 1024 * 1024:
+        return None
+    return ui.picture(fs.read_range(source, 0, size), max_edge)
+
+
+def _chat_images(paths, icons, previous):
+    # 仅保留当前文档的缩略图。展开操作记录时，用户附件无需重复解码。
+    sources = {}
+    for key in icons:
+        sources[key] = icons[key]
+    loaded = {}
+    for alias in paths:
+        source = paths[alias]
+        if source not in loaded:
+            if len(loaded) >= 24:
+                continue
+            if source in previous:
+                loaded[source] = previous[source]
+            else:
+                try:
+                    picture = _chat_picture(source)
+                except Exception:
+                    picture = None
+                loaded[source] = picture
+        if loaded[source] is not None:
+            sources[alias] = {"image": loaded[source], "width": 109, "height": 80,
+                              "margin_y": 3, "border_radius": 10, "border_color": "#DDE0E3"}
+    return [sources, loaded]
+
+
+def _user_attachments(parts, images, attachments, text):
+    thumbnails = []
+    for i in range(len(attachments)):
+        number = str(i + 1)
+        source = attachments[i]
+        label = "图片 " + number
+        if source != "":
+            label = _thumbnail(images, "attachment", label, source)
+        thumbnails.append(label)
+        # 只去掉行首与真实附件一一对应的占位符，保留正文和代码中的图片引用。
+        prefix = "[Image #" + number + "]"
+        if text == prefix or (text.startswith(prefix) and text[len(prefix)] in " \t\r\n"):
+            text = text[len(prefix):].lstrip()
+    parts.append(":::attachments\n" + "  ".join(thumbnails))
+    return text
+
+
+def _output_file_path(attributes):
+    # 按引号分隔属性，路径可以含空格、中文、等号和右花括号。
+    fields = attributes.replace("\\\n", " ").split('"')
+    values = {}
+    i = 0
+    while i + 1 < len(fields):
+        key = fields[i].strip().replace(" ", "").replace("\t", "")
+        if key.startswith("\\"):
+            key = key[1:]
+        if not key.endswith("="):
+            return ""
+        values[key[:-1]] = fields[i + 1]
+        i += 2
+    if i >= len(fields) or fields[i].strip() or values.get("purpose") != "output":
+        return ""
+    path = values.get("path", "").replace("\\", "/")
+    if not path or path.endswith("/") or "\n" in path or "\x00" in path:
+        return ""
+    return path
+
+
+def _assistant_parts(parts, text, links):
+    marker = ":codex-file-citation{"
+    if marker not in text:
+        parts.append(":::assistant\n" + text)
+        return
+    # 保留代码围栏和行内代码中的原始指令。流式输出未闭合时仍按普通文本显示。
+    rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    body = []
+    fence = ""
+    i = 0
+    while i < len(rows):
+        row = rows[i]
+        i += 1
+        stripped = row.strip()
+        if fence:
+            if stripped.startswith(fence) and stripped.replace(fence[0], "") == "":
+                fence = ""
+        elif stripped.startswith("```") or stripped.startswith("~~~"):
+            fence = stripped[:3]
+            while stripped.startswith(fence + fence[0]):
+                fence += fence[0]
+        elif marker in row and not row.startswith("    ") and not row.startswith("\t"):
+            pos = row.find(marker)
+            if row[:pos].count("`") % 2 == 0:
+                rest = row[pos + len(marker):]
+                stop = i
+                # 允许属性间直接换行或用反斜杠续行，避免吞掉后续整段消息。
+                while stop < len(rows) and stop < i + 3 and "}" not in rest:
+                    rest += "\n" + rows[stop]
+                    stop += 1
+                end = rest.find("}")
+                while end >= 0 and rest[:end].count('"') % 2 != 0:
+                    more = rest[end + 1:].find("}")
+                    end = end + 1 + more if more >= 0 else -1
+                if end >= 0:
+                    path = _output_file_path(rest[:end])
+                    if path:
+                        body.append(row[:pos])
+                        prefix = "\n".join(body).rstrip()
+                        if prefix:
+                            parts.append(":::assistant\n" + prefix)
+                        key = "agentclient:output/" + str(len(links))
+                        links[key] = {"kind": "file", "path": path}
+                        name = path.split("/")[-1]
+                        parts.append(":::output\n" + name + "\n[打开](" + key + ")")
+                        body = []
+                        i = stop
+                        suffix = rest[end + 1:].lstrip()
+                        if suffix:
+                            rows[stop - 1] = suffix
+                            i -= 1
+                        continue
+        body.append(row)
+    tail = "\n".join(body)
+    if tail.strip():
+        parts.append(":::assistant\n" + tail)
+
+
+def _chat_document(messages, pending_text, live_items, status_text, status_detail,
+                   run, links, images=None, width=736):
+    if images is None:
+        images = {}
+    items = messages[:]
+    if pending_text != "":
+        pending = {"role": "user", "text": pending_text}
+        if run is not None:
+            activity = run["activity"]
+            thinking = run.get("status") in ["thinking", "tool"] and not run.get("cancelled")
+            if thinking or len(activity["steps"]) > 0:
+                pending["activity"] = activity
+                pending["running"] = thinking
+            if thinking:
+                status_text = ""
+                status_detail = ""
+        items.append(pending)
+    for item in live_items:
+        text = str(item.get("text", ""))
+        if text.strip() != "":
+            items.append({"role": "assistant", "text": text})
+
+    parts = []
+    turn = 0
+    for item in items:
+        role = "user" if item.get("role") == "user" else "assistant"
+        text = str(item.get("text", ""))
+        if role == "user" and item.get("images"):
+            text = _user_attachments(parts, images, item["images"], text)
+        if text != "" and role == "assistant":
+            _assistant_parts(parts, text, links)
+        elif text != "":
+            parts.append(":::" + role + "\n" + text)
+        if role == "user" and "activity" in item:
+            _activity_parts(parts, item["activity"], links, item.get("running", False),
+                            "agentclient:activity/" + str(turn), images, width)
+            turn += 1
+    if status_text != "":
+        parts.append(":::status\n" + _truncate_text(status_text, 68))
+        if status_detail != "":
+            parts.append(":::detail\n" + _truncate_text(status_detail, 108))
+
+    # 只在显示文档中包裹消息。正文中的独立 ::: 行也必须能原样展示。
+    end = ":::"
+    if len(parts) == 0:
+        return ["", end]
+    for i in range(len(parts)):
+        parts[i] = parts[i].replace("\r\n", "\n").replace("\r", "\n")
+    content = "\n".join(parts) + "\n"
+    while "\n" + end + "\n" in content:
+        end = end + ":"
+    return [("\n" + end + "\n").join(parts) + "\n" + end, end]
 
 
 class AgentClientBase:
@@ -1339,10 +1789,14 @@ class AgentClientBase:
         self.surface = self.root.find("surface")
         self.chat_list = self.root.find("chatList")
         self.file_tree = self.root.find("fileTree")
+        self.project_info = self.root.find("projectInfo")
+        self.project_name = self.root.find("projectName")
         self.project_switch = self.root.find("projectSwitch")
+        self.project_add = self.root.find("projectAdd")
+        self.project_dialog = None
+        self.dropped_projects = []
         self.search_input = self.root.find("searchInput")
         self.composer_input = self.root.find("composerInput")
-        self.clipboard_input = self.root.find("clipboardInput")
         self.title_bar = self.root.find("titleBar")
         self.title_min = self.root.find("titleMin")
         self.title_max = self.root.find("titleMax")
@@ -1361,10 +1815,65 @@ class AgentClientBase:
         self.tool_scissors = self.root.find("toolScissors")
         self.tool_mic = self.root.find("toolMic")
         self.tool_voice = self.root.find("toolVoice")
+        self.chat_preview = ui.markdown_preview("")
+        self.chat_preview.x = _px(317)
+        self.chat_preview.y = _px(80)
+        self.chat_preview.background = "#FFFFFF"
+        self.chat_preview.border_width = 0
+        self.chat_preview.font_size = _px(14)
+        self.chat_preview.line_height = _px(23)
+        self.chat_image_paths = {}
+        self.chat_thumbnails = {}
+        self.entry_icons = _entry_icons()
+        self.chat_preview.image_sources = self.entry_icons
+        self.chat_preview.pad_y = _px(18)
+        self.chat_preview.selectable = True
+        self.chat_preview.selection_color = SELECTION_BG
+        self.chat_preview.on_link = self.on_chat_link
+        self.chat_preview.on_scroll = self.on_chat_scroll
+        self.history_generation = 0
+        self.history_before = 0
+        self.history_busy = False
+        self.activity_links = {}
+        self.chat_document = ""
+        self.chat_end = ""
+        self.root.add(self.chat_preview)
         self.code_editor = self.root.find("codeEditor")
         self.code_editor.visible = False
         self.code_editor.background = "transparent"
         self.code_editor.border_width = 0
+        # git 修改对比：有未提交改动时自动替换右侧预览。
+        self.diff_view = ui.diff_view("", "", "plaintext")
+        self.diff_view.visible = False
+        self.diff_view.background = "transparent"
+        self.diff_view.border_width = 0
+        self.root.add(self.diff_view)
+        self.project_menu = ui.load("layouts/project_menu")
+        self.project_menu.on_click = self.close_project_menu
+        self.project_popup = self.project_menu.find("projectPopup")
+        self.project_list = self.project_menu.find("projectList")
+        self.project_list.row_factory = self.make_project_row
+        self.project_list.on_bind = self.bind_project_row
+        self.project_list.on_select = self.on_project_select
+        self.project_list.on_activate = self.on_project_select
+        self.root.add(self.project_menu)
+        self.picture_panel = ui.view()
+        self.picture_panel.visible = False
+        self.picture_panel.y = _px(32)
+        self.picture_panel.background = "#FFFFFF"
+        self.photo = ui.photo()
+        self.photo.y = _px(46)
+        self.photo.interactive = True
+        self.photo.zoom_badge = True
+        self.picture_panel.add(self.photo)
+        self.photo_fit = self._picture_button("适应窗口")
+        self.photo_actual = self._picture_button("原始大小")
+        self.photo_close = self._picture_button("关闭  Esc")
+        self.photo_fit.on_click = self.on_photo_fit
+        self.photo_actual.on_click = self.on_photo_actual
+        self.photo_close.on_click = self.close_picture
+        self.picture_panel.on_click = self.on_picture_background
+        self.root.add(self.picture_panel)
 
         self.model_name_input = self.root.find("modelNameInput")
         self.model_base_input = self.root.find("modelBaseInput")
@@ -1385,25 +1894,16 @@ class AgentClientBase:
         self.codex.cleanup_stale()
         self.model_store = model_store.load_store()
 
-        self.sessions = []
         try:
-            self.sessions = self.codex.scan_sessions()
+            self.all_sessions = self.codex.scan_sessions()
         except Exception:
-            self.sessions = []
-        self.projects = []
-        try:
-            self.projects = self.codex.build_projects(self.sessions)
-        except Exception:
-            self.projects = []
-        if len(self.projects) == 0:
-            fallback = os.path.abspath("")
-            fallback_name = os.path.basename(fallback)
-            if fallback_name == "":
-                fallback_name = fallback
-            self.projects = [{"name": fallback_name, "path": fallback,
-                              "updated_at": ""}]
-        self.project_index = 0
-        self.project = self.projects[0]
+            self.all_sessions = []
+        self.added_paths, last_project = _load_project_settings()
+        self.projects = self._collect_projects()
+        if not self.projects:
+            self.projects = self._fallback_projects("")
+        self.project_index = max(0, self._find_project_index(last_project))
+        self.project = self.projects[self.project_index]
         self.file_model = codex_data.FileTreeModel(self.project.get("path", ""))
         # 启动即建立常驻 Codex 连接，后续聊天复用同一进程。
         try:
@@ -1413,6 +1913,8 @@ class AgentClientBase:
         except Exception:
             pass
 
+        self.project_drafts = {}
+        self.sessions = codex_data.project_sessions(self.all_sessions, self.project["path"])
         self.current = 0 if len(self.sessions) > 0 else -1
         self.new_session = len(self.sessions) == 0
         self.current_session = None
@@ -1423,7 +1925,6 @@ class AgentClientBase:
         self.live_items = []
         self.run_status_text = ""
         self.run_status_detail = ""
-        self._chat_cache = None
         if self.current_session is not None:
             self._load_current_messages()
 
@@ -1436,19 +1937,15 @@ class AgentClientBase:
         self.hover = ""
         self.toast = ""
         self.toast_until = 0.0
-        self.chat_scroll = 0
-        self.chat_scroll_hover = ""
-        self.chat_scroll_dragging = False
-        self.chat_scroll_drag_offset = 0.0
-        self.sel_anchor = None
-        self.sel_caret = None
-        self.selecting = False
         self.current_file = None
         self.file_mode = "auto"
         self.file_scroll = 0
         self.editor_key = ""
         self.editor_background = "#FFFFFF"
         self.editor_theme = {}
+        self.file_generation = 0
+        self.file_read_inflight = 0
+        self.file_read_polling = False
         self.active_run = None
         self.closing = False
 
@@ -1484,17 +1981,12 @@ class AgentClientBase:
         self.file_tree.items = self.file_model.items
         self.file_tree.expanded = False
         self.file_tree.visible = False
-        self.project_switch.text = "项目：" + self.project["name"]
-        self.project_switch.visible = False
+        self.project_name.text = self.project["name"]
 
         self.surface.on_paint = self.paint_surface
         self.surface.on_click = self.on_surface_click
-        self.surface.on_mouse_down = self.on_surface_down
-        self.surface.on_mouse_up = self.on_surface_up
         self.surface.on_mouse_move = self.on_surface_move
         self.surface.on_mouse_leave = self.on_surface_leave
-        self.surface.on_double_click = self.on_surface_double_click
-        self.surface.on_key = self.on_surface_key
         self.surface.on_wheel = self.on_any_wheel
         self.root.on_wheel = self.on_any_wheel
         self.search_input.on_input = self.on_search_input
@@ -1506,10 +1998,13 @@ class AgentClientBase:
         self.nav_model.on_click = self.on_nav_model
         self.nav_settings.on_click = self.on_nav_settings
         self.project_switch.on_click = self.on_project_switch
+        self.project_add.on_click = self.on_project_add
         for control in self.model_inputs:
             control.on_submit = self.on_model_input_submit
         self.win.close = self.on_close
         self.win.resize = self.on_resize
+        self.win.key = self.on_window_key
+        self.win.drop = self.on_project_drop
 
         self._load_highlight_config()
         self._scale_controls()
@@ -1539,13 +2034,14 @@ class AgentClientBase:
         return [x, y]
 
     def _load_current_messages(self):
+        self._reset_history()
         self.messages = []
         if self.current_session is None:
             return
         path = self.current_session.get("path", "")
         if path != "":
             try:
-                self.messages = self.codex.load_messages(self.current_session)
+                self.messages, self.history_before = codex_data.load_session_page(path)
             except Exception:
                 self.messages = []
         latest = ""
@@ -1595,12 +2091,17 @@ class AgentClientBase:
         return -1
 
     def _find_project_index(self, path):
-        if not isinstance(path, str) or path == "":
-            return -1
+        key = codex_data.project_key(path)
         for i in range(len(self.projects)):
-            if self.projects[i].get("path", "") == path:
+            if codex_data.project_key(self.projects[i]["path"]) == key:
                 return i
         return -1
+
+    def _collect_projects(self):
+        sources = list(self.all_sessions)
+        for path in self.added_paths:
+            sources.append({"cwd": path})
+        return self.codex.build_projects(sources)
 
     def _fallback_projects(self, preferred_path):
         fallback = preferred_path
@@ -1613,94 +2114,38 @@ class AgentClientBase:
         return [{"name": name, "path": fallback, "updated_at": ""}]
 
     def _refresh_sessions(self, select_id, preferred_cwd, fallback_new):
-        old_project_path = ""
-        if isinstance(self.project, dict):
-            old_project_path = self.project.get("path", "")
-        old_session_id = ""
-        if self.current_session is not None:
-            old_session_id = self.current_session.get("id", "")
+        target_path = self.project["path"]
+        if not os.path.isdir(target_path):
+            target_path = preferred_cwd
+        if not select_id and self.current_session is not None:
+            select_id = self.current_session["id"]
         try:
             sessions = self.codex.scan_sessions()
+            if isinstance(sessions, list):
+                self.all_sessions = sessions
+            self.projects = self._collect_projects()
         except Exception:
-            sessions = self.sessions
-        if not isinstance(sessions, list):
-            sessions = []
-        try:
-            projects = self.codex.build_projects(sessions)
-        except Exception:
-            projects = self.projects
-        if not isinstance(projects, list) or len(projects) == 0:
-            projects = self._fallback_projects(
-                preferred_cwd if preferred_cwd != "" else old_project_path)
-        target_path = preferred_cwd
-        if not isinstance(target_path, str) or target_path == "":
-            target_path = old_project_path
-        if (target_path != "" and os.path.isdir(target_path) and
-                self._find_project_index_for(projects, target_path) < 0):
-            name = os.path.basename(target_path)
-            if name == "":
-                name = target_path
-            projects.append({"name": name, "path": target_path,
-                             "updated_at": ""})
-        self.sessions = sessions
-        self.projects = projects
+            pass
+        if not self.projects:
+            self.projects = self._fallback_projects(target_path)
+        index = self._find_project_index(target_path)
+        if index < 0 and target_path and os.path.isdir(target_path):
+            index = len(self.projects)
+            self.projects.extend(self._fallback_projects(target_path))
+        self._apply_project(max(0, index))
+        return self._load_project_sessions(select_id, fallback_new)
 
-        pi = -1
-        if isinstance(target_path, str) and target_path != "":
-            for i in range(len(projects)):
-                if projects[i].get("path", "") == target_path:
-                    pi = i
-                    break
-        if pi < 0:
-            pi = 0
-        old_file_path = ""
-        if isinstance(self.project, dict):
-            old_file_path = self.project.get("path", "")
-        self.project_index = pi
-        self.project = projects[pi]
-        if old_file_path != self.project.get("path", ""):
-            self.file_model = codex_data.FileTreeModel(
-                self.project.get("path", ""))
-            self.current_file = None
-            self.file_mode = "auto"
-            self.file_scroll = 0
-            self.editor_key = ""
-            self.file_tree.items = self.file_model.items
-            self.file_tree.expanded = False
-            self.file_tree.selected = -1
-        self.project_switch.text = "项目：" + str(
-            self.project.get("name", ""))
-
-        keep_new = fallback_new or (self.new_session and select_id == "")
-        target_idx = -1
-        if select_id != "":
-            target_idx = self._find_session_index(select_id)
-        elif old_session_id != "":
-            target_idx = self._find_session_index(old_session_id)
-        elif not keep_new and len(self.sessions) > 0:
-            target_idx = 0
-        if target_idx < 0 and not keep_new and len(self.sessions) > 0:
-            target_idx = 0
-
-        if target_idx >= 0:
-            self.current = target_idx
-            self.current_session = self.sessions[target_idx]
-            self.new_session = False
-            self._load_current_messages()
-        else:
-            self.current = -1
-            self.current_session = None
-            self.new_session = True
-            self.messages = []
+    def _load_project_sessions(self, select_id, keep_new):
+        self.sessions = codex_data.project_sessions(self.all_sessions, self.project["path"])
+        index = self._find_session_index(select_id)
+        if index < 0 and not keep_new and self.sessions:
+            index = 0
+        self.current = index
+        self.current_session = self.sessions[index] if index >= 0 else None
+        self.new_session = index < 0
+        self._load_current_messages()
         self._refresh_filtered()
-        self.chat_list.notify()
-        return target_idx
-
-    def _find_project_index_for(self, projects, path):
-        for i in range(len(projects)):
-            if projects[i].get("path", "") == path:
-                return i
-        return -1
+        return index
 
     def _new_codex_session(self):
         if (self.active_run is not None and
@@ -1710,21 +2155,18 @@ class AgentClientBase:
         self.new_session = True
         self.current = -1
         self.current_session = None
+        self._reset_history()
         self.messages = []
         self.pending_text = ""
         self.live_items = []
         self.run_status_text = ""
         self.run_status_detail = ""
-        self.chat_scroll = 0
-        self.chat_scroll_hover = ""
-        self.chat_scroll_dragging = False
         self.hover = ""
-        self._clear_selection()
         self._clear_composer()
         self.chat_list.selected = -1
         self.chat_list.notify()
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], True)
         self.win.invalidate()
         self.show_toast("已新建会话")
 
@@ -1752,12 +2194,17 @@ class AgentClientBase:
         self.file_tree.indent = _px(6)
         self.file_tree.font_size = _px(12)
 
-        self.project_switch.x = _px(68)
+        self.project_switch.x = _px(182)
         self.project_switch.y = _px(40)
-        self.project_switch.width = _px(240)
+        self.project_switch.width = _px(88)
         self.project_switch.height = _px(32)
         self.project_switch.font_size = _px(12)
         self.project_switch.icon_size = _px(10)
+        self.project_add.x = _px(276)
+        self.project_add.y = _px(40)
+        self.project_add.width = _px(32)
+        self.project_add.height = _px(32)
+        self.project_add.icon_size = _px(20)
 
         self.search_input.x = _px(100)
         self.search_input.y = _px(43)
@@ -1841,11 +2288,13 @@ class AgentClientBase:
         if not isinstance(colors.get("gutter", None), str):
             colors["gutter"] = self.editor_background
         self.code_editor.highlight_colors = colors
+        self.chat_preview.highlight_colors = colors
         languages = theme.get("languages", None)
         if isinstance(languages, dict):
             for name in languages:
                 rules = languages[name]
                 if isinstance(rules, dict):
+                    rules = _theme_language_config(rules)
                     self.code_editor.set_highlight(name, rules)
 
     def _sync_code_editor(self, width, height):
@@ -1853,13 +2302,18 @@ class AgentClientBase:
         if self.nav_mode != "files" or node is None or node["dir"]:
             if self.code_editor.visible:
                 self.code_editor.visible = False
+            if self.diff_view.visible:
+                self.diff_view.visible = False
             self.editor_key = ""
             return
         geo = _file_preview_geometry(width, height)
         state = _file_preview_state(node, self.file_mode, geo)
-        if state["view"] == "prompt":
+        view = state["view"]
+        if view == "prompt" or node.get(view) is None:
             if self.code_editor.visible:
                 self.code_editor.visible = False
+            if self.diff_view.visible:
+                self.diff_view.visible = False
             self.editor_key = ""
             return
 
@@ -1873,26 +2327,38 @@ class AgentClientBase:
         self.code_editor.tab_size = 4
         self.code_editor.pad_x = _px(12)
         self.code_editor.read_only = True
-        self.code_editor.visible = True
 
-        key = str(self.project_index) + "|" + node["path"] + "|" + state["view"]
+        self.diff_view.x = self.code_editor.x
+        self.diff_view.y = self.code_editor.y
+        self.diff_view.width = self.code_editor.width
+        self.diff_view.height = self.code_editor.height
+        key = str(node["generation"]) + "|" + view
         if key == self.editor_key:
-            self.code_editor.invalidate()
             return
         self.editor_key = key
-        raw = node.get("raw", b"")
-        if state["view"] == "hex":
-            dump = _hex_dump_model(raw[:MAX_HEX_PREVIEW])
+        before = node.get("git_before")
+        if before is not None:
+            self.diff_view.font_size = _px(14)
+            self.diff_view.highlight_colors = self.code_editor.highlight_colors
+            self.diff_view.before_title = "修改前 (HEAD)"
+            self.diff_view.after_title = "修改后 (当前)"
+            self.diff_view.language = _editor_language(node["name"])
+            self.diff_view.set_texts(before, node["text"], node["ranges"])
+            self.diff_view.visible = True
+            self.code_editor.visible = False
+            return
+
+        self.diff_view.visible = False
+        self.code_editor.visible = True
+        if view == "hex":
             self.code_editor.language = "plaintext"
             self.code_editor.line_numbers = False
             self.code_editor.highlight = False
-            self.code_editor.text = dump["text"]
         else:
-            text = _sanitize_editor_text(node.get("text", ""))
             self.code_editor.language = _editor_language(node["name"])
             self.code_editor.line_numbers = True
-            self.code_editor.highlight = True
-            self.code_editor.text = text
+            self.code_editor.highlight = state["supported"]
+        self.code_editor.text = node[view]
         self.code_editor.scroll = 0
         self.code_editor.scroll_x = 0
 
@@ -1946,17 +2412,20 @@ class AgentClientBase:
         self.tool_voice.x = _px(_send_x(width) - 34)
         self.tool_voice.y = _px(tool_y)
 
-        layout = self._chat_layout(width, height)
-        self.chat_scroll = layout["scroll_up"]
-        self._sync_chat_overlay(width, height)
+        self._sync_chat_preview(width, height, False)
+        self._layout_picture(width, height)
         self._sync_code_editor(width, height)
         self._sync_model_inputs(width, height)
         self.win.layout()
         self.code_editor.invalidate()
+        self.diff_view.invalidate()
 
     def run(self):
-        self.win.layout()
+        # 窗口创建前按 96 DPI 测量，实际缩放下的末尾位置要等客户区就绪后再取。
+        self.win.create_hidden()
         self.sync_chrome()
+        self.chat_preview.scroll = self.chat_preview.max_scroll
+        self.win.reveal()
         self.win.show()
 
     def stamp(self, p, name, x, y):
@@ -2017,15 +2486,11 @@ class AgentClientBase:
         self.live_items = []
         self.run_status_text = ""
         self.run_status_detail = ""
-        self.chat_scroll = 0
-        self.chat_scroll_hover = ""
-        self.chat_scroll_dragging = False
         self.hover = ""
-        self._clear_selection()
         self._clear_composer()
         self._load_current_messages()
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], True)
         self.chat_list.notify()
         self.win.invalidate()
 
@@ -2052,39 +2517,19 @@ class AgentClientBase:
 
     def _load_file_node(self, node):
         path = node.get("path", "")
-        loaded = {
+        self.file_generation = self.file_generation + 1
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            size = 0
+        return {
             "name": node.get("label", ""),
-            "label": node.get("label", ""),
             "path": path,
             "dir": False,
-            "size": 0,
+            "size": size,
+            "generation": self.file_generation,
             "supported": _is_text_name(node.get("label", "")),
-            "raw": b"",
-            "text": "",
         }
-        try:
-            loaded["size"] = os.path.getsize(path)
-        except Exception:
-            loaded["size"] = 0
-        size = loaded["size"]
-        limit = size
-        if loaded["supported"]:
-            if limit > MAX_TEXT_PREVIEW:
-                limit = MAX_TEXT_PREVIEW
-        else:
-            if limit > MAX_HEX_PREVIEW:
-                limit = MAX_HEX_PREVIEW
-        raw = b""
-        if limit > 0:
-            try:
-                data = fs.read_range(path, 0, limit)
-                if data is not None:
-                    raw = data
-            except Exception:
-                raw = b""
-        loaded["raw"] = raw
-        loaded["text"] = codex_data.decode_bytes(raw)
-        return loaded
 
     def on_file_tree_select(self, index):
         node = self.file_model.row(index)
@@ -2095,12 +2540,64 @@ class AgentClientBase:
             self.hover = ""
             self.win.invalidate()
             return
-        self._clear_selection()
         self.file_scroll = 0
-        self.file_mode = "auto"
         self.current_file = self._load_file_node(node)
+        self.file_mode = "text" if self.current_file["supported"] else "auto"
+        self._start_async_file_read(self.current_file)
         self.editor_key = ""
         self.hover = ""
+        size = self.design_client_size()
+        self._sync_code_editor(size[0], size[1])
+        self.win.layout()
+        self.win.invalidate()
+
+    def _start_async_file_read(self, node):
+        mode = self.file_mode
+        if mode == "auto" or mode in node or node.get(mode + "_loading", False):
+            return
+        node[mode + "_loading"] = True
+        task = threading.start(
+            "_read_file_worker", node["path"], node["generation"], mode,
+            node["supported"], node["size"])
+        if not task:
+            node[mode + "_loading"] = False
+            return
+        self.file_read_inflight = self.file_read_inflight + 1
+        if not self.file_read_polling:
+            self.file_read_polling = True
+            self.win.after(30, self._poll_file_read)
+
+    def _poll_file_read(self, ev):
+        while True:
+            result = threading.poll()
+            if result is None:
+                break
+            if self.file_read_inflight > 0:
+                self.file_read_inflight = self.file_read_inflight - 1
+            self._apply_file_read_result(result)
+        if self.file_read_inflight > 0:
+            self.win.after(60, self._poll_file_read)
+        else:
+            self.file_read_polling = False
+
+    def _apply_file_read_result(self, result):
+        if not isinstance(result, list):
+            return
+        if len(result) == 5 and result[0] == "history":
+            self._apply_history_page(result)
+            return
+        node = self.current_file
+        if (len(result) != 6 or result[0] != "file" or node is None or
+                node["generation"] != result[1]):
+            return
+        mode = result[2]
+        node[mode + "_loading"] = False
+        if result[3] is not None:
+            node[mode] = result[3]
+            node["git_before"] = result[4]
+            node["ranges"] = result[5]
+        if self.file_mode != mode or self.nav_mode != "files":
+            return
         size = self.design_client_size()
         self._sync_code_editor(size[0], size[1])
         self.win.layout()
@@ -2127,181 +2624,219 @@ class AgentClientBase:
         self.chat_list.scroll = 0
         self.chat_list.notify()
 
-    def build_chat_model(self, width, height):
-        right = width - 4
-        chat_right = right - 72
-        total_chars = 0
-        for item in self.messages:
-            total_chars = total_chars + len(str(item.get("text", "")))
-        live_key = []
-        for item in self.live_items:
-            live_key.append((item.get("id", ""), item.get("text", ""),
-                             bool(item.get("done", False))))
-        cache = self._chat_cache
-        if cache is not None:
-            if (cache["width"] == width and
-                    cache["messages"] is self.messages and
-                    cache["count"] == len(self.messages) and
-                    cache["chars"] == total_chars and
-                    cache["pending"] == self.pending_text and
-                    cache["live"] == live_key and
-                    cache["status"] == self.run_status_text and
-                    cache["status_detail"] == self.run_status_detail):
-                return cache["model"]
-        model = {
-            "bubbles": [],
-            "tails": [],
-            "avatars": [],
-            "blocks": [],
-            "lines": [],
-            "text": "",
-            "natural_h": 0,
-            "empty": False,
-            "status": None,
-        }
-        _build_real_chat(model, right, chat_right, self.messages,
-                         self.pending_text, self.live_items,
-                         self.run_status_text, self.run_status_detail)
-        parts = []
-        pos = 0
-        for line in model["lines"]:
-            line["doc_start"] = pos
-            parts.append(line["text"])
-            pos += len(line["text"]) + 1
-        model["text"] = "\n".join(parts)
-        self._chat_cache = {
-            "width": width,
-            "messages": self.messages,
-            "count": len(self.messages),
-            "chars": total_chars,
-            "pending": self.pending_text,
-            "live": live_key,
-            "status": self.run_status_text,
-            "status_detail": self.run_status_detail,
-            "model": model,
-        }
-        return model
+    def _picture_button(self, text):
+        button = ui.button(text)
+        button.y = _px(7)
+        button.width = _px(90)
+        button.height = _px(32)
+        button.background = "#F1F2F3"
+        button.hover_background = "#E2E5E9"
+        button.foreground = CHAT_TEXT
+        button.border_width = 0
+        button.border_radius = _px(8)
+        button.font_size = _px(13)
+        self.picture_panel.add(button)
+        return button
 
-    def _chat_layout(self, width, height):
-        model = self.build_chat_model(width, height)
-        input_top = _input_top(height)
-        view_h = input_top - 80
-        if view_h < 1:
-            view_h = 1
-        natural_h = model["natural_h"]
-        max_scroll = natural_h - view_h
-        if max_scroll < 0:
-            max_scroll = 0
-        scroll_up = _clamp(self.chat_scroll, 0, max_scroll)
-        if natural_h <= view_h:
-            origin_y = 80
+    def _layout_picture(self, width, height):
+        self.picture_panel.width = _px(width)
+        self.picture_panel.height = _px(height - 32)
+        self.photo.width = _px(width)
+        self.photo.height = _px(height - 78)
+        self.photo_fit.x = _px(12)
+        self.photo_actual.x = _px(110)
+        self.photo_close.x = _px(width - 102)
+
+    def _open_picture(self, source):
+        # 点击才解码大图，关闭时释放。滚动中的聊天文档继续只持有小图。
+        try:
+            picture = _chat_picture(source, 8192)
+        except Exception:
+            picture = None
+        if picture is None:
+            self.show_toast("图片已失效或无法预览")
+            return
+        self.photo.image = picture
+        # Markdown 仍持有上次点击的焦点，暂停它的快捷键以便 Esc 能关闭预览。
+        self.chat_preview.enabled = False
+        self.picture_panel.visible = True
+        self.win.layout()
+        self.photo.fit = True
+        self.win.invalidate()
+
+    def on_photo_fit(self, ev):
+        self.photo.fit = True
+
+    def on_photo_actual(self, ev):
+        self.photo.zoom = 1.0
+
+    def close_picture(self, ev):
+        self.picture_panel.visible = False
+        self.chat_preview.enabled = True
+        self.photo.image = None
+        self.win.layout()
+        self.win.invalidate()
+
+    def on_picture_background(self, ev):
+        # 工具栏空白处也应拦截点击，避免触发下层聊天操作。
+        return
+
+    def on_window_key(self, ev):
+        if self.picture_panel.visible and ev[0] == "Escape":
+            self.close_picture(ev)
+        elif self.project_menu.visible and ev[0] == "Escape":
+            self.close_project_menu(ev)
+
+    def _open_chat_target(self, url):
+        if not url or "\x00" in url or "\r" in url or "\n" in url:
+            self.show_toast("链接格式无效")
+            return
+        lower = url.lower()
+        if (lower.startswith("https://") or lower.startswith("http://") or
+                lower.startswith("mailto:")):
+            target = url
         else:
-            origin_y = 80 - (max_scroll - scroll_up)
-        return {
-            "model": model,
-            "origin_y": origin_y,
-            "max_scroll": max_scroll,
-            "view_h": view_h,
-            "input_top": input_top,
-            "right": width - 4,
-            "scroll_up": scroll_up,
-        }
+            cwd = self.current_session.get("cwd", "") if self.current_session is not None else ""
+            target = _chat_file_path(url, cwd or self._current_project_cwd())
+        if not target or not os.filedialog.open_with(target):
+            self.show_toast("无法打开链接或文件")
 
-    def _sync_chat_overlay(self, width, height):
-        layout = self._chat_layout(width, height)
-        self.chat_scroll = layout["scroll_up"]
+    def on_chat_link(self, url):
+        if url in self.chat_image_paths:
+            self._open_picture(self.chat_image_paths[url])
+            return
+        activity = self.activity_links.get(url, None)
+        if activity is None:
+            self._open_chat_target(url)
+            return
+        if activity.get("kind") == "file":
+            self._open_chat_target(activity["path"])
+            return
+        # 查看历史时保持标题位置。当前回合沿用预览的跟随逻辑，贴底时显示新展开的内容。
+        scroll = self.chat_preview.scroll
+        key = "expanded"
+        if "/command/" in url:
+            key = "command_expanded"
+        elif "/tool/" in url:
+            key = "output_expanded" if url.endswith("/output") else "tool_expanded"
+        activity[key] = not activity.get(key, False)
+        size = self.design_client_size()
+        self._sync_chat_preview(size[0], size[1], False)
+        if self.active_run is None or activity is not self.active_run["activity"]:
+            self.chat_preview.scroll = min(scroll, self.chat_preview.max_scroll)
+        self.win.invalidate()
 
-    def _drag_chat_scroll_to(self, y, geo):
-        thumb_y = y - self.chat_scroll_drag_offset
-        low = geo["track_y"]
-        high = geo["track_y"] + geo["travel"]
-        thumb_y = _clamp(thumb_y, low, high)
-        ratio = 1.0 - (thumb_y - low) / float(geo["travel"])
-        value = int(ratio * geo["max_scroll"] + 0.5)
-        value = _clamp(value, 0, geo["max_scroll"])
-        if value != self.chat_scroll:
-            self.chat_scroll = value
+    def _reset_history(self):
+        self.history_generation = self.history_generation + 1
+        self.history_before = 0
+        self.history_busy = False
+
+    def on_chat_scroll(self, offset):
+        if (offset > _px(240) or self.history_before <= 0 or self.history_busy or
+                self.nav_mode != "chat" or self.closing or self.current_session is None):
+            return
+        self.history_busy = True
+        path = self.current_session.get("path", "")
+        task = threading.start("_history_worker", path, self.history_before, self.history_generation)
+        if not task:
+            self.history_busy = False
+            self.show_toast("无法读取更早的消息")
+            return
+        # 文件预览和会话加载共用一个线程池，结果统一从同一个队列取走。
+        self.file_read_inflight = self.file_read_inflight + 1
+        if not self.file_read_polling:
+            self.file_read_polling = True
+            self.win.after(45, self._poll_file_read)
+
+    def _apply_history_page(self, result):
+        if result[1] != self.history_generation or result[2] != self.history_before:
+            return
+        if self.closing or self.nav_mode != "chat" or result[3] < 0:
+            self.history_busy = False
+            if result[3] < 0 and not self.closing:
+                self.show_toast("读取历史消息失败")
+            return
+        self.history_before = result[3]
+        if result[4]:
+            view = self.chat_preview
+            # 以当前可见内容距文档末尾的距离为锚点，加载期间继续滚动也不会跳。
+            distance = view.max_scroll - view.scroll
+            selected = view.selected
+            if selected:
+                selection = view.selection
+                old_size = len(view.plain_text.encode("utf-8"))
+            self.messages = result[4] + self.messages
+            size = self.design_client_size()
+            self._sync_chat_preview(size[0], size[1], False)
+            view.scroll = max(0, view.max_scroll - distance)
+            if selected:
+                shift = len(view.plain_text.encode("utf-8")) - old_size
+                view.selection = [selection[0] + shift, selection[1] + shift]
+                if view.selected != selected:
+                    view.selection = None
             self.win.invalidate()
+        self.history_busy = False
+        self.on_chat_scroll(self.chat_preview.scroll)
 
-    def _hit_line(self, layout, x, y):
-        input_top = layout["input_top"]
-        if y < 80 or y >= input_top:
-            return None
-        lines = layout["model"]["lines"]
-        if len(lines) == 0:
-            return None
-        origin_y = layout["origin_y"]
-        idx = _line_index_near(lines, y - origin_y - 3)
-        count = len(lines)
-        while idx < count:
-            line = lines[idx]
-            idx = idx + 1
-            ly = line["y"] + origin_y
-            if ly > y + 3:
-                break
-            lh = line["h"]
-            if y < ly - 3 or y > ly + lh + 3:
-                continue
-            lw = _text_width(line["text"], line["size"])
-            if x < line["x"] - 8 or x > line["x"] + lw + 20:
-                continue
-            off = _char_index_at_x(line["text"], x - line["x"], line["size"])
-            return [line, off]
-        return None
+    def _sync_chat_preview(self, width, height, reset):
+        view = self.chat_preview
+        view.visible = self.nav_mode == "chat"
+        if not view.visible:
+            return
 
-    def _nearest_offset(self, layout, x, y):
-        lines = layout["model"]["lines"]
-        if len(lines) == 0:
-            return None
-        origin_y = layout["origin_y"]
-        input_top = layout["input_top"]
-        if y < 80:
-            y = 80
-        if y >= input_top:
-            y = input_top - 1
-        idx = _line_index_near(lines, y - origin_y)
-        first = idx - 1
-        if first < 0:
-            first = 0
-        last = idx + 1
-        if last >= len(lines):
-            last = len(lines) - 1
-        best = lines[first]
-        best_d = 100000.0
-        j = first
-        while j <= last:
-            line = lines[j]
-            j = j + 1
-            ly = line["y"] + origin_y
-            lh = line["h"]
-            if y < ly:
-                dist = ly - y
-            elif y > ly + lh:
-                dist = y - (ly + lh)
-            else:
-                dist = 0.0
-            if dist < best_d:
-                best_d = dist
-                best = line
-        off = _char_index_at_x(best["text"], x - best["x"], best["size"])
-        return best["doc_start"] + off
-
-    def _clear_selection(self):
-        self.sel_anchor = None
-        self.sel_caret = None
-        self.selecting = False
-
-    def _sel_bounds(self):
-        if self.sel_anchor is None or self.sel_caret is None:
-            return None
-        a = self.sel_anchor
-        b = self.sel_caret
-        if a > b:
-            a = self.sel_caret
-            b = self.sel_anchor
-        if a == b:
-            return None
-        return [a, b]
+        w = _px(max(1, width - 4 - 317))
+        h = _px(max(1, _input_top(height) - 80))
+        padding = max(_px(18), (w - _px(CHAT_CONTENT_MAX_WIDTH) + 1) // 2)
+        self.activity_links = {}
+        images = {}
+        document, end = _chat_document(self.messages, self.pending_text,
+                                       self.live_items, self.run_status_text,
+                                       self.run_status_detail, self.active_run,
+                                       self.activity_links, images, w - 2 * padding)
+        # 原生预览在替换文档时会重置选区和滚动位置。向上翻阅时保留阅读位置。
+        scroll = view.scroll
+        follow = reset or self.chat_document == "" or scroll >= view.max_scroll - 1
+        changed = document != self.chat_document
+        selected = view.selected if changed and not reset else ""
+        if selected != "":
+            selection = view.selection
+        if reset:
+            view.selection = None
+        resized = view.width != w or view.height != h
+        if resized:
+            # 只收窄正文，预览仍占满聊天区，滚动条保持贴边。
+            view.pad_x = padding
+            view.width = w
+            view.height = h
+        if end != self.chat_end:
+            view.render_style = {
+                "custom_formats": _chat_formats(end), "link_underline": False,
+                "font_family": "Microsoft YaHei UI", "body": CHAT_TEXT, "strong": CHAT_TEXT,
+                "inline_code": CHAT_TEXT, "inline_code_font": "Consolas",
+                "inline_code_bg": "#E9EAEB", "inline_code_border": "",
+                "inline_code_border_width": 0, "inline_code_radius": 5,
+                "quote_bar": "#E7E9EB", "quote_bar_width": 1, "quote_indent": 17,
+                "quote_text": CHAT_HINT, "quote_bottom_gap": 0,
+            }
+            self.chat_end = end
+        if images != self.chat_image_paths:
+            sources, self.chat_thumbnails = _chat_images(images, self.entry_icons, self.chat_thumbnails)
+            view.image_sources = sources
+            self.chat_image_paths = images
+        if changed:
+            view.text = document
+            self.chat_document = document
+        if resized:
+            self.win.layout()
+        if changed or resized or reset:
+            view.scroll = view.max_scroll if follow else min(scroll, view.max_scroll)
+        if selected != "":
+            view.selection = selection
+            if view.selected != selected:
+                view.selection = None
+        # 最近一轮有时只有几行，尚未产生滚动范围时也要补齐首屏。
+        if self.history_before and view.scroll <= _px(240):
+            self.on_chat_scroll(view.scroll)
 
     def paint_surface(self, painter):
         p = _ScaledPainter(painter)
@@ -2314,7 +2849,9 @@ class AgentClientBase:
         self.paint_header(p, width, height)
         self.paint_list(p, width, height)
         if self.nav_mode == "chat":
-            self.paint_chat(p, width, height)
+            if self.chat_document == "":
+                p.text("暂无消息，在下方输入内容开始新的 Codex 会话",
+                       317, 150, width - 321, 24, 13, TEXT_MUTED, "center")
             self.paint_input(p, width, height)
         elif self.nav_mode == "files":
             self.paint_file_preview(p, width, height)
@@ -2379,6 +2916,9 @@ class AgentClientBase:
                 title_w = 120
         elif self.current_file is not None:
             title = str(self.current_file.get("name", ""))
+            if (self.current_file["supported"] and
+                    self.current_file["size"] > MAX_TEXT_PREVIEW):
+                title = title + " · 仅预览前 8 MB"
             title_w = right - 330 - 80
             if title_w < 160:
                 title_w = 160
@@ -2404,154 +2944,11 @@ class AgentClientBase:
 
     def paint_list(self, p, width, height):
         if self.nav_mode == "chat" and len(self.filtered) == 0:
-            p.text("没有找到相关聊天", 60, 150, 256, 24, 13,
+            tip = "没有找到相关聊天" if self.query else "当前项目暂无会话"
+            p.text(tip, 60, 150, 256, 24, 13,
                    TEXT_MUTED, "center")
 
 class AgentClientApp(AgentClientBase):
-    def paint_chat(self, p, width, height):
-        right = width - 4
-        if right - 317 <= 0:
-            return
-        layout = self._chat_layout(width, height)
-        input_top = layout["input_top"]
-        view_h = layout["view_h"]
-        if input_top <= 80:
-            return
-        model = layout["model"]
-        origin_y = layout["origin_y"]
-
-        p.push_clip(317, 80, right - 317, view_h)
-
-        bubbles = model["bubbles"]
-        if len(bubbles) > 0:
-            brange = _visible_range(bubbles, origin_y, 76, input_top + 4, 0)
-            bi = brange[0]
-            while bi < brange[1]:
-                b = bubbles[bi]
-                bi = bi + 1
-                by = b["y"] + origin_y
-                p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
-                                  b["fill"])
-                if b["stroke"] != "":
-                    p.stroke_round_rect(b["x"], by, b["w"], b["h"], b["r"], 1,
-                                        b["stroke"])
-
-        widths = [1, 2, 3, 4, 5, 5, 5, 4, 3, 2, 1]
-        tails = model["tails"]
-        for t in tails:
-            ty = t["y"] + origin_y
-            if ty + 24 < 76 or ty > input_top + 4:
-                continue
-            for i in range(len(widths)):
-                if t["side"] == "right":
-                    p.fill_rect(t["x"], ty + 12 + i, widths[i], 1, t["color"])
-                else:
-                    p.fill_rect(t["x"] - widths[i], ty + 12 + i, widths[i], 1,
-                                t["color"])
-
-        avatars = model["avatars"]
-        for a in avatars:
-            ay = a["y"] + origin_y
-            if ay + 36 < 76 or ay > input_top + 4:
-                continue
-            self.stamp(p, a["name"], a["x"], ay)
-
-        blocks = model.get("blocks", [])
-        if len(blocks) > 0:
-            blrange = _visible_range(blocks, origin_y, 76, input_top + 4, 0)
-            bl = blrange[0]
-            while bl < blrange[1]:
-                b = blocks[bl]
-                bl = bl + 1
-                by = b["y"] + origin_y
-                if b["r"] > 0:
-                    p.fill_round_rect(b["x"], by, b["w"], b["h"], b["r"],
-                                      b["fill"])
-                    if b.get("stroke", "") != "":
-                        p.stroke_round_rect(b["x"], by, b["w"], b["h"],
-                                            b["r"], 1, b["stroke"])
-                else:
-                    p.fill_rect(b["x"], by, b["w"], b["h"], b["fill"])
-
-        lines = model["lines"]
-        if len(lines) > 0:
-            lrange = _visible_range(lines, origin_y, 80, input_top, 6)
-            lfirst = lrange[0]
-            llast = lrange[1]
-            bounds = self._sel_bounds()
-            if bounds is not None:
-                rects = _selection_rects(lines, bounds[0], bounds[1],
-                                         origin_y, lfirst, llast)
-                for r in rects:
-                    p.fill_rect(r[0], r[1], r[2], r[3], SELECTION_BG)
-            li = lfirst
-            while li < llast:
-                line = lines[li]
-                li = li + 1
-                sy = line["y"] + origin_y
-                text = line["text"]
-                if text == "":
-                    continue
-                segs = line["segments"]
-                if segs is not None:
-                    for seg in segs:
-                        p.text(seg[1], seg[0], sy, line["max_w"], line["h"],
-                               line["size"], seg[2], "left")
-                        if len(seg) > 3 and seg[3]:
-                            p.text(seg[1], seg[0] + 0.7, sy, line["max_w"],
-                                   line["h"], line["size"], seg[2], "left")
-                else:
-                    p.text(text, line["x"], sy, line["max_w"], line["h"],
-                           line["size"], line["color"], "left")
-                    if line.get("bold", False):
-                        p.text(text, line["x"] + 0.7, sy, line["max_w"],
-                               line["h"], line["size"], line["color"], "left")
-
-        status = model.get("status", None)
-        if status is not None:
-            sy = status["y"] + origin_y
-            if sy + status["h"] >= 80 and sy <= input_top:
-                p.text(status["text"], status["x"], sy, status["max_w"],
-                       status["h"], status["size"], PRIMARY, "left")
-            detail = status.get("detail", "")
-            if detail != "":
-                dy = status["detail_y"] + origin_y
-                if dy + 16 >= 80 and dy <= input_top:
-                    p.text(detail, status["x"], dy, status["max_w"], 16, 11,
-                           TEXT_MUTED, "left")
-
-        if model["empty"]:
-            p.text("暂无消息，在下方输入内容开始新的 Codex 会话", 317, 150,
-                   right - 317, 24, 13,
-                   TEXT_MUTED, "center")
-
-        p.pop_clip()
-
-        geo = _chat_scrollbar_geometry(layout)
-        if geo is not None:
-            track_x = geo["track_x"]
-            track_y = geo["track_y"]
-            track_w = geo["track_w"]
-            track_h = geo["track_h"]
-            p.fill_round_rect(track_x, track_y, track_w, track_h, 3,
-                              SCROLL_TRACK)
-            thumb_x = track_x
-            thumb_w = track_w
-            radius = 3
-            color = SCROLL_THUMB
-            if self.chat_scroll_dragging:
-                thumb_x = track_x - 2
-                thumb_w = 10
-                radius = 5
-                color = SCROLL_THUMB_ACTIVE
-            elif self.chat_scroll_hover != "":
-                thumb_x = track_x - 2
-                thumb_w = 10
-                radius = 5
-                color = SCROLL_THUMB_HOVER
-            p.fill_round_rect(thumb_x, geo["thumb_y"], thumb_w,
-                              geo["thumb_h"], radius, color)
-
     def paint_file_preview(self, p, width, height):
         right = width - 4
         geo = _file_preview_geometry(width, height)
@@ -2629,6 +3026,12 @@ class AgentClientApp(AgentClientBase):
                        24, 15, TEXT_DARK, "center")
                 p.text("请选择“以文本形式打开”或“以十六进制形式打开”查看原始内容",
                        x + 24, mid - 2, w - 48, 22, 13, TEXT_MUTED, "center")
+        if view != "prompt" and node.get(view) is None:
+            label = "读取文件失败"
+            if node.get(view + "_loading", False):
+                label = "正在读取文件…"
+            p.text(label, x, state["view_top"] + state["view_h"] // 2 - 12,
+                   w, 24, 13, TEXT_MUTED, "center")
         # 其余情况由上层透明的 CodeEditor 绘制正文、行号与滚动条。
         return
 
@@ -3324,16 +3727,10 @@ class AgentClientApp(AgentClientBase):
     def paint_toast(self, p, width, height):
         if self.toast == "":
             return
-        tw = int(_text_width(self.toast, 12) + 28.5)
-        if tw < 76:
-            tw = 76
-        if tw > width - 40:
-            tw = width - 40
+        tw = min(max(76, int(_text_width(self.toast, 12) + 28.5)), width - 357)
         tx = 317 + (width - 4 - 317 - tw) // 2
-        if self.nav_mode == "chat":
-            ty = _input_top(height) - 44
-        else:
-            ty = height - 52
+        # 预览区是独立控件，会遮住底层画布。把提示放在预览区域上方。
+        ty = 42 if self.nav_mode in ["chat", "files"] else height - 52
         if ty < 12:
             ty = 12
         p.fill_round_rect(tx, ty, tw, 28, 6, "#E6161616")
@@ -3386,219 +3783,19 @@ class AgentClientApp(AgentClientBase):
 
     def on_surface_move(self, ev):
         pos = self.design_pos(ev)
-        x = pos[0]
-        y = pos[1]
         size = self.design_client_size()
-        width = size[0]
-        height = size[1]
-        right = width - 4
-        scroll_hit = ""
-        if self.nav_mode == "chat" and not self.selecting:
-            layout = self._chat_layout(width, height)
-            geo = _chat_scrollbar_geometry(layout)
-            if self.chat_scroll_dragging:
-                if geo is None:
-                    self.chat_scroll_dragging = False
-                else:
-                    self._drag_chat_scroll_to(y, geo)
-                    changed = False
-                    if self.chat_scroll_hover != "thumb":
-                        self.chat_scroll_hover = "thumb"
-                        changed = True
-                    if self.hover != "":
-                        self.hover = ""
-                        changed = True
-                    if changed:
-                        self.win.invalidate()
-                    self.surface.cursor = "arrow"
-                    return
-            scroll_hit = _chat_scrollbar_hit(geo, x, y)
-        if self.selecting and self.nav_mode == "chat":
-            layout = self._chat_layout(width, height)
-            offset = self._nearest_offset(layout, x, y)
-            if offset is not None and offset != self.sel_caret:
-                self.sel_caret = offset
-                self.win.invalidate()
-        target = ""
-        if scroll_hit == "":
-            target = self._hover_target(x, y, width, height)
+        target = self._hover_target(pos[0], pos[1], size[0], size[1])
         if target != self.hover:
             self.hover = target
             self.win.invalidate()
-        if scroll_hit != self.chat_scroll_hover:
-            self.chat_scroll_hover = scroll_hit
-            self.win.invalidate()
-        cursor = "arrow"
-        if self.nav_mode == "chat" and scroll_hit == "":
-            input_top = _input_top(height)
-            if x >= 317 and x < right and y >= 80 and y < input_top:
-                cursor = "text"
-        self.surface.cursor = cursor
 
     def on_surface_leave(self, ev):
-        self.surface.cursor = "arrow"
-        changed = False
         if self.hover != "":
             self.hover = ""
-            changed = True
-        if self.selecting:
-            self.selecting = False
-            changed = True
-        if self.chat_scroll_dragging:
-            self.chat_scroll_dragging = False
-            changed = True
-        if self.chat_scroll_hover != "":
-            self.chat_scroll_hover = ""
-            changed = True
-        if changed:
             self.win.invalidate()
-
-    def on_surface_down(self, ev):
-        if self.nav_mode == "files":
-            return
-        pos = self.design_pos(ev)
-        x = pos[0]
-        y = pos[1]
-        size = self.design_client_size()
-        width = size[0]
-        height = size[1]
-        if self.nav_mode != "chat":
-            return
-        right = width - 4
-        input_top = _input_top(height)
-        if x < 317 or x >= right or y < 80 or y >= input_top:
-            return
-        layout = self._chat_layout(width, height)
-        geo = _chat_scrollbar_geometry(layout)
-        zone = _chat_scrollbar_hit(geo, x, y)
-        if zone == "thumb":
-            self._clear_selection()
-            self.chat_scroll_dragging = True
-            self.chat_scroll_drag_offset = _clamp(
-                y - geo["thumb_y"], 0.0, float(geo["thumb_h"]))
-            self.chat_scroll_hover = "thumb"
-            self.hover = ""
-            self.surface.cursor = "arrow"
-            self.win.invalidate()
-            return
-        if zone == "track":
-            self._clear_selection()
-            self.chat_scroll_dragging = True
-            self.chat_scroll_drag_offset = geo["thumb_h"] * 0.5
-            self.chat_scroll_hover = "thumb"
-            self.hover = ""
-            self._drag_chat_scroll_to(y, geo)
-            self.surface.cursor = "arrow"
-            self.win.invalidate()
-            return
-        self._clear_selection()
-        hit = self._hit_line(layout, x, y)
-        if hit is None:
-            self.win.invalidate()
-            return
-        offset = hit[0]["doc_start"] + hit[1]
-        self.sel_anchor = offset
-        self.sel_caret = offset
-        self.selecting = True
-        self.win.invalidate()
-
-    def on_surface_up(self, ev):
-        if self.chat_scroll_dragging:
-            self.chat_scroll_dragging = False
-            pos = self.design_pos(ev)
-            size = self.design_client_size()
-            layout = self._chat_layout(size[0], size[1])
-            geo = _chat_scrollbar_geometry(layout)
-            self.chat_scroll_hover = _chat_scrollbar_hit(geo, pos[0], pos[1])
-            self.win.invalidate()
-            return
-        if not self.selecting:
-            return
-        self.selecting = False
-        if (self.sel_anchor is not None and self.sel_caret is not None and
-                self.sel_anchor == self.sel_caret):
-            self.sel_anchor = None
-            self.sel_caret = None
-        self.win.invalidate()
-
-    def on_surface_double_click(self, ev):
-        if self.nav_mode == "files":
-            return
-        pos = self.design_pos(ev)
-        x = pos[0]
-        y = pos[1]
-        size = self.design_client_size()
-        width = size[0]
-        height = size[1]
-        if self.nav_mode != "chat":
-            return
-        right = width - 4
-        input_top = _input_top(height)
-        if x < 317 or x >= right or y < 80 or y >= input_top:
-            return
-        self.selecting = False
-        layout = self._chat_layout(width, height)
-        geo = _chat_scrollbar_geometry(layout)
-        if _chat_scrollbar_hit(geo, x, y) != "":
-            return
-        hit = self._hit_line(layout, x, y)
-        if hit is None:
-            self._clear_selection()
-            self.win.invalidate()
-            return
-        model = layout["model"]
-        index = hit[0]["doc_start"] + hit[1]
-        word = _word_range(model["text"], index)
-        if word[1] > word[0]:
-            self.sel_anchor = word[0]
-            self.sel_caret = word[1]
-            self.win.invalidate()
-
-    def on_surface_key(self, ev):
-        if len(ev) < 1:
-            return
-        if self.nav_mode != "chat":
-            return
-        key = ev[0]
-        if key == "Ctrl+A":
-            size = self.design_client_size()
-            layout = self._chat_layout(size[0], size[1])
-            text = layout["model"]["text"]
-            if text != "":
-                self.sel_anchor = 0
-                self.sel_caret = len(text)
-                self.selecting = False
-                self.win.invalidate()
-        elif key == "Ctrl+C":
-            self.copy_selection()
-        elif key == "Escape":
-            if self.sel_anchor is not None or self.sel_caret is not None:
-                self._clear_selection()
-                self.win.invalidate()
-
-    def copy_selection(self):
-        if self.nav_mode != "chat":
-            return
-        bounds = self._sel_bounds()
-        if bounds is None:
-            return
-        size = self.design_client_size()
-        layout = self._chat_layout(size[0], size[1])
-        text = layout["model"]["text"]
-        part = text[bounds[0]:bounds[1]]
-        if part == "":
-            return
-        self.clipboard_input.text = part
-        self.clipboard_input.select_all()
-        ok = self.clipboard_input.copy()
-        self.clipboard_input.text = ""
-        if ok:
-            self.show_toast("已复制")
-        else:
-            self.show_toast("复制失败")
 
     def on_any_wheel(self, ev):
-        if len(ev) < 3:
+        if self.nav_mode != "model" or self.model_modal != "" or len(ev) < 3:
             return
         delta = ev[0]
         pos = self.design_pos([ev[1], ev[2]])
@@ -3617,44 +3814,30 @@ class AgentClientApp(AgentClientBase):
             step = 1
         if delta < 0 and step >= 0:
             step = -1
-        if self.nav_mode == "model":
-            if self.model_modal != "":
-                return
-            g = _model_page_geometry(width, height)
-            changed = False
-            if x >= g["p_x"] and x < g["p_x"] + g["col_w"]:
-                before = self.model_provider_scroll
-                providers = self.model_store.get("providers", [])
-                max_scroll = len(providers) * MODEL_PROVIDER_ROW_H - g["list_h"]
-                if max_scroll < 0:
-                    max_scroll = 0
-                self.model_provider_scroll = _clamp(
-                    before + step, 0, max_scroll)
-                changed = self.model_provider_scroll != before
-            elif x >= g["m_x"] and x < g["m_x"] + g["col_w"]:
-                provider = self._provider_at_selection()
-                count = 0
-                if provider is not None:
-                    count = len(provider.get("models", []))
-                max_scroll = count * MODEL_MODEL_ROW_H - g["list_h"]
-                if max_scroll < 0:
-                    max_scroll = 0
-                before = self.model_model_scroll
-                self.model_model_scroll = _clamp(
-                    before + step, 0, max_scroll)
-                changed = self.model_model_scroll != before
-            if changed:
-                self.win.invalidate()
-            return
-        if self.nav_mode != "chat":
-            return
-        input_top = _input_top(height)
-        if y >= input_top:
-            return
-        layout = self._chat_layout(width, height)
-        before = self.chat_scroll
-        self.chat_scroll = _clamp(before + step, 0, layout["max_scroll"])
-        if self.chat_scroll != before:
+        g = _model_page_geometry(width, height)
+        changed = False
+        if x >= g["p_x"] and x < g["p_x"] + g["col_w"]:
+            before = self.model_provider_scroll
+            providers = self.model_store.get("providers", [])
+            max_scroll = len(providers) * MODEL_PROVIDER_ROW_H - g["list_h"]
+            if max_scroll < 0:
+                max_scroll = 0
+            self.model_provider_scroll = _clamp(
+                before + step, 0, max_scroll)
+            changed = self.model_provider_scroll != before
+        elif x >= g["m_x"] and x < g["m_x"] + g["col_w"]:
+            provider = self._provider_at_selection()
+            count = 0
+            if provider is not None:
+                count = len(provider.get("models", []))
+            max_scroll = count * MODEL_MODEL_ROW_H - g["list_h"]
+            if max_scroll < 0:
+                max_scroll = 0
+            before = self.model_model_scroll
+            self.model_model_scroll = _clamp(
+                before + step, 0, max_scroll)
+            changed = self.model_model_scroll != before
+        if changed:
             self.win.invalidate()
 
     def on_search_input(self, text):
@@ -3714,16 +3897,13 @@ class AgentClientApp(AgentClientBase):
         self.active_run = run
         self.pending_text = msg
         self.live_items = []
+        self.live_has_activity = False
         self.run_status_text = "正在启动 Codex…"
         self.run_status_detail = ""
         self._clear_composer()
-        self.chat_scroll = 0
-        self.chat_scroll_hover = ""
-        self.chat_scroll_dragging = False
         self.hover = ""
-        self._clear_selection()
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], True)
         self.win.invalidate()
 
     def _stop_active_run(self):
@@ -3737,7 +3917,7 @@ class AgentClientApp(AgentClientBase):
         self.run_status_text = "正在停止…"
         self.run_status_detail = ""
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], False)
         self.win.invalidate()
         self.show_toast("正在停止 Codex…")
 
@@ -3761,6 +3941,8 @@ class AgentClientApp(AgentClientBase):
             status_detail = str(run.get("status_detail", "") or "")
         live_items = []
         for item in run.get("live_items", []):
+            if item.get("kind") == "progress":
+                continue
             text = str(item.get("text", ""))
             if text.strip() == "":
                 continue
@@ -3769,17 +3951,20 @@ class AgentClientApp(AgentClientBase):
                 "text": text,
                 "done": bool(item.get("done", False)),
             })
-        changed = (status_text != self.run_status_text or
+        # 折叠期间首个可见步骤需要把灰色标题变成链接，之后的增量无需重排。
+        has_activity = _has_activity(run["activity"]["steps"])
+        changed = (run["activity"].get("expanded", False) or
+                   has_activity != self.live_has_activity or
+                   status_text != self.run_status_text or
                    status_detail != self.run_status_detail or
                    live_items != self.live_items)
         self.run_status_text = status_text
         self.run_status_detail = status_detail
         self.live_items = live_items
+        self.live_has_activity = has_activity
         if changed:
             size = self.design_client_size()
-            if self.chat_scroll < 0:
-                self.chat_scroll = 0
-            self._sync_chat_overlay(size[0], size[1])
+            self._sync_chat_preview(size[0], size[1], False)
             self.win.invalidate()
 
     def _finish_active_run(self, run):
@@ -3820,21 +4005,35 @@ class AgentClientApp(AgentClientBase):
 
         if was_new and self.current_session is None:
             self.messages = []
-            if submitted != "":
-                self.messages.append({"role": "user", "text": submitted})
-        elif submitted != "" and self.current_session is not None:
-            has_user = False
-            i = len(self.messages) - 1
-            while i >= 0:
-                if self.messages[i].get("role", "") == "user":
-                    text_value = codex_data.collapse_text(
-                        str(self.messages[i].get("text", "")), 240)
-                    if text_value == codex_data.collapse_text(submitted, 240):
-                        has_user = True
+        if submitted != "":
+            user = None
+            for i in range(len(self.messages) - 1, -1, -1):
+                if self.messages[i]["role"] == "user":
+                    if self.messages[i]["text"].strip() == submitted.strip():
+                        user = self.messages[i]
                     break
-                i = i - 1
-            if not has_user:
-                self.messages.append({"role": "user", "text": submitted})
+            if user is None:
+                user = {"role": "user", "text": submitted}
+                self.messages.append(user)
+
+            # 会话可能还没写完，缺少步骤或耗时时沿用本次实时通知。
+            saved = user.get("activity", {})
+            current = run["activity"]
+            if len(saved.get("steps", [])) == 0:
+                saved["steps"] = current["steps"]
+            if saved.get("duration_ms") is None:
+                saved["duration_ms"] = current.get("duration_ms")
+            saved["expanded"] = current.get("expanded", False)
+            if saved["expanded"]:
+                # 完成时切换到落盘数据，保留实时回复中已经展开的分组。
+                for i in range(min(len(saved["steps"]), len(current["steps"]))):
+                    source = current["steps"][i]
+                    dest = saved["steps"][i]
+                    if source["kind"] == dest["kind"]:
+                        for key in ["expanded", "command_expanded", "tool_expanded", "output_expanded"]:
+                            if source.get(key):
+                                dest[key] = True
+            user["activity"] = saved
 
         if cancelled:
             self.show_toast("已停止")
@@ -3864,7 +4063,7 @@ class AgentClientApp(AgentClientBase):
             self._update_session_from_text(submitted)
         self._refresh_filtered()
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], False)
         self.chat_list.notify()
         self.win.invalidate()
 
@@ -3877,25 +4076,199 @@ class AgentClientApp(AgentClientBase):
     def on_nav_model(self, ev):
         self._activate_nav("model")
 
+    def make_project_row(self, index):
+        return ui.load("layouts/project_row")
+
+    def bind_project_row(self, view, index, path):
+        current = codex_data.project_key(path) == codex_data.project_key(self.project["path"])
+        title = view.find("projectTitle")
+        title.text = self.menu_projects[index]["name"]
+        title.foreground = PRIMARY_DARK if current else TEXT_DARK
+        view.find("projectPath").text = path
+        view.find("projectCurrent").visible = current
+
     def on_project_switch(self, ev):
-        if len(self.projects) == 0:
+        if self.nav_mode != "files" or not self.projects:
             return
-        index = (self.project_index + 1) % len(self.projects)
+        if self.project_menu.visible:
+            self.close_project_menu(ev)
+            return
+        # 打开后即使会话刷新、项目重新排序，也按菜单里看到的路径切换。
+        self.menu_projects = list(self.projects)
+        paths = []
+        for project in self.menu_projects:
+            paths.append(project["path"])
+        self.project_list.height = self.project_list.row_height * min(7, len(paths))
+        self.project_popup.height = self.project_list.height + _px(10)
+        self.project_list.items = paths
+        self.project_list.selected = self.project_index
+        self.project_menu.visible = True
+        self.win.layout()
+        self.win.invalidate()
+
+    def close_project_menu(self, ev):
+        self.project_menu.visible = False
+        self.win.invalidate()
+
+    def on_project_add(self, ev):
+        path = os.filedialog.folder("选择项目文件夹", self.project["path"])
+        if path:
+            self._add_projects([path])
+
+    def on_project_drop(self, paths):
+        if self.project_dialog is not None or self.closing:
+            return
+        folders = _project_paths(paths, True)
+        if not folders:
+            return
+        self.close_project_menu(None)
+        content = ui.load("layouts/project_confirm")
+        question = "将这个文件夹添加为新项目并切换过去吗？"
+        if len(folders) > 1:
+            question = "添加这 " + str(len(folders)) + " 个项目并切换到第一个项目吗？"
+        elif self._find_project_index(folders[0]) >= 0:
+            question = "该文件夹已在项目列表中，切换到这个项目吗？"
+            content.find("confirm").text = "切换项目"
+        content.find("question").text = question
+        lines = []
+        for folder in folders:
+            line = ""
+            width = 0
+            for ch in folder:
+                if width + _char_width(ch, 12) > 418:
+                    lines.append(line)
+                    line = "    "
+                    width = 16
+                line += ch
+                width += _char_width(ch, 12)
+            lines.append(line)
+        folders_view = content.find("folders")
+        folders_view.items = lines
+        folders_view.row_height = 40 if len(lines) == 1 else 24
+        folders_view.height = folders_view.row_height * min(5, len(lines))
+        button_y = 74 + folders_view.height
+        content.find("cancel").y = button_y
+        content.find("confirm").y = button_y
+        content.find("cancel").on_click = self.cancel_project_drop
+        content.find("confirm").on_click = self.confirm_project_drop
+        dialog = ui.window("添加项目")
+        dialog.owner = self.win
+        dialog.width = 520
+        dialog.height = button_y + 52
+        dialog.center_on_screen = True
+        dialog.resizable = False
+        dialog.maximizable = False
+        dialog.set_content(content)
+        dialog.key = self.on_project_dialog_key
+        dialog.close = self.cancel_project_drop
+        if not dialog.present():
+            self.show_toast("无法打开项目确认窗口")
+            return
+        self.dropped_projects = folders
+        self.project_dialog = dialog
+        self.win.enabled = False
+
+    def on_project_dialog_key(self, ev):
+        if ev[0] == "Escape":
+            self.cancel_project_drop(ev)
+        elif ev[0] == "Return":
+            self.confirm_project_drop(ev)
+
+    def cancel_project_drop(self, ev):
+        dialog = self.project_dialog
+        if dialog is not None:
+            self.project_dialog = None
+            self.dropped_projects = []
+            self.win.enabled = True
+            dialog.close()
+
+    def confirm_project_drop(self, ev):
+        folders = self.dropped_projects
+        self.cancel_project_drop(ev)
+        if folders:
+            self._add_projects(folders)
+
+    def _add_projects(self, folders):
+        # 对话框打开期间目录可能被移走，不能悄悄改为切换到下一项。
+        paths = _project_paths(folders, True)
+        if not paths or len(paths) != len(folders):
+            self.show_toast("项目目录已不可用")
+            return
+        if not self._can_switch_project():
+            return
+        self.added_paths = _project_paths(self.added_paths + paths, False)
+        self.projects = self._collect_projects()
+        index = self._find_project_index(paths[0])
+        if index < 0:
+            self.show_toast("项目目录已不可用")
+            return
+        if self.picture_panel.visible:
+            self.close_picture(None)
+        self._switch_project(index)
+        self._activate_nav("files")
+
+    def on_project_select(self, row):
+        if not self.project_menu.visible or row < 0 or row >= len(self.menu_projects):
+            return
+        self.close_project_menu(None)
+        path = self.menu_projects[row]["path"]
+        index = self._find_project_index(path)
+        if index < 0 or not os.path.isdir(path):
+            self.show_toast("项目目录已不可用")
+            return
+        if index != self.project_index and self._can_switch_project():
+            self._switch_project(index)
+
+    def _can_switch_project(self):
+        if self.active_run is not None and not self.active_run.get("finished", False):
+            self.show_toast("Codex 正在运行，请先停止或等待完成")
+            return False
+        return True
+
+    def _switch_project(self, index):
+        path = self.projects[index]["path"]
+        try:
+            saved = model_store.write_json_file(_project_settings_path(), {
+                "paths": self.added_paths, "current": path})
+        except Exception:
+            saved = False
+        if not saved:
+            self.show_toast("无法保存项目设置，本次切换仅在当前窗口生效")
+        if codex_data.project_key(self.project["path"]) == codex_data.project_key(path):
+            self._apply_project(index)
+            return
+        # 草稿与原会话一起恢复，避免切换项目后误发送。
+        key = codex_data.project_key(self.project["path"])
+        session_id = self.current_session["id"] if self.current_session else ""
+        self.project_drafts[key] = [session_id, self.composer_input.text]
         self._apply_project(index)
+        draft = self.project_drafts.get(codex_data.project_key(path))
+        self._load_project_sessions(draft[0] if draft else "", draft is not None and not draft[0])
+        self._clear_composer()
+        if draft and draft[1] and (not draft[0] or self._find_session_index(draft[0]) >= 0):
+            self.composer_input.text = draft[1]
+            self.on_composer_input(draft[1])
+        self.pending_text = ""
+        self.live_items = []
+        self.run_status_text = ""
+        self.run_status_detail = ""
+        self.chat_preview.text = ""
+        self.chat_document = ""
+        self.win.invalidate()
 
     def _apply_project(self, index):
-        if index < 0 or index >= len(self.projects):
-            return
         project = self.projects[index]
+        same_path = codex_data.project_key(self.project["path"]) == codex_data.project_key(project["path"])
         self.project_index = index
         self.project = project
+        self.project_name.text = project["name"]
+        if same_path:
+            return
         self.file_model = codex_data.FileTreeModel(project.get("path", ""))
         self.current_file = None
         self.file_mode = "auto"
         self.file_scroll = 0
         self.editor_key = ""
-        self._clear_selection()
-        self.project_switch.text = "项目：" + str(project.get("name", ""))
         self.file_tree.items = self.file_model.items
         self.file_tree.expanded = False
         self.file_tree.selected = -1
@@ -3918,14 +4291,15 @@ class AgentClientApp(AgentClientBase):
                 self.query = ""
             self._refresh_filtered()
             self.hover = ""
-            self.chat_scroll_hover = ""
-            self.chat_scroll_dragging = False
         chat_active = self.nav_mode == "chat"
         file_active = self.nav_mode == "files"
         model_active = self.nav_mode == "model"
         self.chat_list.visible = chat_active
         self.file_tree.visible = file_active
+        self.project_menu.visible = False
+        self.project_info.visible = file_active
         self.project_switch.visible = file_active
+        self.project_add.visible = file_active
         self.search_input.visible = chat_active
         self.composer_input.visible = chat_active
         self.icon_search.visible = chat_active
@@ -3937,7 +4311,7 @@ class AgentClientApp(AgentClientBase):
         self.tool_scissors.visible = chat_active
         self.tool_mic.visible = chat_active
         self.tool_voice.visible = chat_active
-        self._clear_selection()
+        self.chat_preview.selection = None
         chat_icon = "nav_chat_fill.svg" if chat_active else "nav_chat.svg"
         file_icon = "nav_file_fill.svg" if file_active else "icon_folder.svg"
         model_icon = "nav_model_fill.svg" if model_active else "nav_model.svg"
@@ -3954,7 +4328,7 @@ class AgentClientApp(AgentClientBase):
         self.nav_model.hover_foreground = (NAV_ACTIVE_HOVER if model_active
                                            else NAV_INACTIVE_HOVER)
         size = self.design_client_size()
-        self._sync_chat_overlay(size[0], size[1])
+        self._sync_chat_preview(size[0], size[1], False)
         self._sync_code_editor(size[0], size[1])
         self._sync_model_inputs(size[0], size[1])
         self.win.layout()
@@ -3990,7 +4364,7 @@ class AgentClientApp(AgentClientBase):
             if _in_rect(x, y, right - 72, 40, 52, 32):
                 self._refresh_sessions("", "", self.new_session)
                 size = self.design_client_size()
-                self._sync_chat_overlay(size[0], size[1])
+                self._sync_chat_preview(size[0], size[1], False)
                 self.chat_list.notify()
                 self.win.invalidate()
                 self.show_toast("已刷新会话列表")
@@ -4056,8 +4430,8 @@ class AgentClientApp(AgentClientBase):
                     if _in_rect(x, y, b["x"], b["y"], b["w"], b["h"]):
                         if self.file_mode != b["key"]:
                             self.file_mode = b["key"]
+                            self._start_async_file_read(node)
                             self.file_scroll = 0
-                            self._clear_selection()
                             self._sync_code_editor(width, height)
                             self.win.layout()
                             self.win.invalidate()
@@ -4100,6 +4474,7 @@ class AgentClientApp(AgentClientBase):
         if self.closing:
             return
         self.closing = True
+        self.cancel_project_drop(None)
         run = self.active_run
         if run is not None:
             try:

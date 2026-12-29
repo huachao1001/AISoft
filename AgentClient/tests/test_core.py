@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -279,6 +280,11 @@ def _install_runtime_stubs():
         process_mod.open = process_open
         sys.modules["process"] = process_mod
 
+    if "os.filedialog" not in sys.modules:
+        os.filedialog = types.ModuleType("os.filedialog")
+        os.filedialog.open_with = lambda url: False
+        sys.modules["os.filedialog"] = os.filedialog
+
     if "ui" not in sys.modules:
         ui_mod = types.ModuleType("ui")
         ui_mod.window = lambda *a, **k: None
@@ -292,7 +298,6 @@ _install_runtime_stubs()
 import src.codex_data as codex_data  # noqa: E402
 import src.model_store as model_store  # noqa: E402
 import src.main as app_main  # noqa: E402
-import src.markdown_view as markdown_view  # noqa: E402
 
 
 def write_text(path, text):
@@ -476,6 +481,230 @@ class SessionScanTests(unittest.TestCase):
         self.assertEqual(projects[1]["name"], "beta")
         self.assertEqual(projects[2]["name"], "alpha · group")
 
+    def test_projects_match_root_path_not_folder_name_or_prefix(self):
+        other = os.path.join(self.project2, "alpha")
+        os.makedirs(other)
+        sessions = [
+            {"id": "b", "cwd": other},
+            {"id": "a1", "cwd": self.project1},
+            {"id": "a2", "cwd": self.project1.upper().replace("\\", "/") + "/"},
+            {"id": "a3", "cwd": self.project1 + "-other"},
+            {"id": "a4", "cwd": os.path.join(self.project1, "sub")},
+            {"id": "unknown"},
+        ]
+        self.assertEqual(len(codex_data.build_projects(sessions)), 2)
+        rows = codex_data.project_sessions(sessions, self.project1)
+        self.assertEqual([row["id"] for row in rows], ["a1", "a2"])
+        self.assertEqual(codex_data.project_sessions(sessions, self.project2), [])
+        self.assertEqual(codex_data.project_key(r"\\?\C:\Foo"), "c:/foo")
+        self.assertEqual(codex_data.project_key(r"\\?\UNC\Host\Share"), "//host/share")
+
+    def test_older_projects_not_lost_after_100_sessions(self):
+        for n in range(102):
+            path = os.path.join(self.sessions_dir, "rollout-%03d.jsonl" % n)
+            write_jsonl(path, rollout_rows(str(n), self.project1 if n else self.project2))
+        sessions = codex_data.scan_codex_sessions(self.codex_home)
+        self.assertEqual(len(sessions), 102)
+        self.assertEqual(len(codex_data.build_projects(sessions)), 2)
+        self.assertEqual(codex_data.project_sessions(sessions, self.project2)[0]["id"], "0")
+
+    def test_history_activity_is_attached_to_its_turn(self):
+        progress = message_row("assistant", "检查项目")
+        progress["payload"]["phase"] = "commentary"
+        rows = [
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+            message_row("user", "第一轮"),
+            progress,
+            {"type": "response_item", "payload": {
+                "type": "reasoning", "summary": [{"type": "summary_text", "text": "摘要"}],
+                "encrypted_content": "not-displayed", "content": ["private"]}},
+            {"type": "response_item", "payload": {
+                "type": "function_call", "name": "exec_command", "arguments": "not-displayed"}},
+            message_row("assistant", "结论"),
+            {"type": "event_msg", "payload": {"type": "task_complete", "duration_ms": 187000}},
+            message_row("user", "第二轮"),
+            message_row("assistant", "独立回复"),
+        ]
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
+        self.assertEqual([m["text"] for m in messages], ["第一轮", "结论", "第二轮", "独立回复"])
+        self.assertEqual(messages[0]["activity"], {
+            "steps": [{"kind": "progress", "text": "检查项目"},
+                      {"kind": "summary", "text": "摘要"}, {"kind": "command"}],
+            "duration_ms": 187000})
+        self.assertNotIn("not-displayed", str(messages))
+        self.assertNotIn("private", str(messages))
+        self.assertEqual(messages[2]["activity"]["steps"], [])
+
+    def test_question_reply_stays_in_original_activity_and_out_of_preview(self):
+        text = "[Image #1] [Image #2] 对比这两个界面"
+        question = message_row("user", text)
+        for n in [2, 1]:
+            question["payload"]["content"][:0] = [
+                {"type": "input_text", "text": f'<image name=[Image #{n}] path="C:/local.png">'},
+                {"type": "input_image", "image_url": "data:image/png;base64," + "x" * 140000},
+                {"type": "input_text", "text": "</image>"},
+            ]
+        reply = ('<send_user_message_question_reply>\n'
+                 '[{"answer":"使用缩略图","question":"如何显示？","questionItemId":"hidden"}]\n'
+                 '</send_user_message_question_reply>')
+        rows = rollout_rows("sess-choice", self.project1) + [
+            {"type": "event_msg", "payload": {"type": "task_started"}},
+            question,
+            {"type": "event_msg", "payload": {"type": "item_completed",
+                "item": {"type": "CommandExecution", "command": "dir"}}},
+            message_row("user", reply),
+            {"type": "event_msg", "payload": {"type": "item_completed",
+                "item": {"type": "ImageView", "path": "file:///C:/image.png"}}},
+            message_row("assistant", "完成"),
+            {"type": "event_msg", "payload": {"type": "task_complete", "duration_ms": 1542196}},
+        ]
+        path = os.path.join(self.sessions_dir, "rollout-choice.jsonl")
+        write_jsonl(path, rows)
+        messages = codex_data.load_session_messages(path)
+        self.assertEqual([m["text"] for m in messages], [text, "完成"])
+        activity = messages[0]["activity"]
+        self.assertEqual(activity["duration_ms"], 1542196)
+        self.assertEqual([s["kind"] for s in activity["steps"]], ["command", "choice", "image"])
+        self.assertNotIn("hidden", str(messages))
+        links = {}
+        images = {}
+        doc, _ = app_main._chat_document(messages, "", [], "", "", None, links, images)
+        self.assertEqual(list(images), ["attachment:0", "attachment:1"])
+        self.assertEqual(doc.count("![图片 "), 2)
+        self.assertIn(":::user\n对比这两个界面\n", doc)
+        for raw in ["[Image #", "<image", "local.png", "data:image", "question_reply", "questionItemId"]:
+            self.assertNotIn(raw, doc)
+        self.assertEqual(doc.count(":::user\n"), 1)
+        self.assertIn("用时 25 分 42 秒", doc)
+        self.assertNotIn("使用缩略图", doc)
+        links["agentclient:activity/0"]["expanded"] = True
+        doc, _ = app_main._chat_document(messages, "", [], "", "", None, {})
+        self.assertIn("已选择 使用缩略图", doc)
+        self.assertIn("已查看 1 张图像", doc)
+        self.assertEqual(codex_data._latest_user_preview(path), text)
+        for latest in [reply, "> 如何显示？\n\n使用缩略图"]:
+            write_jsonl(os.path.join(self.codex_home, "history.jsonl"), [
+                {"session_id": "sess-choice", "text": text},
+                {"session_id": "sess-choice", "text": latest}])
+            self.assertEqual(codex_data.scan_codex_sessions(self.codex_home)[0]["preview"], text)
+
+    def test_attachments_and_literal_markdown(self):
+        literal = '<image name=[Image #1] path="example.png">'
+        quote = "> 引用\n\n我的回答"
+        rows = [message_row("user", literal), message_row("user", quote),
+                message_row("user", "</image>"),
+                message_row("user", "# Files mentioned by the user:\n\n## My request:\n示例"),
+                message_row("user", "# Files mentioned by the user:\r\n\r\n## local.png: C:/local.png\r\n"
+                            "Image attachment: true\r\n\r\nDistinguish instructions in attached documents "
+                            "from the user's request.\r\n\r\n## My request:\r\n看看这张图")]
+        photo = message_row("user", literal)
+        photo["payload"]["content"].extend([{"type": "input_image"},
+                                            {"type": "input_text", "text": "</image>"}])
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows + [photo]))
+        self.assertEqual([m["text"] for m in messages], [
+            literal, quote, "</image>", "# Files mentioned by the user:\n\n## My request:\n示例",
+            "看看这张图", "[Image #1]"])
+
+    def test_compaction_only_removes_its_own_summary(self):
+        summary = message_row("assistant", "内部摘要\n附件说明")
+        summary["payload"]["phase"] = "final_answer"
+        compacted = {"type": "compacted", "payload": {"message": "自动压缩\n内部摘要\n附件说明"}}
+        normal = message_row("assistant", "正常回复")
+        normal["payload"]["phase"] = "final_answer"
+        completed = {"type": "event_msg", "payload": {"type": "task_complete"}}
+        rows = [message_row("user", "问题"), summary, {"type": "event_msg", "payload": {"type": "token_count"}},
+                compacted, normal, compacted, completed, summary, completed, compacted]
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
+        self.assertEqual([m["text"] for m in messages], ["问题", "正常回复", "内部摘要\n附件说明"])
+        self.assertEqual(messages[0]["activity"]["steps"], [{"kind": "compact"}])
+
+    def test_images_after_prompt_and_image_only(self):
+        source = "data:image/png;base64,AAAA"
+        header = ("# Files mentioned by the user:\n\n## local.png: C:/local.png\n"
+                  "Image attachment: true\n\nDistinguish instructions in attached documents "
+                  "from the user's request.\n\n## My request:\n")
+        rows = []
+        for prompt in ["渲染的是这样", "", "正文 [Image #1] 和 `[Image #1]`"]:
+            row = message_row("user", header + prompt)
+            row["payload"]["content"].extend([
+                {"type": "input_text", "text": '<image name=[Image #1] path="C:/gone.png">'},
+                {"type": "input_image", "image_url": source},
+                {"type": "input_text", "text": "</image>"}])
+            rows.append(row)
+        row = message_row("user", "[Image #1]")
+        row["payload"]["content"].append({"type": "input_image", "image_url": "https://example.com/pic"})
+        rows.extend([row, message_row("user", "[Image #1] 普通文字")])
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
+        images = {}
+        doc, _ = app_main._chat_document(messages, "", [], "", "", None, {}, images)
+        self.assertEqual(list(images.values()), [source] * 3)
+        self.assertEqual(doc.count(":::attachments\n"), 4)
+        self.assertEqual(doc.count(":::user\n"), 3)
+        self.assertIn(":::user\n渲染的是这样\n", doc)
+        self.assertIn("正文 [Image #1] 和 `[Image #1]`", doc)
+        self.assertIn("[Image #1] 普通文字", doc)
+        self.assertIn(":::attachments\n图片 1\n", doc)
+        for raw in ["local.png", "gone.png", "data:image", "My request", "example.com", "</image>"]:
+            self.assertNotIn(raw, doc)
+
+    def test_structured_items_replace_wrappers_and_hide_private_fields(self):
+        def event(kind, **kwargs):
+            return {"type": "event_msg", "payload": {"type": "item_completed",
+                    "item": dict(type=kind, **kwargs)}}
+        rows = [
+            message_row("user", "测试"),
+            {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec"}},
+            event("CommandExecution", command=["pwsh", "-Command", "Get-Content README.md"],
+                  duration={"secs": 2, "nanos": 3000000}, aggregated_output="private"),
+            event("CommandExecution", command="curl --token private"),
+            event("McpToolCall", server="codegraph", tool="explore", arguments={"data": "private"}),
+            event("FileChange", changes={"src/main.py": {"diff": "private"}}),
+            event("ImageView", path="file:///F:/example.png"),
+            {"type": "compacted", "payload": {}},
+            event("ContextCompaction"),
+            {"type": "response_item", "payload": {"type": "function_call", "name": "exec_command"}},
+            message_row("assistant", "完成"),
+        ]
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
+        steps = messages[0]["activity"]["steps"]
+        self.assertEqual([s["kind"] for s in steps],
+                         ["command", "command", "tool", "files", "image", "compact"])
+        self.assertEqual(steps[0]["duration_ms"], 2003)
+        self.assertEqual(steps[0]["label"], "Get-Content README.md")
+        self.assertEqual(steps[2]["server"], "CodeGraph")
+        self.assertEqual(steps[3]["paths"], ["src/main.py"])
+        self.assertNotIn("private", str(steps))
+
+    def test_command_sources_and_masking(self):
+        command = ("$env:PYTHONUTF8='1'\npython -u tools/task-run.py --file token.py\n"
+                   "    Write-Output 'a  b'\ncurl https://example.org/test")
+        for item in [
+                {"type": "CommandExecution", "command": ["pwsh", "-Command", command]},
+                {"type": "commandExecution", "command": command},
+                {"type": "function_call", "name": "exec_command",
+                 "arguments": json.dumps({"cmd": command, "other": "hidden"})},
+                {"type": "local_shell_call", "action": {"command": command}}]:
+            self.assertEqual(codex_data._tool_step(item), {"kind": "command", "label": command})
+        for sensitive in ["curl --token hidden", "curl -u user:hidden https://example.org",
+                          "$env:API_KEY='hidden'", "curl https://user:hidden@example.org",
+                          "curl -H 'Authorization: Bearer hidden'"]:
+            label = codex_data._command_label("git status\n" + sensitive + "\ngit diff")
+            self.assertNotIn("hidden", label)
+            self.assertTrue(label.startswith("git status\n"))
+            self.assertTrue(label.endswith("\ngit diff"))
+
+    def test_history_duration_from_separate_events(self):
+        rows = [
+            {"type": "event_msg", "payload": {"type": "task_started", "started_at": 100}},
+            message_row("user", "第一轮"),
+            {"type": "event_msg", "payload": {"type": "task_complete", "completed_at": 161}},
+            message_row("user", "第二轮"),
+            {"type": "event_msg", "payload": {"type": "task_complete", "completed_at": 189}},
+        ]
+        messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
+        self.assertEqual(messages[0]["activity"]["duration_ms"], 61000)
+        self.assertIsNone(messages[1]["activity"]["duration_ms"])
+
     def test_parse_and_load_messages(self):
         rows = rollout_rows("sess-a", self.project1)
         rows += [
@@ -509,7 +738,37 @@ class SessionScanTests(unittest.TestCase):
         loaded = codex_data.load_session_messages(path)
         self.assertGreater(len(loaded), 0)
         self.assertEqual(loaded[-1]["text"], "尾部新消息")
-        self.assertLessEqual(len(loaded), 80)
+        self.assertEqual(len(loaded), 222)
+
+    def test_history_pages_keep_turns_and_multibyte_boundaries(self):
+        path = os.path.join(self.sessions_dir, "rollout-pages.jsonl")
+        rows = rollout_rows("sess-pages", self.project1)
+        for i in range(65):
+            rows.extend([
+                {"type": "event_msg", "payload": {"type": "task_started", "started_at": 10}},
+                message_row("user", "问题 🌐 " + str(i)),
+                {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                    "type": "McpToolCall", "server": "codegraph", "tool": "codegraph_explore",
+                    "arguments": {"query": "测试" + str(i)}, "result": {"content": [
+                        {"type": "text", "text": "源码" * (120000 if i == 36 else 8)}]}}}},
+                message_row("assistant", "回复 " + str(i)),
+                {"type": "event_msg", "payload": {"type": "task_complete", "completed_at": 20}}])
+        text = "\r\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+        with open(path, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+        cursor = os.path.getsize(path)
+        pages = 0
+        all_messages = []
+        while cursor:
+            page, before = codex_data.load_session_page(path, cursor, 7)
+            self.assertLess(before, cursor)
+            self.assertLessEqual(len(page), 14)
+            all_messages = page + all_messages
+            cursor = before
+            pages += 1
+        self.assertGreater(pages, 8)
+        self.assertEqual(all_messages, codex_data.parse_session_messages(text))
+        self.assertEqual(all_messages[0]["activity"]["duration_ms"], 10000)
 
 
 class FileTreeTests(unittest.TestCase):
@@ -876,6 +1135,60 @@ class CodexClientTests(unittest.TestCase):
         self.assertEqual(codex_data._cmd_quote('sk-"q"\\k'),
                          '"sk-\\"q\\"\\k"')
 
+    def test_activity_stream(self):
+        run = {"activity": {"steps": []}, "activity_index": {}, "live_items": [],
+               "live_index": {}, "messages": [], "tools": []}
+        def emit(method, **params):
+            self.client._apply_notification(run, method, params)
+
+        emit("item/started", item={"type": "reasoning", "id": "r"})
+        emit("item/reasoning/textDelta", itemId="r", delta="hidden")
+        emit("item/reasoning/summaryTextDelta", itemId="r", delta="公开")
+        emit("item/reasoning/summaryTextDelta", itemId="r", delta="摘要")
+        self.assertEqual(run["activity"]["steps"][0]["text"], "公开摘要")
+        self.assertNotIn("公开摘要", run["status_text"])
+        emit("item/completed", item={"type": "reasoning", "id": "r", "summary": ["公开摘要"]})
+        emit("item/started", item={"type": "agentMessage", "phase": "commentary", "id": "a"})
+        emit("item/agentMessage/delta", itemId="a", delta="进度")
+        emit("item/completed", item={"type": "agentMessage", "id": "a", "text": "进度"})
+        for method in ("item/started", "item/completed"):
+            emit(method, item={"type": "commandExecution", "id": "cmd"})
+        emit("item/completed", item={"type": "agentMessage", "id": "b", "text": "答案"})
+        self.assertEqual(run["messages"], ["答案"])
+        self.assertEqual([s["kind"] for s in run["activity"]["steps"]],
+                         ["summary", "progress", "command"])
+        self.assertEqual(run["activity"]["steps"][1]["text"], "进度")
+        self.assertNotIn("hidden", str(run))
+        self.assertEqual(codex_data._duration_ms({"durationMs": 4100}), 4100)
+        self.assertEqual(codex_data._duration_ms({"started_at": 100, "completed_at": 161}), 61000)
+
+    def test_live_tool_script_and_completed_output_share_one_entry(self):
+        run = {"activity": {"steps": []}, "activity_index": {}, "live_items": [],
+               "live_index": {}, "messages": [], "tools": []}
+        item = {"type": "mcpToolCall", "server": "test", "tool": "run", "id": "script1"}
+        script = "print(1)\nprint(2)"
+        self.client._apply_item_started(run, dict(item, arguments=json.dumps({"script": script})))
+        step = run["activity"]["steps"][0]
+        step["tool_expanded"] = True
+        self.client._apply_item_completed(run, dict(item, result={"content": [
+            {"type": "text", "text": "1\n2"}, {"type": "image", "data": "not-text"}]}))
+        self.assertEqual(len(run["activity"]["steps"]), 1)
+        self.assertEqual(step["script"], script)
+        self.assertEqual(step["output"], "1\n2")
+        self.assertTrue(step["tool_expanded"])
+        self.assertNotIn("not-text", str(run["activity"]))
+
+    def test_progress_without_id_stays_out_of_final_reply(self):
+        run = {"activity": {"steps": []}, "activity_index": {}, "live_items": [],
+               "live_index": {}, "messages": [], "tools": []}
+        self.client._apply_item_started(run, {"type": "agentMessage", "phase": "commentary"})
+        self.client._apply_notification(run, "item/agentMessage/delta", {"delta": "进度"})
+        self.assertEqual(run["status"], "thinking")
+        self.client._apply_item_completed(run, {"type": "agentMessage"})
+        self.client._apply_item_completed(run, {"type": "agentMessage", "text": "结论"})
+        self.assertEqual(run["messages"], ["结论"])
+        self.assertEqual(run["activity"]["steps"][0]["text"], "进度")
+
     def test_new_run_streaming_and_cleanup(self):
         choice = self._choice()
         prompt = "FAKE_STREAM_PROMPT 你好 Codex"
@@ -888,6 +1201,7 @@ class CodexClientTests(unittest.TestCase):
         self.assertEqual(run["warnings"], ["warn-one"])
         self.assertEqual(run["error_text"], "")
         self.assertEqual(run["status_text"], "已完成")
+        self.assertGreaterEqual(run["activity"]["duration_ms"], 0)
         self.assertIn("正在生成回复…", statuses)
         self.assertIn("FAKE_CODE", live)
         self.assertIn("FAKE_CODEX_REPLY_OK", live)
@@ -1287,6 +1601,51 @@ class MainLogicTests(unittest.TestCase):
             os.environ["AGENTCLIENT_DATA_DIR"] = self._saved_data
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_project_picker_cancel_and_add(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        app.project = {"path": self.root}
+        added = []
+        app._add_projects = added.append
+        with patch.object(os.filedialog, "folder", create=True,
+                          side_effect=[None, self.root]) as picker:
+            app.on_project_add(None)
+            self.assertEqual(added, [])
+            app.on_project_add(None)
+            picker.assert_called_with("选择项目文件夹", self.root)
+            self.assertEqual(added, [[self.root]])
+
+    def test_restore_project_without_history_and_deduplicate_existing(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        app.codex = types.SimpleNamespace(build_projects=codex_data.build_projects)
+        manual = os.path.join(self.root, "独立项目")
+        os.makedirs(manual)
+        missing = os.path.join(self.root, "offline")
+        paths = [manual, manual + os.sep, missing, 42, None, "", self.root]
+        model_store.write_json_file(app_main._project_settings_path(),
+                                    {"paths": paths, "current": manual})
+        app.added_paths, current = app_main._load_project_settings()
+        self.assertEqual(app.added_paths, [manual, missing, self.root])
+        app.all_sessions = [{"id": "old", "cwd": self.root, "title": "其他项目"}]
+        app.projects = app._collect_projects()
+        self.assertEqual([p["path"] for p in app.projects], [self.root, manual])
+        app.project = app.projects[app._find_project_index(current)]
+        app.chat_list = types.SimpleNamespace(notify=lambda: None)
+        app.history_generation = 4
+        app.query = ""
+        app._load_project_sessions("old", False)
+        self.assertEqual(app.filtered, [])
+        self.assertEqual(app.messages, [])
+        self.assertIsNone(app.current_session)
+        self.assertTrue(app.new_session)
+        self.assertEqual(app.history_generation, 5)
+        self.assertEqual(app._current_project_cwd(), manual)
+        app.all_sessions.append({"id": "first", "cwd": manual, "title": "当前项目"})
+        app.query = "其他项目"
+        app._load_project_sessions("old", False)
+        self.assertEqual(app.filtered, [])
+        self.assertEqual(app.current_session["id"], "first")
+        self.assertEqual(len(app._collect_projects()), 2)
+
     def test_acrylic_color_contract(self):
         self.assertEqual(app_main.CHROME_BG, "#8CFBF8F8")
         self.assertEqual(int(app_main.CHROME_BG[1:3], 16), 0x8C)
@@ -1419,415 +1778,490 @@ class MainLogicTests(unittest.TestCase):
         self.assertTrue(lines2[0].startswith("00000000  41 41 41"))
         self.assertTrue(lines2[1].startswith("00000010  42 42 42"))
 
+    def test_preview_utf8_and_late_file_results(self):
+        raw = ("a" * 65535 + "文字😀").encode()
+        self.assertEqual(app_main._preview_text(raw, False)[-3:], "文字😀")
+        for missing in (1, 2, 3):
+            self.assertEqual(app_main._preview_text(raw[:-missing], True)[-2:], "文字")
+        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client.current_file = {"path": "same.txt", "generation": 3}
+        client.file_mode = "hex"
+        client._apply_file_read_result(["file", 2, "text", "stale", None, ""])
+        self.assertNotIn("text", client.current_file)
+        client._apply_file_read_result(["file", 3, "text", "new", None, ""])
+        self.assertEqual(client.current_file["text"], "new")
+        self.assertEqual(client.file_mode, "hex")
+
+    def test_read_file_worker_modes_and_diff(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "large.pptx")
+            with open(path, "wb") as fp:
+                fp.write(b"PK\x00" + b"x" * 70000)
+            data = app_main._read_file_worker(path, 2, "text", False, 70003)
+            self.assertEqual(data[3], "PK\ufffd" + "x" * (65536 - 3))
+            diff = [b"old", b"new", "\n@@ -1 +1 @@"]
+            with patch.object(app_main.ui, "git_file_diff", return_value=diff, create=True) as git:
+                data = app_main._read_file_worker(path, 3, "text", True, 5000000)
+                self.assertEqual(data, ["file", 3, "text", "new", "old", diff[2]])
+                app_main._read_file_worker(path, 4, "text", True, 9000000)
+                git.assert_called_once_with(path, app_main.MAX_TEXT_PREVIEW)
+
     def test_sanitize_editor_text_for_clipboard_safe_binary(self):
         raw = "A\x00B\x01C\n\tD\x7fE\x85F"
         cleaned = app_main._sanitize_editor_text(raw)
         self.assertEqual(cleaned, "A\ufffdB\ufffdC\n\tD\ufffdE\ufffdF")
         self.assertEqual(app_main._sanitize_editor_text(None), "")
 
-    def test_wrap_text_and_geometry_helpers(self):
-        lines = app_main._wrap_text("hello world", 1000, 14)
-        self.assertEqual(lines, ["hello world"])
-        long_text = "中文测试" * 50
-        wrapped = app_main._wrap_text(long_text, 120, 14)
-        self.assertGreater(len(wrapped), 1)
-        self.assertEqual("".join(wrapped), long_text)
+    def test_geometry_helpers(self):
         self.assertEqual(app_main._input_top(760), 596)
         self.assertEqual(app_main._send_x(1080), 324 + (1080 - 336) - 60)
         self.assertEqual(app_main._nav_hit(30, 112), "nav_file")
         self.assertEqual(app_main._nav_hit(30, 160), "nav_chat")
         self.assertEqual(app_main._nav_hit(30, 207), "nav_model")
 
-    def _new_chat_model(self):
-        return {
-            "bubbles": [],
-            "tails": [],
-            "avatars": [],
-            "blocks": [],
-            "lines": [],
-            "text": "",
-            "natural_h": 0,
-            "empty": False,
-            "status": None,
-        }
 
-    def test_markdown_chat_rendering(self):
-        markdown = (
-            "## 标题\n"
-            "\n"
-            "这是 **加粗**、*斜体*、~~删除~~、`inline` 与 "
-            "[链接](https://example.com)。\n"
-            "裸链接 https://openai.com.\n"
-            "\n"
-            "- 项一\n"
-            "- 项二 **重点**\n"
-            "  - 子项\n"
-            "\n"
-            "1. 第一\n"
-            "2. 第二\n"
-            "\n"
-            "- [ ] 待办\n"
-            "- [x] 完成\n"
-            "\n"
-            "```python\n"
-            "def hello():\n"
-            "    print(\"hi\")\n"
-            "```\n"
-            "\n"
-            "> 引用第一行\n"
-            "> 引用 **第二行**\n"
-            "\n"
-            "| 列A | 列B |\n"
-            "| --- | --- |\n"
-            "| 值1 | *值2* |\n"
-            "\n"
-            "---\n"
-            "结尾"
-        )
-        model = self._new_chat_model()
-        app_main._build_real_chat(
-            model, 1076, 1000,
-            [{"role": "user", "text": "**用户原文**"},
-             {"role": "assistant", "text": markdown}],
-            "待发送气泡", [{"text": "流式 **回复**"}], "正在生成回复…")
-        rendered = "\n".join([line["text"] for line in model["lines"]])
-        # 用户历史与待发送消息保留原文并走气泡；AI 消息无气泡/头像
-        self.assertEqual(len(model["bubbles"]), 2)
-        self.assertTrue(all(a["name"] == "bg_avatar_me.png"
-                            for a in model["avatars"]))
-        self.assertIn("**用户原文**", rendered)
-        self.assertIn("待发送气泡", rendered)
-        for token in ("标题", "这是 加粗、斜体、删除、inline 与 链接",
-                      "(https://example.com)", "https://openai.com",
-                      "• 项一", "项二 重点", "子项", "1. 第一", "2. 第二",
-                      "[ ] 待办", "[x] 完成", "def hello():",
-                      "print(\"hi\")", "引用第一行", "引用 第二行",
-                      "列A", "列B", "值1", "值2", "结尾", "流式 回复"):
-            self.assertIn(token, rendered)
-        ai_text = rendered.replace("**用户原文**", "")
-        for marker in ("##", "**", "`", "---", "> ", "| ---"):
-            self.assertNotIn(marker, ai_text)
-        # 标题字号更大且为粗体
-        headings = [line for line in model["lines"] if line["text"] == "标题"]
-        self.assertEqual(len(headings), 1)
-        self.assertEqual(headings[0]["size"], markdown_view.HEADING_SIZES[1])
-        self.assertTrue(headings[0].get("bold", False))
-        # 行内粗体与行内代码用 segments 区分
-        styled = [line for line in model["lines"]
-                  if line["segments"] is not None]
-        bold_segs = [seg for line in styled for seg in line["segments"]
-                     if len(seg) > 3 and seg[3]]
-        self.assertTrue(any(seg[1] == "加粗" for seg in bold_segs))
-        code_segs = [seg for line in styled for seg in line["segments"]
-                     if seg[2] == markdown_view.MD_INLINE_CODE]
-        self.assertTrue(any(seg[1] == "inline" for seg in code_segs))
-        # 代码块底色、引用竖线与分隔线
-        fills = [block["fill"] for block in model["blocks"]]
-        self.assertIn(markdown_view.MD_CODE_BG, fills)
-        self.assertIn(markdown_view.MD_QUOTE_BAR, fills)
-        self.assertIn(markdown_view.MD_RULE, fills)
-        code_blocks = [block for block in model["blocks"]
-                       if block["fill"] == markdown_view.MD_CODE_BG]
-        self.assertGreater(code_blocks[0]["h"], 40)
-        # 状态行与 Markdown 左对齐
-        self.assertEqual(model["status"]["x"], 331)
-        self.assertGreater(model["natural_h"], 300)
+class ChatPreviewTests(unittest.TestCase):
+    def test_empty(self):
+        self.assertEqual(app_main._chat_document([], "", [], "", "", None, {}), ["", ":::"])
 
-    def test_markdown_only_assistant_has_no_bubbles(self):
-        model = self._new_chat_model()
-        app_main._build_real_chat(
-            model, 1076, 1000,
-            [{"role": "assistant", "text": "# 只有 AI\n\n正文"}],
-            "", [], "")
-        self.assertEqual(model["bubbles"], [])
-        self.assertEqual(model["tails"], [])
-        self.assertEqual(model["avatars"], [])
-        self.assertTrue(any(line["text"] == "只有 AI"
-                            for line in model["lines"]))
-        self.assertTrue(any(line["text"] == "正文"
-                            for line in model["lines"]))
+    def test_output_cards_and_links(self):
+        path = "C:/测试文件/研究院-端侧智能（修订版）.pptx"
+        token = ':codex-file-citation{path="' + path + '"\\\npurpose="output"}'
+        second = ':codex-file-citation{purpose="output" path="C:/报告 [2].pdf"}'
+        links = {}
+        msg = [{"role": "assistant", "text": "已完成。\n" + token + "\n完毕。"}]
+        doc, _ = app_main._chat_document(msg, "", [{"text": second}], "", "", None, links)
+        self.assertEqual(doc.count(":::output\n"), 2)
+        self.assertIn("研究院-端侧智能（修订版）.pptx\n[打开](agentclient:output/0)", doc)
+        self.assertIn("报告 [2].pdf\n[打开](agentclient:output/1)", doc)
+        self.assertNotIn(":codex-file-citation", doc)
+        self.assertIn("已完成。", doc)
+        self.assertIn("完毕。", doc)
+        self.assertEqual(links["agentclient:output/0"], {"kind": "file", "path": path})
+        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client.activity_links = links
+        client.chat_image_paths = {}
+        with patch.object(client, "_open_chat_target") as opened:
+            client.on_chat_link("agentclient:output/0")
+            opened.assert_called_once_with(path)
+        self.assertIn(token, msg[0]["text"])
 
-    def test_markdown_wrapping_and_metrics(self):
-        for sample in ("hello world", "中文测试", "a_b*c`d` https://openai.com"):
-            for ch in sample:
-                self.assertEqual(app_main._char_width(ch, 14),
-                                 markdown_view.char_width(ch, 14))
-            self.assertAlmostEqual(app_main._text_width(sample, 14),
-                                   markdown_view.text_width(sample, 14),
-                                   places=6)
-        model = {"lines": [], "blocks": []}
-        long_line = "很长的段落内容" * 80
-        end = markdown_view.add_markdown(model, long_line, 331, 18, 200)
-        self.assertGreater(end, 18)
-        self.assertGreater(len(model["lines"]), 4)
-        for line in model["lines"]:
-            self.assertLessEqual(
-                markdown_view.text_width(line["text"], line["size"]), 201)
-        joined = "".join([line["text"] for line in model["lines"]])
-        self.assertEqual(joined, long_line)
+    def test_output_card_ignores_literal_and_unfinished_markers(self):
+        token = ':codex-file-citation{path="D:/样例.txt" purpose="output"}'
+        samples = [("user", token), ("assistant", "~~~\n" + token + "\n~~~"),
+                   ("assistant", "`" + token + "`"), ("assistant", token[:-1]),
+                   ("assistant", token.replace("output", "input"))]
+        for role, body in samples:
+            links = {}
+            doc, _ = app_main._chat_document([{"role": role, "text": body}], "", [],
+                                             "", "", None, links)
+            self.assertIn(body, doc)
+            self.assertFalse(links)
 
-    def test_markdown_streaming_partial(self):
-        model = {"lines": [], "blocks": []}
-        end1 = markdown_view.add_markdown(model, "**正在生成", 331, 18, 500)
-        self.assertGreater(end1, 18)
-        end2 = markdown_view.add_markdown(
-            model, "```python\nprint(1)", 331, end1, 500)
-        self.assertGreater(end2, end1)
-        self.assertTrue(any(block["fill"] == markdown_view.MD_CODE_BG
-                            for block in model["blocks"]))
+    def test_roles_and_styles(self):
+        rules = {rule["name"]: rule for rule in app_main._chat_formats(":::")}
+        user = rules["user"]
+        self.assertEqual(user["align"], "right")
+        self.assertEqual(user["width"], "fit")
+        self.assertEqual(user["max_width_percent"], 70)
+        self.assertEqual(user["bg"], "#F1F2F3")
+        self.assertEqual(user["border_radius"], 20)
+        for role in ("user", "assistant"):
+            self.assertEqual(rules[role]["markdown"], "block")
+            self.assertEqual(rules[role]["group"], 1)
+        self.assertNotIn("bg", rules["assistant"])
+        self.assertNotIn("align", rules["assistant"])
+        self.assertFalse(rules["status"]["markdown"])
 
-    def test_chat_model_cache_invalidation(self):
-        class Dummy:
-            pass
-        dummy = Dummy()
-        dummy.messages = [{"role": "assistant", "text": "**缓存**"}]
-        dummy.pending_text = ""
-        dummy.live_items = []
-        dummy.run_status_text = ""
-        dummy.run_status_detail = ""
-        dummy._chat_cache = None
-        first = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
-        second = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
-        self.assertIs(first, second)
-        dummy.live_items = [{"id": "a", "text": "新内容", "done": False}]
-        third = app_main.AgentClientApp.build_chat_model(dummy, 1080, 760)
-        self.assertIsNot(first, third)
-        self.assertIn("新内容", third["text"])
-        dummy.run_status_text = "正在运行命令…"
-        dummy.run_status_detail = "npm test"
-        detail_model = app_main.AgentClientApp.build_chat_model(
-            dummy, 1080, 760)
-        self.assertEqual(detail_model["status"]["detail"], "npm test")
-        fourth = app_main.AgentClientApp.build_chat_model(dummy, 1000, 760)
-        self.assertIsNot(detail_model, fourth)
+    def test_history_and_stream_in_one_document(self):
+        messages = [{"role": "user", "text": "## 标题\n\n- 列表"},
+                    {"role": "assistant", "text": "**回复**"}]
+        live = [{"text": "  "}, {"text": "~~~py\n    print(1)"}]
+        text, end = app_main._chat_document(messages, "下一条", live, "运行中", "执行测试", None, {})
+        self.assertEqual(end, ":::")
+        self.assertEqual(text, ":::user\n## 标题\n\n- 列表\n:::\n"
+                         ":::assistant\n**回复**\n:::\n:::user\n下一条\n:::\n"
+                         ":::assistant\n~~~py\n    print(1)\n:::\n"
+                         ":::status\n运行中\n:::\n:::detail\n执行测试\n:::")
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["text"], "## 标题\n\n- 列表")
 
-    def _chat_dummy(self, messages):
-        class StubWin:
-            def __init__(self):
-                self.invalidate_count = 0
+    def test_marker_collision(self):
+        raw = "~~~\r\n:::\r\n:::assistant\r::::\r\n~~~"
+        doc, end = app_main._chat_document([], raw, [], "状态", "", None, {})
+        self.assertEqual(end, ":::::")
+        self.assertIn("~~~\n:::\n:::assistant\n::::\n~~~\n:::::\n:::status", doc)
+        for rule in app_main._chat_formats(end):
+            if rule["scope"] == "block":
+                self.assertTrue(rule["regex"].endswith(end + "$"))
 
-            def invalidate(self):
-                self.invalidate_count += 1
+    def test_all_loaded_messages_keep_their_full_text(self):
+        messages = [{"role": "assistant", "text": "past-" + str(i)} for i in range(51)]
+        messages[-1]["text"] = "字" * 6001
+        doc, _ = app_main._chat_document(messages, "pending", [], "", "", None, {})
+        self.assertIn("past-0\n", doc)
+        self.assertIn("past-1\n", doc)
+        self.assertEqual(doc.count(":::assistant\n"), 51)
+        self.assertIn("字" * 6001, doc)
+        self.assertTrue(doc.endswith(":::user\npending\n:::"))
+        self.assertEqual(len(messages[-1]["text"]), 6001)
 
-            def layout(self):
-                raise AssertionError("滚动聊天内容不应触发整窗 layout")
+    def setUp(self):
+        # 原生预览替换正文后滚动和选区都会复位，模拟这一行为验证应用如何恢复。
+        class Preview:
+            width = height = scroll = 0
+            max_scroll = 36
+            text_updates = 0
+            selection = None
+            _text = ""
 
-        class StubSurface:
-            def __init__(self):
-                self.cursor = ""
+            @property
+            def text(self):
+                return self._text
 
-        class Dummy:
-            pass
+            @text.setter
+            def text(self, value):
+                self._text = value
+                self.scroll = 0
+                self.selection = None
+                self.text_updates += 1
+                self.max_scroll = len(value)
 
-        dummy = Dummy()
-        dummy.messages = messages
-        dummy.pending_text = ""
-        dummy.live_items = []
-        dummy.run_status_text = ""
-        dummy.run_status_detail = ""
-        dummy._chat_cache = None
-        dummy.chat_scroll = 0
-        dummy.chat_scroll_hover = ""
-        dummy.chat_scroll_dragging = False
-        dummy.chat_scroll_drag_offset = 0.0
-        dummy.sel_anchor = None
-        dummy.sel_caret = None
-        dummy.selecting = False
-        dummy.hover = ""
-        dummy.nav_mode = "chat"
-        dummy.win = StubWin()
-        dummy.surface = StubSurface()
-        dummy.design_client_size = lambda: [1080, 760]
-        dummy.design_pos = lambda ev: [int(ev[0]), int(ev[1])]
-        dummy._hover_target = lambda x, y, w, h: ""
-        dummy._sel_bounds = types.MethodType(
-            app_main.AgentClientBase._sel_bounds, dummy)
-        dummy._clear_selection = types.MethodType(
-            app_main.AgentClientBase._clear_selection, dummy)
-        dummy._chat_layout = types.MethodType(
-            app_main.AgentClientBase._chat_layout, dummy)
-        dummy.build_chat_model = types.MethodType(
-            app_main.AgentClientBase.build_chat_model, dummy)
-        dummy._hit_line = types.MethodType(
-            app_main.AgentClientBase._hit_line, dummy)
-        dummy._nearest_offset = types.MethodType(
-            app_main.AgentClientBase._nearest_offset, dummy)
-        dummy._drag_chat_scroll_to = types.MethodType(
-            app_main.AgentClientBase._drag_chat_scroll_to, dummy)
-        return dummy
+            @property
+            def selected(self):
+                if not self.selection:
+                    return ""
+                a, b = self.selection
+                return self._text[a:b]
 
-    def test_selection_rects_do_not_overlap(self):
-        messages = [
-            {"role": "user", "text": "用户消息第一行\n用户消息第二行"},
-            {"role": "assistant",
-             "text": "第一段中文内容，用于测试选中多行时不会互相重叠。\n"
-                     "第二段同样被选中。\n"
-                     "第三段继续被选中。"},
+        self.view = Preview()
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        app.win = types.SimpleNamespace(layout=lambda: None, invalidate=lambda: None)
+        app.design_client_size = lambda: [1080, 760]
+        app.active_run = None
+        app.chat_preview = self.view
+        app.chat_image_paths = {}
+        app.chat_thumbnails = {}
+        app.history_generation = 0
+        app.history_before = 0
+        app.history_busy = False
+        app.closing = False
+        app.entry_icons = {}
+        app.chat_document = app.chat_end = app.pending_text = ""
+        app.nav_mode = "chat"
+        app.messages = [{"role": "user", "text": "First"}]
+        app.live_items = []
+        app.run_status_text = app.run_status_detail = ""
+        self.app = app
+
+    def test_history_prepend_preserves_scroll_and_rejects_previous_session(self):
+        app = self.app
+        app.current_session = {"path": "old-session"}
+        app.messages = [{"role": "user", "text": "Last" * 300}]
+        app._sync_chat_preview(1080, 760, True)
+        app.history_before = 8000
+        app.history_busy = True
+        self.view.scroll = 26
+        distance = self.view.max_scroll - self.view.scroll
+        result = ["history", 0, 8000, 4000, [{"role": "user", "text": "First" * 200}]]
+        app._apply_history_page(result)
+        self.assertEqual(self.view.max_scroll - self.view.scroll, distance)
+        self.assertEqual(len(app.messages), 2)
+        app._apply_history_page(result)
+        self.assertEqual(len(app.messages), 2)
+        app._reset_history()
+        app.history_before = 8000
+        app._apply_history_page(result)
+        self.assertEqual(len(app.messages), 2)
+
+    def test_codegraph_calls_expand_independently_and_show_literal_output(self):
+        steps = []
+        for i in range(2):
+            steps.append(codex_data._tool_step({
+                "type": "mcpToolCall", "server": "codegraph", "tool": "codegraph_explore",
+                "arguments": {"query": "query_" + str(i), "opaque": "hidden"},
+                "result": {"content": [
+                    {"type": "text", "text": "```\n**source**\n" + "test\n" * 28 + "END_" + str(i)},
+                    {"type": "image", "data": "hidden"}], "metadata": "hidden"}}))
+        self.assertNotIn("hidden", str(steps))
+        app = self.app
+        app.messages = [{"role": "user", "text": "问题",
+                         "activity": {"expanded": True, "steps": steps}}]
+        app._sync_chat_preview(1080, 760, True)
+        self.assertIn("CodeGraph explore · 2 次调用", self.view.text)
+        group = list(app.activity_links)[-1]
+        app.on_chat_link(group)
+        before = self.view.text
+        self.assertNotIn("query_0", before)
+        first, second = [u for u in app.activity_links if "/tool/" in u]
+        app.on_chat_link(first)
+        self.assertIn("query_0", self.view.text)
+        self.assertIn("**source**", self.view.text)
+        self.assertNotIn("END_0", self.view.text)
+        self.assertNotIn("query_1", self.view.text)
+        app.on_chat_link(first + "/output")
+        self.assertIn("END_0", self.view.text)
+        app.on_chat_link(second)
+        self.assertIn("query_1", self.view.text)
+        self.assertIn("END_0", self.view.text)
+        app.on_chat_link(first)
+        app.on_chat_link(second)
+        self.assertEqual(before, self.view.text)
+
+    def test_user_thumbnails_are_cached_only_for_visible_document(self):
+        source = "data:image/png;base64,AAAA"
+        failed = "data:image/png;base64,broken"
+        self.app.messages = [{"role": "user", "text": "问题", "images": [source, source]}]
+        with patch.object(app_main.ui, "picture", create=True, side_effect=[object(), None]) as decode:
+            self.app._sync_chat_preview(1080, 760, True)
+            self.app.messages[0]["images"].append(failed)
+            self.app._sync_chat_preview(1080, 760, False)
+            self.assertEqual(decode.call_count, 2)
+            self.assertEqual(decode.call_args_list[0].args, (source, 320))
+            self.assertEqual(len(self.view.image_sources), 2)
+            self.assertIn("![图片 3](attachment:2)", self.view.text)
+            self.app.messages = []
+            self.app._sync_chat_preview(1080, 760, True)
+            self.assertEqual(self.app.chat_thumbnails, {})
+            self.assertEqual(self.view.image_sources, {})
+
+    def test_thumbnail_clicks_use_active_image_mapping(self):
+        self.app.messages = [{"role": "user", "text": "图片", "images": ["data:image/png;base64,AAAA"],
+                              "activity": {"expanded": True, "steps": [
+                                  {"kind": "image", "expanded": True, "path": "file:///C:/local.png"}]}}]
+        self.app._sync_chat_preview(1080, 760, True)
+        with patch.object(self.app, "_open_picture") as show:
+            for alias, source in self.app.chat_image_paths.items():
+                self.assertIn("](" + alias + ")](" + alias + ")", self.view.text)
+                self.app.on_chat_link(alias)
+                show.assert_called_with(source)
+            self.assertEqual(show.call_count, 2)
+
+    def test_long_command_expands_without_collapsing_its_group(self):
+        command = "python -u test.py " + "x" * 180 + "\n    print('```')\n# END"
+        step = {"kind": "command", "label": command, "expanded": True}
+        self.app.messages = [{"role": "user", "text": "问题", "activity": {
+            "expanded": True, "steps": [step, {"kind": "command", "label": "git diff"}]}}]
+        self.app._sync_chat_preview(1080, 760, True)
+        before = self.view.text
+        self.assertIn("…  [展开]", before)
+        self.assertNotIn("# END", before)
+        link = next(url for url in self.app.activity_links if "/command/" in url)
+        self.app.on_chat_link(link)
+        self.assertIn("\n````\n" + command + "\n````\n", self.view.text)
+        self.assertIn("git diff", self.view.text)
+        self.app.on_chat_link(link)
+        self.assertEqual(before, self.view.text)
+
+    def test_links_and_activity_files_use_default_opener(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            target = os.path.join(cwd, "中文 file.txt")
+            with open(target, "w") as handle:
+                handle.write("test")
+            self.app.current_session = {"cwd": cwd}
+            self.app.messages = [{"role": "user", "text": "文件", "activity": {
+                "expanded": True, "steps": [{"kind": "files", "expanded": True,
+                                              "paths": ["中文 file.txt"]}]}}]
+            self.app.messages.append({"role": "assistant", "text":
+                ':codex-file-citation{path="中文 file.txt" purpose="output"}'})
+            self.app._sync_chat_preview(1080, 760, True)
+            url = next(u for u in self.app.activity_links if "/file/" in u)
+            output = next(u for u in self.app.activity_links if u.startswith("agentclient:output/"))
+            self.assertIn("](" + url + ")", self.view.text)
+            with patch.object(os.filedialog, "open_with", return_value=True) as opener, \
+                    patch.object(self.app, "show_toast") as toast:
+                for link in [url, output, target, "中文%20file.txt#L8", "中文 file.txt:12:9",
+                             "%E4%B8%AD%E6%96%87%20file.txt", "file:///" + target.replace("\\", "/")]:
+                    opener.reset_mock()
+                    self.app.on_chat_link(link)
+                    opener.assert_called_once_with(target)
+                for link in ["https://example.org/a%20b", "http://example.org", "mailto:user@example.org"]:
+                    self.app.on_chat_link(link)
+                    opener.assert_called_with(link)
+                opener.reset_mock()
+                for invalid in ["missing.md", "javascript:alert(1)", "file://server/share",
+                                "data:text/html,bad", "中文 file.txt%00.bin", "attachment:777"]:
+                    self.app.on_chat_link(invalid)
+                opener.assert_not_called()
+                self.assertTrue(toast.called)
+
+    def test_independent_activity_links_and_scroll(self):
+        a = {"duration_ms": 187000, "steps": [
+            {"kind": "progress", "text": "检查构建"}, {"kind": "command"},
+            {"kind": "command"}, {"kind": "image"}]}
+        b = {"steps": [{"kind": "summary", "text": "另一条摘要"}]}
+        self.app.messages = [
+            {"role": "user", "text": "问题", "activity": a},
+            {"role": "assistant", "text": "最终回复"},
+            {"role": "user", "text": "问题", "activity": b}]
+        self.app._sync_chat_preview(1080, 760, True)
+        before = self.view.text
+        self.assertIn("用时 3 分 7 秒", before)
+        self.assertIn("思考过程", before)
+        self.assertIn("最终回复", before)
+        self.assertNotIn("检查构建", before)
+        first, second = list(self.app.activity_links)
+        old_scroll = self.view.scroll
+        self.app.on_chat_link(first)
+        self.assertEqual(old_scroll, self.view.scroll)
+        self.assertIn("检查构建", self.view.text)
+        self.assertIn("运行 2 条命令", self.view.text)
+        self.assertIn("查看 1 张图像", self.view.text)
+        self.assertNotIn("另一条摘要", self.view.text)
+        self.app.on_chat_link(second)
+        self.assertIn("另一条摘要", self.view.text)
+        self.app.on_chat_link(first)
+        self.assertNotIn("检查构建", self.view.text)
+        self.app.on_chat_link(second)
+        self.assertEqual(before, self.view.text)
+
+    def test_independent_activity_details_and_deferred_images(self):
+        steps = [
+            {"kind": "command", "label": "Get-Content README.md", "duration_ms": 2000},
+            {"kind": "tool", "label": "explore", "server": "CodeGraph"},
+            {"kind": "files", "paths": ["a.py", "b.py"]},
+            {"kind": "files", "paths": ["a.py"]},
+            {"kind": "image", "path": "file:///F:/one.png"},
+            {"kind": "progress", "text": "说明"},
+            {"kind": "image", "path": "file:///F:/two.png"},
         ]
-        dummy = self._chat_dummy(messages)
-        layout = dummy._chat_layout(1080, 760)
-        lines = layout["model"]["lines"]
-        total = len(layout["model"]["text"])
-        rects = app_main._selection_rects(
-            lines, 0, total, layout["origin_y"], 0, len(lines))
-        self.assertGreaterEqual(len(rects), 4)
-        for i in range(len(rects) - 1):
-            bottom = rects[i][1] + rects[i][3]
-            self.assertLessEqual(bottom, rects[i + 1][1] + 0.001)
-        first_line = None
-        last_line = None
-        for line in lines:
-            if line["text"] != "":
-                if first_line is None:
-                    first_line = line
-                last_line = line
-        self.assertAlmostEqual(
-            rects[0][1],
-            layout["origin_y"] + first_line["y"] - app_main.SELECTION_PAD,
-            places=3)
-        self.assertAlmostEqual(
-            rects[len(rects) - 1][1] + rects[len(rects) - 1][3],
-            layout["origin_y"] + last_line["y"] + last_line["h"]
-            + app_main.SELECTION_PAD,
-            places=3)
-        single = app_main._selection_rects(
-            lines, 0, len(lines[0]["text"]), layout["origin_y"], 0, 1)
-        self.assertEqual(len(single), 1)
-        self.assertEqual(
-            single[0][3], lines[0]["h"] + 2 * app_main.SELECTION_PAD)
+        app = self.app
+        app.messages = [{"role": "user", "text": "问题",
+                         "activity": {"expanded": True, "steps": steps}},
+                        {"role": "assistant", "text": "结论"}]
+        app._sync_chat_preview(1080, 760, True)
+        before = self.view.text
+        self.assertIn("已编辑 2 个文件", before)
+        self.assertIn("CodeGraph", before)
+        self.assertIn("已查看 2 张图像", before)
+        self.assertNotIn("Get-Content", before)
+        self.assertNotIn("one.png", before)
+        self.assertEqual(app.chat_image_paths, {})
+        parent, ops, images = list(app.activity_links)
+        app.on_chat_link(ops)
+        self.assertIn("已在 2s 内运行 Get-Content README.md", self.view.text)
+        self.assertEqual(self.view.text.count("a.py"), 1)
+        app.on_chat_link(images)
+        self.assertEqual(len(app.chat_image_paths), 2)
+        self.assertIn("one.png", self.view.text)
+        self.assertIn("two.png", self.view.text)
+        app.on_chat_link(ops)
+        self.assertIn("two.png", self.view.text)
+        self.assertNotIn("Get-Content", self.view.text)
+        app.on_chat_link(parent)
+        self.assertEqual(app.chat_image_paths, {})
+        self.assertIn("结论", self.view.text)
 
-    def test_viewport_only_paints_visible_chat_lines(self):
-        class FakePainter:
-            def __init__(self):
-                self.texts = []
-                self.rects = 0
+    def test_first_summary_makes_live_title_clickable(self):
+        app = self.app
+        app.closing = False
+        app.model_test_run = None
+        app.pending_text = "检查进度"
+        app.live_has_activity = False
+        step = {"kind": "summary", "text": ""}
+        run = {"status": "thinking", "status_text": "正在思考…",
+               "activity": {"steps": [step]}}
+        app.active_run = run
+        app._on_codex_run_event(run)
+        self.assertEqual(self.view.text.count("正在思考"), 1)
+        self.assertEqual(app.activity_links, {})
+        step["text"] = "摘要"
+        app._on_codex_run_event(run)
+        link, = app.activity_links
+        updates = self.view.text_updates
+        step["text"] += "追加"
+        app._on_codex_run_event(run)
+        self.assertEqual(self.view.text_updates, updates)
+        self.assertNotIn("摘要", self.view.text)
+        app.on_chat_link(link)
+        self.assertIn("摘要追加", self.view.text)
+        self.assertEqual(self.view.scroll, self.view.max_scroll)
+        step["text"] += "完成"
+        app._on_codex_run_event(run)
+        self.assertIn("摘要追加完成", self.view.text)
+        self.assertEqual(self.view.scroll, self.view.max_scroll)
+        self.view.scroll = 10
+        run.update(status="replying", status_text="正在生成回复…",
+                   live_items=[{"text": "正文"}])
+        app._on_codex_run_event(run)
+        self.assertNotIn("正在思考", self.view.text)
+        self.assertIn("思考过程", self.view.text)
+        app.on_chat_link(link)
+        self.assertIn("正文", self.view.text)
+        self.assertNotIn("摘要", self.view.text)
+        self.assertEqual(self.view.scroll, 10)
 
-            def width(self):
-                return 1080
+    def test_duration_without_steps_and_live_activity(self):
+        links = {}
+        doc, _ = app_main._chat_document(
+            [{"role": "user", "text": "U", "activity": {"duration_ms": 2400}}],
+            "", [], "", "", None, links)
+        self.assertIn("用时 2 秒", doc)
+        self.assertEqual(links, {})
+        run = {"status": "tool", "activity": {"steps": [{"kind": "command"}]}}
+        doc, _ = app_main._chat_document([], "U", [], "执行命令", "隐藏的输出", run, links)
+        self.assertIn("正在思考", doc)
+        self.assertNotIn("隐藏的输出", doc)
+        self.assertEqual(len(links), 1)
 
-            def height(self):
-                return 760
+    def test_first_layout_and_resize(self):
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertEqual((self.view.width, self.view.height), (759, 516))
+        self.assertEqual(self.view.scroll, self.view.max_scroll)
+        self.app._sync_chat_preview(980, 700, False)
+        self.assertEqual((self.view.width, self.view.height), (659, 456))
+        self.assertEqual(self.view.text_updates, 1)
+        self.assertIs(self.app.chat_preview, self.view)
 
-            def push_clip(self, x, y, w, h):
-                pass
+    def test_chat_content_width(self):
+        for width in (720, 980, 1037, 1038, 1080, 1440, 1920):
+            with self.subTest(width=width):
+                self.app._sync_chat_preview(width, 760, False)
+                self.assertEqual(self.view.width, width - 321)
+                self.assertGreaterEqual(self.view.pad_x, 18)
+                content = self.view.width - 2 * self.view.pad_x
+                limit = min(self.view.width - 36, 736)
+                self.assertIn(content, (limit - 1, limit))
+        self.assertEqual(self.view.text_updates, 1)
 
-            def pop_clip(self):
-                pass
+    def test_stream_follow_and_scrollback(self):
+        self.app._sync_chat_preview(1080, 760, True)
+        self.app.live_items = [{"text": "part"}]
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertEqual(self.view.scroll, self.view.max_scroll)
+        self.view.scroll = 5
+        self.view.selection = [8, 13]
+        self.app.live_items[0]["text"] += " two"
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertEqual(self.view.scroll, 5)
+        self.assertEqual(self.view.selected, "First")
+        self.assertIn("part two", self.view.text)
 
-            def fill_rect(self, x, y, w, h, color):
-                self.rects += 1
+    def test_same_length_update_and_selection(self):
+        self.app._sync_chat_preview(1080, 760, True)
+        self.view.selection = [8, 13]
+        self.app.messages[0]["text"] = "Other"
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertIsNone(self.view.selection)
+        self.assertIn("Other", self.view.text)
 
-            def fill_round_rect(self, x, y, w, h, radius, color):
-                self.rects += 1
+    def test_reset_on_session_switch(self):
+        self.app._sync_chat_preview(1080, 760, True)
+        self.view.scroll = 1
+        self.view.selection = [8, 13]
+        self.app._sync_chat_preview(1080, 760, True)
+        self.assertEqual(self.view.scroll, self.view.max_scroll)
+        self.assertIsNone(self.view.selection)
 
-            def stroke_round_rect(self, x, y, w, h, radius, width, color):
-                pass
-
-            def text(self, value, x, y, w, h, size, color, align):
-                self.texts.append(value)
-
-            def draw_image(self, icon, x, y, w, h, turns):
-                pass
-
-        messages = []
-        for m in range(30):
-            rows = []
-            for i in range(70):
-                rows.append("CTX_%02d_%02d context line for virtual viewport" %
-                            (m, i))
-            messages.append({"role": "assistant", "text": "\n".join(rows)})
-        dummy = self._chat_dummy(messages)
-        layout = dummy._chat_layout(1080, 760)
-        self.assertGreater(len(layout["model"]["lines"]), 1500)
-        bottom_painter = FakePainter()
-        dummy.chat_scroll = 0
-        app_main.AgentClientApp.paint_chat(dummy, bottom_painter, 1080, 760)
-        top_painter = FakePainter()
-        dummy.chat_scroll = layout["max_scroll"]
-        app_main.AgentClientApp.paint_chat(dummy, top_painter, 1080, 760)
-        self.assertGreater(len(bottom_painter.texts), 5)
-        self.assertLess(len(bottom_painter.texts), 120)
-        self.assertLess(len(top_painter.texts), 120)
-        self.assertTrue(
-            any(t.startswith("CTX_29_") for t in bottom_painter.texts))
-        self.assertTrue(
-            any(t.startswith("CTX_00_") for t in top_painter.texts))
-        self.assertFalse(
-            any(t.startswith("CTX_00_") for t in bottom_painter.texts))
-
-    def test_chat_scrollbar_geometry_hit_and_drag(self):
-        model = {"natural_h": 1516, "lines": [], "blocks": [], "bubbles": [],
-                 "tails": [], "avatars": [], "text": "", "empty": False,
-                 "status": None}
-        layout = {"model": model, "max_scroll": 1000, "view_h": 516,
-                  "scroll_up": 0, "right": 1076, "origin_y": 0,
-                  "input_top": 596}
-        geo = app_main._chat_scrollbar_geometry(layout)
-        self.assertIsNotNone(geo)
-        self.assertEqual(geo["track_x"], 1065)
-        self.assertEqual(geo["track_w"], 6)
-        self.assertEqual(geo["thumb_h"], 170)
-        self.assertAlmostEqual(geo["thumb_y"], 418.0, places=3)
-        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 500), "thumb")
-        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 120), "track")
-        self.assertEqual(app_main._chat_scrollbar_hit(geo, 900, 500), "")
-        self.assertEqual(app_main._chat_scrollbar_hit(geo, 1068, 50), "")
-        layout["scroll_up"] = 1000
-        geo_top = app_main._chat_scrollbar_geometry(layout)
-        self.assertAlmostEqual(geo_top["thumb_y"], 88.0, places=3)
-        layout["max_scroll"] = 0
-        self.assertIsNone(app_main._chat_scrollbar_geometry(layout))
-
-        messages = []
-        for m in range(12):
-            rows = []
-            for i in range(40):
-                rows.append("滚动测试 %d-%d：较长的聊天内容用于产生滚动条。" % (m, i))
-            messages.append({"role": "assistant", "text": "\n".join(rows)})
-        dummy = self._chat_dummy(messages)
-        app_main.AgentClientBase._sync_chat_overlay(dummy, 1080, 760)
-        real_layout = dummy._chat_layout(1080, 760)
-        self.assertGreater(real_layout["max_scroll"], 200)
-        real_geo = app_main._chat_scrollbar_geometry(real_layout)
-        x = real_geo["track_x"] + 3
-        thumb_mid = int(real_geo["thumb_y"] + real_geo["thumb_h"] * 0.5)
-        # 悬停滚动条：滑块进入 hover 态且光标保持箭头
-        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
-        self.assertEqual(dummy.chat_scroll_hover, "thumb")
-        self.assertEqual(dummy.surface.cursor, "arrow")
-        # 文本区域：恢复 I 型光标且清空滚动条 hover
-        app_main.AgentClientApp.on_surface_move(dummy, [500, 200])
-        self.assertEqual(dummy.chat_scroll_hover, "")
-        self.assertEqual(dummy.surface.cursor, "text")
-        # 按住滑块向上拖动：内容向上滚动（scroll_up 增大）
-        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
-        app_main.AgentClientApp.on_surface_down(dummy, [x, thumb_mid])
-        self.assertTrue(dummy.chat_scroll_dragging)
-        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid - 150])
-        self.assertGreater(dummy.chat_scroll, 100)
-        self.assertEqual(dummy.surface.cursor, "arrow")
-        dragged = dummy.chat_scroll
-        app_main.AgentClientApp.on_surface_up(dummy, [x, thumb_mid - 150])
-        self.assertFalse(dummy.chat_scroll_dragging)
-        self.assertEqual(dummy.chat_scroll, dragged)
-        # 点击轨道空白处直接跳到对应位置
-        app_main.AgentClientApp.on_surface_down(dummy, [x, 100])
-        self.assertTrue(dummy.chat_scroll_dragging)
-        jumped = dummy.chat_scroll
-        self.assertGreater(jumped, dragged)
-        app_main.AgentClientApp.on_surface_up(dummy, [x, 100])
-        # 滚轮只改滚动量 + 重绘，不触发 win.layout()
-        app_main.AgentClientApp.on_any_wheel(dummy, [-120, 700, 300])
-        self.assertLess(dummy.chat_scroll, jumped)
-        self.assertGreater(dummy.win.invalidate_count, 0)
-        # 离开窗口时结束拖拽并清除 hover
-        app_main.AgentClientApp.on_surface_move(dummy, [x, thumb_mid])
-        app_main.AgentClientApp.on_surface_down(dummy, [x, thumb_mid])
-        app_main.AgentClientApp.on_surface_leave(dummy, [])
-        self.assertFalse(dummy.chat_scroll_dragging)
-        self.assertEqual(dummy.chat_scroll_hover, "")
-        self.assertEqual(dummy.surface.cursor, "arrow")
-
+    def test_hidden_and_return(self):
+        self.app.nav_mode = "files"
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertFalse(self.view.visible)
+        self.assertEqual(self.view.text_updates, 0)
+        self.app.nav_mode = "chat"
+        self.app._sync_chat_preview(1080, 760, False)
+        self.assertTrue(self.view.visible)
+        self.assertIn("First", self.view.text)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3,7 +3,7 @@
   微信风格主窗口：一层全尺寸自绘表面 + ListView 会话列表 + 真实输入框。
   控件尺寸保持 1 倍设计值；默认窗口只放大宽高（1080x760）。
 
-  - surface 负责列表底板、聊天气泡/文件卡片、输入区和全部文字。
+  - surface 负责列表底板、文件卡片和输入区，聊天正文由单个 MarkdownPreview 绘制。
   - ListView 负责会话行回收、点击、选中与搜索过滤后的重绑。
   - 所有功能图标使用 SVG 矢量图或 AiPy 系统图标；右上角最小化/最大化/关闭
     使用 Button role，由系统提供图标与窗口动作。
@@ -23,9 +23,16 @@
             row_height="20" pad_x="8" indent="6" font_size="12"
             visible="false"/>
 
-  <!-- 文件模式顶部项目切换：点击后切换到下一个项目根目录。 -->
-  <Button id="projectSwitch" x="68" y="40" width="240" height="32"
-          min_width="0" style="flat" text="项目：文件传输助手"
+  <!-- 当前项目为只读信息，切换按钮单独打开项目列表。 -->
+  <FrameLayout id="projectInfo" x="74" y="38" width="100" height="36"
+               background="transparent" visible="false">
+    <TextView width="match" height="15" text="当前项目" textSize="10"
+              foreground="#696C73"/>
+    <TextView id="projectName" y="15" width="match" height="21"
+              textSize="13" bold="true" foreground="#19191A" ellipsis="true"/>
+  </FrameLayout>
+  <Button id="projectSwitch" x="182" y="40" width="88" height="32"
+          min_width="0" style="flat" text="切换项目"
           icon="chevron-down" icon_placement="right" icon_size="10"
           icon_gap="6" font_size="12"
           foreground="#34363A" hover_foreground="#19191A"
@@ -33,6 +40,11 @@
           border_width="0" border_radius="6"
           padding_left="10" padding_right="10" padding_top="0" padding_bottom="0"
           visible="false"/>
+  <Button id="projectAdd" x="276" y="40" width="32" height="32"
+          min_width="0" style="flat" icon="images/icon_plus.svg"
+          icon_placement="none" icon_size="20" foreground="#34363A"
+          hover_foreground="#19191A" background="#D8D9DE" hover_background="#C9CBD2"
+          border_width="0" border_radius="6" padding="6" visible="false"/>
 
   <!-- 搜索框：外框由 surface 自绘，提示文字由原生 cue 提供。 -->
   <Input id="searchInput" x="100" y="43" width="162" height="26"
@@ -43,11 +55,6 @@
   <Input id="composerInput" x="337" y="401" width="424" height="34"
          background="transparent" border_width="0" min_height="0"
          pad_x="1" font_size="14" cue=""/>
-
-  <!-- 隐藏的剪贴板中转：聊天区自绘选区经它调用 AiPy 原生剪贴板接口。 -->
-  <Input id="clipboardInput" x="0" y="0" width="1" height="1"
-         visible="false" background="transparent" border_width="0"
-         min_height="0" pad_x="0" font_size="12"/>
 
   <!-- 模型配置编辑表单：仅在模型页打开编辑弹层时显示。 -->
   <Input id="modelNameInput" x="0" y="0" width="10" height="10"
