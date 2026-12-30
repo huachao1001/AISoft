@@ -5,12 +5,17 @@
 namespace {
 
 aipy::Value gitFileDiffImpl(const aipy::Value* args, int count) {
-  if (count < 1 || count > 2) return {};
-  const auto limit = count == 2 ? args[1].toInt() : 64LL * 1024 * 1024;
+  if (count != 1 && count != 2 && count != 4) return {};
+  // 可选的两个对象 ID 用于查看已暂存、未暂存的差异。末项 None 表示工作区。
+  const std::string base = count == 4 ? args[2].toString() : "";
+  const std::string next = count == 4 ? args[3].toString() : "";
+  const auto limit = count >= 2 ? args[1].toInt() : 64LL * 1024 * 1024;
   if (limit <= 0) return {};
   std::string before, after, patch, error;
   if (!aipy::ui::native::gitFileDiff(args[0].toString(), &before, &after,
-                                      &patch, &error, static_cast<std::size_t>(limit))) {
+                                      &patch, &error, static_cast<std::size_t>(limit),
+                                      count == 4 ? &base : nullptr,
+                                      count == 4 && !args[3].isNone() ? &next : nullptr)) {
     return {};
   }
   // 不在线程之间传递重复的补丁正文。只保留区段坐标，舍弃函数名等原始字节。

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout x="60" y="80" width="256" height="400" background="transparent" visible="false">
+  <TextView x="14" y="1" width="152" height="26" text="源代码管理" textSize="14" foreground="#19191A"/>
+  <Button id="refresh" x="188" y="0" width="56" height="27" min_width="0" style="flat"
+          text="刷新" font_size="12" foreground="#235FAE" background="transparent"
+          hover_background="#D7DCE6" border_width="0" padding="0"/>
+  <ImageView x="14" y="33" width="16" height="16" icon="images/nav_git.svg" foreground="#454E60"/>
+  <TextView id="branch" x="36" y="30" width="205" height="22" textSize="12" ellipsis="true" foreground="#39445B"/>
+  <Input id="message" x="12" y="60" width="232" height="34" min_height="0" font_size="13"
+         pad_x="8" cue="输入提交说明" border_radius="5" background="#FAFBFD" border_color="#D0D4DB" border_width="1"/>
+  <Button id="commit" x="12" y="102" width="149" height="31" min_width="0" style="flat"
+          text="提交已暂存" font_size="13" foreground="#FFFFFF" background="#2673E5"
+          hover_background="#1F63C8" border_width="0" border_radius="5" padding="0"/>
+  <Button id="merge" x="168" y="102" width="76" height="31" min_width="0" style="flat"
+          text="合并…" font_size="13" foreground="#242D41" background="#D6DAE2"
+          hover_background="#C8CED8" border_width="0" border_radius="5" padding="0"/>
+  <Button id="work" x="12" y="147" width="109" height="28" min_width="0" style="flat"
+          text="更改" font_size="12" border_width="0" border_radius="5" padding="0"/>
+  <Button id="staged" x="126" y="147" width="118" height="28" min_width="0" style="flat"
+          text="已暂存" font_size="12" border_width="0" border_radius="5" padding="0"/>
+  <Button id="stage" x="12" y="181" width="109" height="27" min_width="0" style="flat"
+          text="暂存选中" font_size="12" foreground="#154C9C" background="transparent"
+          hover_background="#D7DCE6" border_width="0" border_radius="5" padding="0"/>
+  <Button id="all" x="126" y="181" width="118" height="27" min_width="0" style="flat"
+          text="暂存全部" font_size="12" foreground="#154C9C" background="transparent"
+          hover_background="#D7DCE6" border_width="0" border_radius="5" padding="0"/>
+  <ListView id="files" x="0" y="216" width="256" height="100" row_height="40" row_gap="0"
+            pad_x="0" min_height="0" background="transparent" border_width="0"/>
+  <TextView id="note" x="12" y="320" width="232" height="24" textSize="11" ellipsis="true" foreground="#535F70"/>
+</FrameLayout>

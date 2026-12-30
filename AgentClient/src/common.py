@@ -1,0 +1,294 @@
+"""AgentClient 的通用常量、绘制适配和几何辅助。"""
+
+import os
+
+
+DESIGN_W = 783
+
+DESIGN_H = 556
+
+WINDOW_W = 1360
+
+WINDOW_H = 920
+
+CHAT_CONTENT_MAX_WIDTH = 736
+
+UI_SCALE = 1.0
+
+def _px(value):
+    return int(value * UI_SCALE + 0.5)
+
+class _ScaledPainter:
+    """把逻辑坐标按 UI_SCALE 换算成 AiPy 设计值后再交给画布。"""
+
+    def __init__(self, painter):
+        self._p = painter
+
+    def width(self):
+        return int(self._p.width / UI_SCALE + 0.5)
+
+    def height(self):
+        return int(self._p.height / UI_SCALE + 0.5)
+
+    def _span(self, start, length):
+        a = _px(start)
+        b = _px(start + length)
+        return a, b - a
+
+    def fill_rect(self, x, y, w, h, color):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.fill_rect(sx, sy, sw, sh, color)
+
+    def fill_round_rect(self, x, y, w, h, radius, color):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.fill_round_rect(sx, sy, sw, sh, _px(radius), color)
+
+    def stroke_round_rect(self, x, y, w, h, radius, width, color):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.stroke_round_rect(sx, sy, sw, sh, _px(radius),
+                                  max(1, _px(width)), color)
+
+    def text(self, value, x, y, w, h, size, color, align):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.text(value, sx, sy, sw, sh, _px(size), color, align)
+
+    def push_clip(self, x, y, w, h):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.push_clip(sx, sy, sw, sh)
+
+    def pop_clip(self):
+        self._p.pop_clip()
+
+    def draw_image(self, icon, x, y, w, h, turns):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.draw_image(icon, sx, sy, sw, sh, turns)
+
+CHROME_BG = "#8CFBF8F8"
+
+LIST_BG = "#E6E6E8"
+
+CHAT_BG = "#FAFAFA"
+
+PRIMARY = "#2E7CF6"
+
+PRIMARY_DARK = "#2468D8"
+
+PRIMARY_HOVER = "#2670E8"
+
+CHAT_USER_BG = "#F1F2F3"
+
+CHAT_TEXT = "#202124"
+
+CHAT_HINT = "#898F94"
+
+CARD_BG = "#EEEEF0"
+
+TEXT_DARK = "#19191A"
+
+TEXT_BODY = "#161616"
+
+TEXT_MUTED = "#9F9FA6"
+
+DIVIDER = "#DDDDDF"
+
+SELECTED_TITLE = "#EAF3FF"
+
+SELECTED_SUB = "#C0DBFF"
+
+SELECTION_BG = "#662E7CF6"
+
+HOVER_BG = "#33A6A6A6"
+
+NAV_ACTIVE = PRIMARY
+
+NAV_ACTIVE_HOVER = "#4A8DF8"
+
+NAV_INACTIVE = "#34363A"
+
+NAV_INACTIVE_HOVER = "#282A2E"
+
+ICON_FILES = [
+    "app_icon.png",
+    "icon_file.svg",
+    "icon_html.svg",
+    "icon_folder.svg",
+    "icon_voice.svg",
+    "nav_chat.svg",
+    "nav_chat_fill.svg",
+    "nav_file_fill.svg",
+    "nav_model.svg",
+    "nav_model_fill.svg",
+    "nav_git.svg",
+    "view_source.svg",
+    "view_preview.svg",
+    "view_split.svg",
+    "view_head.svg",
+    "view_diff.svg",
+    "view_photo.svg",
+]
+
+STAMP_SIZES = {
+    "app_icon.png": (36, 36),
+}
+
+MAX_TEXT_PREVIEW = 8 * 1024 * 1024
+
+MAX_HEX_PREVIEW = 64 * 1024
+
+MAX_MARKDOWN_PREVIEW = 1024 * 1024
+
+IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"]
+
+AUDIO_EXTS = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "wma"]
+
+def _truncate_text(text, limit):
+    value = str(text)
+    if limit <= 0 or len(value) <= limit:
+        return value
+    if limit <= 3:
+        return value[:limit]
+    return value[:limit - 3] + "..."
+
+def _clamp(value, low, high):
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
+
+def _char_width(ch, size):
+    code = ord(ch)
+    if code >= 0x2E80:
+        return float(size)
+    if ch == " ":
+        return size * 0.32
+    if ch in "ilI.,:;'|!":
+        return size * 0.30
+    if ch in "mwMW@#":
+        return size * 0.86
+    if code >= 65 and code <= 90:
+        return size * 0.64
+    return size * 0.56
+
+def _text_width(text, size):
+    total = 0.0
+    for ch in text:
+        total += _char_width(ch, size)
+    return total
+
+def _in_rect(x, y, rx, ry, rw, rh):
+    return x >= rx and x < rx + rw and y >= ry and y < ry + rh
+
+def _input_top(height):
+    return height - 164
+
+def _input_width(width, content_x=317):
+    iw = width - content_x - 19
+    if iw < 200:
+        iw = 200
+    return iw
+
+def _send_x(width, content_x=317):
+    return content_x + 7 + _input_width(width, content_x) - 60
+
+def _nav_items():
+    # 连续的 48×48 菜单热区，图标上下相邻且没有空行。
+    return [
+        ("nav_file", 6, 40, 48, 48),
+        ("nav_chat", 6, 96, 48, 48),
+        ("nav_model", 6, 152, 48, 48),
+        ("nav_git", 6, 208, 48, 48),
+    ]
+
+def _nav_hit(x, y):
+    items = _nav_items()
+    for item in items:
+        if _in_rect(x, y, item[1], item[2], item[3], item[4]):
+            return item[0]
+    return ""
+
+def _tool_items(input_top, send_x, content_x=317):
+    ix = content_x + 7
+    iy = input_top
+    return [
+        ("smile", ix + 5, iy + 113, 34, 34),
+        ("cube", ix + 42, iy + 113, 34, 34),
+        ("folder", ix + 77, iy + 114, 34, 34),
+        ("scissors", ix + 114, iy + 112, 46, 36),
+        ("mic", ix + 164, iy + 113, 32, 34),
+        ("voice", send_x - 42, iy + 113, 36, 34),
+    ]
+
+def _tool_hit(x, y, input_top, send_x, content_x=317):
+    items = _tool_items(input_top, send_x, content_x)
+    for item in items:
+        if _in_rect(x, y, item[1], item[2], item[3], item[4]):
+            return item[0]
+    return ""
+
+def _elapsed_text(ms):
+    if ms < 1000:
+        return "不到 1 秒"
+    seconds = ms // 1000
+    minutes = seconds // 60
+    if minutes == 0:
+        return str(seconds) + " 秒"
+    result = str(minutes) + " 分"
+    if seconds % 60 != 0:
+        result += " " + str(seconds % 60) + " 秒"
+    return result
+
+class _AgentClientGeometry:
+    """窗口坐标换算与可调整侧栏的基础行为。
+
+    单独放在轻量基类中，避免 AiPy 旧版编译器对单个类的成员数量限制。
+    """
+
+    def design_client_px(self):
+        size = self.win.client_size()
+        dpi = self.win.dpi()
+        if dpi <= 0:
+            dpi = 96
+        if size is not None and size[0] > 0 and size[1] > 0:
+            return [int(size[0] * 96.0 / dpi + 0.5),
+                    int(size[1] * 96.0 / dpi + 0.5)]
+        return [_px(WINDOW_W), _px(WINDOW_H)]
+
+    def design_client_size(self):
+        dw, dh = self.design_client_px()
+        return [int(dw / UI_SCALE + 0.5), int(dh / UI_SCALE + 0.5)]
+
+    def design_pos(self, ev):
+        dpi = self.win.dpi()
+        if dpi <= 0:
+            dpi = 96
+        x = int(ev[0] * 96.0 / dpi / UI_SCALE + 0.5)
+        y = int(ev[1] * 96.0 / dpi / UI_SCALE + 0.5)
+        return [x, y]
+
+    def _content_x(self):
+        return 61 + self._sidebar_value()
+
+    def _splitter_x(self):
+        return 60 + self._sidebar_value()
+
+    def _sidebar_value(self):
+        try:
+            return self.sidebar_width
+        except Exception:
+            return 256
+
+    def _model_area_x(self):
+        return 60
+
+    def _splitter_hit(self, x, y, width, height):
+        if self.nav_mode == "model":
+            return False
+        return _in_rect(x, y, self._splitter_x() - 5, 32, 11,
+                        max(1, height - 36))

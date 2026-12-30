@@ -730,6 +730,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/widgets/buttonbar.cpp
   src/libs/ui/src/widgets/sidepanel.cpp
   src/libs/ui/src/widgets/photoview.cpp
+  src/libs/ui/src/widgets/audio_player.cpp
   src/libs/ui/src/script/fn/app/fn_window.cpp
   src/libs/ui/src/script/fn/app/fn_themes.cpp
   src/libs/ui/src/script/fn/icon/fn_icon.cpp
@@ -748,6 +749,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_rich_text.cpp
   src/libs/ui/src/script/fn/fn_diff_view.cpp
   src/libs/ui/src/script/fn/fn_git_file_diff.cpp
+  src/libs/ui/src/script/fn/fn_git_status.cpp
   src/libs/ui/src/script/fn/fn_compare_view.cpp
   src/libs/ui/src/script/fn/fn_password_box.cpp
   src/libs/ui/src/script/fn/fn_checkbox.cpp
@@ -762,6 +764,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   src/libs/ui/src/script/fn/fn_divider.cpp
   src/libs/ui/src/script/fn/fn_image.cpp
   src/libs/ui/src/script/fn/fn_photo.cpp
+  src/libs/ui/src/script/fn/fn_audio_player.cpp
   src/libs/ui/src/script/fn/fn_list.cpp
   src/libs/ui/src/script/fn/fn_scroll.cpp
   src/libs/ui/src/script/fn/fn_tree.cpp

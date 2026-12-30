@@ -340,16 +340,38 @@ print(json.loads(encoded)["count"])     # 2
 `append_text` 已删除——标准 Python 没有这些（`pathlib` 才有），留着就等于
 发明一套与 CPython 不一致的接口。
 
-### 在后台读取 Git 差异
+### 启动时适配显示器
+
+建窗前设置 `win.fit_work_area = True`，可以在 DPI 换算后把初始外框限制在当前显示器的
+工作区内。配合 `win.center_on_screen = True`，窗口会以调整后的尺寸居中，之后仍可手动缩放。
+
+### 在后台读取 Git 状态和差异
+
+`ui.git_status(directory)` 返回由 `[XY, path]` 组成的列表。XY 为 Git 的两列状态，
+路径相对于传入目录，目录项以 `/` 结尾。重命名项返回目标路径。工作区干净时返回
+空列表，非 Git 目录或查询失败时返回 `None`。此接口可以在工作线程中调用。
 
 `ui.git_file_diff(path, max_bytes)` 只获取数据，可以从后台线程调用。成功时返回
 `[before_bytes, after_bytes, ranges]`，前两项分别为 HEAD 和工作区的原始字节（去除
 UTF-8 BOM），最后一项只含零上下文差异的区段头。每侧默认上限为 64 MB，允许指定更小的上限。
 读取失败、二进制文件或超过上限时返回 `None`。未跟踪的文件没有 HEAD，区段头为空。
+可选用 `ui.git_file_diff(path, max_bytes, base_blob, target_blob)` 指定比较版本。
+传入 Git 的完整 40 或 64 位十六进制 blob ID，空字符串表示该版本不存在，
+`target_blob=None` 表示读取工作区。可分别查看 HEAD 与暂存区、暂存区与工作区的差异。
 解码后，在窗口线程用 `diff.set_texts(before, after, ranges)` 一起更新。
 省略区段头时使用控件的文本对比。只调整字体和配色不会重新绑定文档。
 
-### 在 Markdown 预览中使用应用提供的图片
+### 扩展 Markdown 预览
+
+脚本可用 `custom_formats` 定义语法与样式。已有结构化文档的 C++ 应用可以继承
+`MarkdownPreview`，通过受保护的 `setFormattedBlocks` 直接提供 `FormattedBlock` 列表。
+每块包含样式字典 `format` 和正文 `body`，无需正则匹配。`markdown: "block"` 的正文
+按独立 Markdown 文档解析，所有块共用滚动和选区。设置普通 `text` 会清除前一次的分块。
+派生类可以重写 `activateLink` 处理应用内操作，其余链接可转发给基类。
+若链接用作按钮，可重写 `canSelectLinkText(url)` 并对该链接返回 `false`，阻止从该处
+发起拖选和双击选词。按下和松开命中同一链接时触发点击。普通链接仍可选择、复制。
+
+### 自定义块、滚动与应用提供的图片
 
 在自定义块中设置 `trailing_link: True` 时，最后一行的独立 Markdown 链接会作为右侧
 按钮，前面的正文自动为按钮留出空间。适用于纯文本或行内 Markdown 块。按钮沿用

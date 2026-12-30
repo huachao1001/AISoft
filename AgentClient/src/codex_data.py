@@ -899,6 +899,74 @@ def load_session_messages(path):
     return load_session_page(path)[0]
 
 
+def _git_kind(xy):
+    if xy == "??":
+        return "U"
+    if xy == "!!":
+        return "I"
+    if xy in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]:
+        return "!"
+    if "D" in xy:
+        return "D"
+    if "R" in xy:
+        return "R"
+    if "A" in xy or "C" in xy:
+        return "A"
+    return "M"
+
+
+def _directory_kind(current, change):
+    # 冲突优先，新增和未跟踪归为一类。混合变动显示为修改。
+    if change == "I":
+        return current
+    if change == "!" or current == "!":
+        return "!"
+    if change == "U":
+        change = "A"
+    if not current or current == change:
+        return change
+    return "M"
+
+
+def git_tree_state(root, records):
+    """把仓库相对路径映射为项目路径，同时为已删除的目录保留可展开的子项。"""
+    states = {}
+    inherited = {}
+    missing = {}
+    for pair in records:
+        kind = _git_kind(pair[0])
+        name = pair[1]
+        folder = name.endswith("/")
+        if folder:
+            name = name[:-1]
+        parts = name.split("/")
+        if not name or "" in parts or "." in parts or ".." in parts:
+            continue
+        path = root
+        parents = []
+        for part in parts:
+            parents.append(project_key(path))
+            path = os.path.join(path, part)
+        key = project_key(path)
+        if states.get(key) == "D" and kind == "U":
+            # 已暂存删除后又创建了同名文件。
+            kind = "M"
+        states[key] = kind
+        if folder and kind in ["U", "I"]:
+            inherited[key] = kind
+        if kind == "I":
+            continue
+        for parent in parents[1:]:
+            states[parent] = _directory_kind(states.get(parent, ""), kind)
+        if kind == "D" or (kind == "!" and not os.path.exists(path)):
+            for index in range(len(parts)):
+                parent = parents[index]
+                if parent not in missing:
+                    missing[parent] = {}
+                missing[parent][parts[index]] = index + 1 < len(parts)
+    return [states, inherited, missing]
+
+
 class FileTreeModel:
     """真实磁盘文件树：按需读目录，单目录链自动压缩。"""
 
@@ -908,9 +976,51 @@ class FileTreeModel:
         self.items = []
         self.loaded = {}
         self.scanned = {}
+        self.git_states = {}
+        self.git_inherited = {}
+        self.git_missing = {}
         if root != "" and os.path.isdir(root):
             self.rows = self._build_children(root, 0)
         self._sync()
+
+    def git_kind(self, path):
+        key = project_key(path)
+        state = self.git_states.get(key, "")
+        if state or not self.git_inherited:
+            return state
+        # Git 可把整个未跟踪或忽略的目录压成一行，懒加载的后代继承该状态。
+        parent = os.path.dirname(path)
+        while parent and parent != self.root:
+            state = self.git_inherited.get(project_key(parent), "")
+            if state:
+                return state
+            upper = os.path.dirname(parent)
+            if upper == parent:
+                break
+            parent = upper
+        return ""
+
+    def apply_git(self, snapshot, include_missing=True):
+        if (self.git_states == snapshot[0] and self.git_inherited == snapshot[1]
+                and self.git_missing == snapshot[2]):
+            return False
+        self.git_states = snapshot[0]
+        self.git_inherited = snapshot[1]
+        # 普通项目树只反映当前磁盘。Git 页面需要额外显示已删除项时才把
+        # missing 注入扫描结果，避免删除文件出现在文件浏览器里。
+        self.git_missing = snapshot[2] if include_missing else {}
+        # 保留已加载的层级。TreeView 重新绑定 items 时会按路径恢复选中和展开状态。
+        self.scanned = {}
+        self.rows = self._build_children(self.root, 0)
+        index = 0
+        while index < len(self.rows):
+            node = self.rows[index]
+            if node["dir"] and self.loaded.get(node["path"], False):
+                children = self._build_children(node["path"], node["depth"] + 1)
+                self.rows[index + 1:index + 1] = children
+            index += 1
+        self._sync()
+        return True
 
     def _skip(self, name):
         return SKIP_DIRS.get(name, False)
@@ -921,7 +1031,7 @@ class FileTreeModel:
             return cached
         dirs = []
         files = []
-        entries = os.listdir(path)
+        entries = os.listdir(path) if os.path.isdir(path) else []
         if entries is not None:
             for name in entries:
                 if self._skip(name):
@@ -931,6 +1041,14 @@ class FileTreeModel:
                     dirs.append(name)
                 else:
                     files.append(name)
+        missing = self.git_missing.get(project_key(path), {})
+        for name in missing:
+            if self._skip(name) or name in dirs or name in files:
+                continue
+            if missing[name]:
+                dirs.append(name)
+            else:
+                files.append(name)
         dirs.sort()
         files.sort()
         result = [dirs, files]

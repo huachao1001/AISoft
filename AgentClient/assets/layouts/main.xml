@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   微信风格主窗口：一层全尺寸自绘表面 + ListView 会话列表 + 真实输入框。
-  控件尺寸保持 1 倍设计值；默认窗口只放大宽高（1080x760）。
+  默认客户区 1360×920，小屏按工作区收缩，控件保持原有设计尺寸。
 
   - surface 负责列表底板、文件卡片和输入区，聊天正文由单个 MarkdownPreview 绘制。
   - ListView 负责会话行回收、点击、选中与搜索过滤后的重绑。
@@ -17,10 +17,10 @@
             min_height="0" background="transparent" border_width="0"
             row_height="56" pad_x="0"/>
 
-  <!-- 文件目录：AiPy 原生 TreeView，缩进/折叠/选中由库负责；行高收紧，左右各留 8px 内边距。 -->
+  <!-- 文件目录：AiPy 原生 TreeView，缩进/折叠/选中由库负责；行与行紧贴，左右各留 8px 内边距。 -->
   <TreeView id="fileTree" x="60" y="80" width="256" height="match"
             min_height="0" background="transparent" border_width="0"
-            row_height="20" pad_x="8" indent="6" font_size="12"
+            row_height="26" row_gap="0" pad_x="8" indent="6" font_size="12"
             visible="false"/>
 
   <!-- 当前项目为只读信息，切换按钮单独打开项目列表。 -->
@@ -75,32 +75,24 @@
 
   <!-- 左侧栏：整条可拖动；保留会话与文件矢量图标，水平居中。 -->
   <View id="sidebarDrag" x="0" y="32" width="60" height="match" dragable="true"/>
-  <!-- 选中态图标使用主题蓝填充并保留同色描边；未选中图标与底部设置图标保持单一中性灰。 -->
-  <Button id="navFile" x="3" y="94" width="54" height="36"
+  <!-- 选中态图标使用主题蓝填充并保留同色描边；未选中图标与标题栏设置图标保持单一中性灰。 -->
+  <!-- 四个导航项连续排列，每个命中区为 48×48 的近正方形。 -->
+  <Button id="navFile" x="6" y="40" width="48" height="48"
           min_width="0" style="ghost" icon="images/icon_folder.svg" icon_size="30"
           icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
-          background="transparent" border_width="0"
-          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
-          border_radius="0"/>
-  <Button id="navChat" x="3" y="142" width="54" height="36"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navChat" x="6" y="96" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_chat_fill.svg" icon_size="30"
           icon_placement="none" foreground="#2E7CF6" hover_foreground="#4A8DF8"
-          background="transparent" border_width="0"
-          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
-          border_radius="0"/>
-  <Button id="navModel" x="3" y="190" width="54" height="36"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navModel" x="6" y="152" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_model.svg" icon_size="30"
           icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
-          background="transparent" border_width="0"
-          padding_left="12" padding_right="12" padding_top="3" padding_bottom="3"
-          border_radius="0"/>
-  <Button id="navSettings" x="8" y="514" width="44" height="32"
-          min_width="0" style="ghost" icon="settings" icon_size="20"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navGit" x="6" y="208" width="48" height="48"
+          min_width="0" style="ghost" icon="images/nav_git.svg" icon_size="28"
           icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
-          background="transparent" border_width="0"
-          padding_left="12" padding_right="12" padding_top="6" padding_bottom="6"
-          border_radius="0"/>
-
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
   <!-- 矢量功能图标：无交互回调，点击、拖动和滚轮都穿透到下层。 -->
   <ImageView id="iconSearch" x="82" y="47" width="18" height="18"
              icon="images/icon_search.svg" fit="contain" foreground="#9F9FA6"/>
@@ -130,6 +122,11 @@
   <!-- 标题栏：整条可拖动窗口；窗口缩放完全由系统边框负责。 -->
   <View id="titleBar" x="0" y="0" width="match" height="32"
         dragable="true">
+    <!-- 设置紧邻最小化按钮左侧，和标题栏按钮保持同一高度。 -->
+    <Button id="navSettings" x="1186" y="0" width="40" height="32"
+            min_width="0" style="ghost" icon="settings" icon_size="18"
+            icon_placement="none" foreground="#34363A" hover_foreground="#2E7CF6"
+            background="transparent" hover_background="#E7F0FF" border_width="0" padding="0" border_radius="8"/>
     <Button id="titleMin" role="minimize" x="946" y="0" width="44" height="32"
             hover_background="#B3A6A6A6"/>
     <Button id="titleMax" role="maximize" x="990" y="0" width="44" height="32"

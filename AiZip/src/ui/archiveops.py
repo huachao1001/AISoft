@@ -185,18 +185,22 @@ class ArchiveOpsMixin:
         #
         # 界面显示的是「剥掉公共顶层目录之后」的条目，而行号对应的是那份
         # 剥过的表。内核要的是原始条目表里的下标，所以按路径回去查一次。
-        #
-        # 路径不带结尾斜杠（`entries()` 统一把 `\` 换成 `/`，但不去尾部
-        # 分隔符），所以目录与文件用同一个比较式。
-        inner = self.top_prefix + row["path"]
+        # 行里的 path 只是当前目录内的相对名，必须先拼上 current_dir。
+        relative = util.archive_join_dir(self.current_dir, row["path"])
+        inner = self.top_prefix + relative
+        # 删除过条目之后 raw_entries 的下标与内核错位，必须查原始条目表。
+        original = self.raw_entries
+        if self.mirror is not None:
+            original = self.mirror.original
         real_index = -1
         i = 0
-        while i < len(self.raw_entries):
-            if self.raw_entries[i]["path"] == inner:
+        while i < len(original):
+            path = original[i]["path"]
+            if path == inner or path == inner + "/":
                 real_index = i
                 break
             i = i + 1
-        if real_index < 0:
+        if real_index < 0 and not row["is_dir"]:
             self.set_status("找不到这一项在包里的位置")
             return
 
@@ -204,17 +208,21 @@ class ArchiveOpsMixin:
         #
         # 只传目录自己那一条会让内核解出一个空目录——用户选目录的意图是
         # 「把它和里面的东西一起拿出来」。前缀比较必须带 `/`，否则
-        # `docs` 会连 `docs2` 一起匹配。
+        # `docs` 会连 `docs2` 一起匹配。有些包不写目录条目，所以目录没有
+        # 自身条目（real_index < 0）时仍要收集它的子项。
         indices = []
         prefix = inner + "/"
         j = 0
-        while j < len(self.raw_entries):
-            entry = self.raw_entries[j]
+        while j < len(original):
+            entry = original[j]
             if j == real_index:
                 indices.append(j)
             elif row["is_dir"] and entry["path"].startswith(prefix):
                 indices.append(j)
             j = j + 1
+        if len(indices) == 0:
+            self.set_status("找不到这一项在包里的位置")
+            return
 
         progress = self.progress_dialog
         progress.open("正在提取", self.on_extract_cancel)
@@ -386,8 +394,10 @@ class ArchiveOpsMixin:
         if mirror is None:
             self.set_status("无法准备编辑环境")
             return
-        # 界面的 row["path"] 是剥离后的；加回公共顶层前缀才是包内真实路径。
-        removed = mirror.delete([self.top_prefix + row["path"]])
+        # 界面的 row["path"] 是剥离后、当前目录内的相对名；拼上当前目录与
+        # 公共顶层前缀才是包内真实路径。
+        inner = self.top_prefix + util.archive_join_dir(self.current_dir, row["path"])
+        removed = mirror.delete([inner])
         if removed == 0:
             self.set_status("没有删掉任何东西")
             return

@@ -1,0 +1,510 @@
+"""聊天内容转换为 MarkdownPreview 结构化块。"""
+
+import os
+import fs
+import ui
+import src.codex_data as codex_data
+from src.common import *
+from src.common import _elapsed_text, _truncate_text
+
+
+def _has_activity(steps):
+    # 开始通知可能早于首段文字，空摘要和空进度不显示展开箭头。
+    for step in steps:
+        if "text" not in step or step["text"].strip() != "":
+            return True
+    return False
+
+def _activity_icon(kind):
+    return "![ ](icon:" + kind + ")"
+
+def _activity_header(title, icon, target, url, links):
+    if target is None:
+        return ["fold", title, icon, "", False]
+    links[url] = target
+    return ["fold", title, icon, url, target.get("expanded", False)]
+
+def _trace_literal(text, compact=True):
+    # 命令和路径可能含有 Markdown 链接、反引号等，始终按原文显示。
+    if compact:
+        text = codex_data.collapse_text(text, 160)
+    for char in "\\[]_*~<>!&`":
+        text = text.replace(char, "\\" + char)
+    return text
+
+def _group_type(kind):
+    if kind in ["files", "command", "tool"]:
+        return "operation"
+    return kind
+
+def _entry(kind, text, width, target=""):
+    # 为图标和缩进留出空间，路径太长时缩略，避免两端对齐把命令拆成疏松的两行。
+    remaining = width - 76
+    for i in range(min(161, len(text))):
+        char = text[i]
+        if char > "~":
+            remaining -= 14
+        elif char in " iIlrtf.,:;/\\-":
+            remaining -= 5
+        elif char in "mwMW@":
+            remaining -= 12
+        else:
+            remaining -= 8
+        if remaining < 0 or i == 160:
+            text = text[:i] + "…"
+            break
+    value = _trace_literal(text, False)
+    if target != "":
+        if kind == "tool":
+            value = "⟪" + value + "⟫"
+        value = "[" + value + "](" + target + ")"
+    return "![ ](entry:" + kind + ")  " + value
+
+def _command_entry(step, prefix, width, url, links):
+    command = step["label"]
+    # 折叠标题把多行脚本压成单行并尽量填满可用宽度。展开后仍使用原始脚本。
+    preview = codex_data.collapse_text(command, 0)
+    compact_entry = _entry("command", prefix + preview, width - 24)
+    if "\n" not in command and not compact_entry.endswith("…"):
+        return compact_entry
+    entry = _entry("command", prefix + preview, width - 24, url)
+    links[url] = step
+    arrow = "down" if step.get("command_expanded", False) else "right"
+    # 命令行与工具行使用同一个箭头交互。整行文字和右侧箭头都指向同一
+    # 个活动链接，避免出现“展开/折叠”文字挤在命令预览后面。
+    entry += "  [" + _activity_icon(arrow) + "](" + url + ")"
+    if not step.get("command_expanded", False):
+        return entry
+    return entry + _literal_block(command)
+
+def _literal_block(value):
+    fence = "```"
+    while fence in value:
+        fence += "`"
+    return "\n\n" + fence + "\n" + value + "\n" + fence + "\n"
+
+def _tool_name(step):
+    server = step.get("server", "")
+    name = step.get("label", "")
+    if server and name.lower().startswith(server.lower() + "_"):
+        name = name[len(server) + 1:]
+    return (server + " " + name).strip() or "工具"
+
+def _tool_entry(step, prefix, width, url, links):
+    label = prefix + _tool_name(step)
+    if not (step.get("script") or step.get("query") or step.get("output")):
+        return _entry("tool", label, width)
+    links[url] = step
+    opened = step.get("tool_expanded", False)
+    arrow = "down" if opened else "right"
+    entry = _entry("tool", label, width - 24, url) + "  [" + _activity_icon(arrow) + "](" + url + ")"
+    if not opened:
+        return entry
+    for key in ["query", "script", "output"]:
+        value = step.get(key, "")
+        if not value:
+            continue
+        title = "查询" if key == "query" else ("脚本" if key == "script" else "返回文本")
+        if key == "output" and (len(value) > 1600 or value.count("\n") > 16):
+            full = step.get("output_expanded", False)
+            target = url + "/output"
+            links[target] = step
+            title += "  [" + ("收起全文" if full else "显示全文") + "](" + target + ")"
+            if not full:
+                value = "\n".join(value[:1600].split("\n")[:16]) + "\n…"
+        entry += "\n\n> " + title + _literal_block(value)
+    return entry
+
+def _thumbnail(images, kind, name, source):
+    alias = kind + ":" + str(len(images))
+    images[alias] = source
+    return "[![" + name + "](" + alias + ")](" + alias + ")"
+
+def _group_parts(parts, steps, url, links, images, width):
+    counts = {}
+    files = []
+    details = []
+    thumbnails = []
+    expanded = steps[0].get("expanded", False)
+    for step in steps:
+        kind = step["kind"]
+        if kind == "files" and step.get("paths"):
+            for path in step["paths"]:
+                if path not in files:
+                    files.append(path)
+                    if expanded:
+                        target = url + "/file/" + str(len(files))
+                        links[target] = {"kind": "file", "path": path}
+                        details.append(_entry(kind, path, width, target))
+            continue
+        key = "tool:" + step.get("server", "") if kind == "tool" else kind
+        counts[key] = counts.get(key, 0) + 1
+        if not expanded:
+            continue
+        if kind == "image" and step.get("path"):
+            path = step["path"].replace("\\", "/")
+            name = path.split("/")[-1].replace("[", "(").replace("]", ")")
+            thumbnails.append(_thumbnail(images, "preview", codex_data.collapse_text(name, 60), path))
+            continue
+        label = step.get("label", "")
+        if label != "" or (kind == "tool" and (step.get("script") or step.get("query") or step.get("output"))):
+            prefix = ""
+            ms = step.get("duration_ms", None)
+            if kind == "command":
+                prefix = "已运行 "
+                if ms is not None:
+                    prefix = "已在 " + str(max(1, (ms + 500) // 1000)) + "s 内运行 "
+            if step.get("failed"):
+                prefix = "执行失败 "
+            if kind == "command":
+                target = url + "/command/" + str(len(details))
+                details.append(_command_entry(step, prefix, width, target, links))
+            elif kind == "tool":
+                target = url + "/tool/" + str(len(details))
+                details.append(_tool_entry(step, prefix, width, target, links))
+            else:
+                details.append(_entry(kind, prefix + label, width))
+
+    title = []
+    icon = steps[0]["kind"]
+    if len(files) > 0 or "files" in counts:
+        icon = "files"
+        title.append("已编辑 " + str(len(files) + counts.get("files", 0)) + " 个文件")
+    for key in counts:
+        count = str(counts[key])
+        if key == "command":
+            title.append("已运行 " + count + " 条命令")
+        elif key == "image":
+            title.append("已查看 " + count + " 张图像")
+        elif key == "search":
+            title.append("已搜索 " + count + " 次")
+        elif key == "tool:":
+            title.append("已调用 " + count + " 次工具")
+        elif key.startswith("tool:"):
+            icon = "tool"
+            label = "已使用 " + _trace_literal(key[5:]) + " 集成"
+            if count != "1":
+                label += " " + count + " 次"
+            title.append(label)
+    target = None
+    if steps[0]["kind"] == "tool" and len(counts) == 1 and not files:
+        name = _tool_name(steps[0])
+        if _all_same_tool(steps, name):
+            title = [_trace_literal(name) + " · " + str(len(steps)) + " 次调用"]
+    for step in steps:
+        if (step.get("label") or step.get("path") or step.get("paths") or
+                step.get("script") or step.get("query") or step.get("output")):
+            target = steps[0]
+            break
+    parts.append(_activity_header("  ".join(title), icon, target, url, links))
+    if len(thumbnails) > 0:
+        details.append("  ".join(thumbnails))
+    if len(details) > 0:
+        parts.append(["entries", "> " + "\n> ".join(details)])
+
+def _all_same_tool(steps, name):
+    for step in steps:
+        if step["kind"] != "tool" or _tool_name(step) != name:
+            return False
+    return True
+
+def _activity_parts(parts, activity, links, running, url, images, width):
+    steps = activity.get("steps", [])
+    ms = activity.get("duration_ms", None)
+    title = "正在思考" if running else "思考过程"
+    if ms is not None:
+        title = "用时 " + _elapsed_text(ms)
+    if not _has_activity(steps):
+        if ms is not None or running:
+            parts.append(_activity_header(title, "", None, "", links))
+        return
+    parts.append(_activity_header(title, "", activity, url, links))
+    if not activity.get("expanded", False):
+        return
+
+    # 同一回合的查看记录合成一个图库，放在首次查看的位置。其他操作按相邻分组。
+    gallery = []
+    for step in steps:
+        if step["kind"] == "image":
+            gallery.append(step)
+    i = 0
+    while i < len(steps):
+        step = steps[i]
+        kind = step["kind"]
+        if kind in ["progress", "summary"]:
+            if step["text"].strip() != "":
+                role = "assistant" if kind == "progress" else "trace"
+                parts.append([role, step["text"]])
+            i += 1
+        elif kind == "choice":
+            parts.append(["trace", "已选择 " + _trace_literal(step["text"])])
+            i += 1
+        elif kind == "image":
+            if len(gallery) > 0:
+                _group_parts(parts, gallery, url + "/images", links, images, width)
+                gallery = []
+            i += 1
+        elif kind == "compact":
+            parts.append(_activity_header("上下文已自动压缩", kind, None, "", links))
+            i += 1
+        else:
+            j = i + 1
+            while j < len(steps) and _group_type(steps[j]["kind"]) == _group_type(kind):
+                j += 1
+            _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width)
+            i = j
+
+def _entry_icons():
+    resources = {
+        "command": "images/activity_command.svg",
+        "files": "images/activity_files.svg",
+        "image": "images/activity_image.svg",
+        "search": "images/activity_search.svg",
+        "compact": "images/activity_compact.svg",
+        "tool": "images/activity_tool.svg",
+        "down": "images/activity_down.svg",
+        "right": "images/activity_right.svg",
+    }
+    icons = {}
+    for name in resources:
+        picture = ui.icon(resources[name])
+        icons["icon:" + name] = {"image": picture, "tint": CHAT_HINT}
+        if name in ["command", "files", "tool", "search"]:
+            icons["entry:" + name] = {"image": picture, "width": 14, "height": 14,
+                                     "margin_y": 10, "tint": CHAT_HINT}
+    return icons
+
+def _decode_file_url(text):
+    # 只解码路径。网址交给默认浏览器，不能把其中的 %26 等提前还原成分隔符。
+    if "%" not in text:
+        return text
+    digits = "0123456789abcdef"
+    result = []
+    i = 0
+    while i < len(text):
+        encoded = []
+        while i + 2 < len(text) and text[i] == "%":
+            a = digits.find(text[i + 1].lower())
+            b = digits.find(text[i + 2].lower())
+            if a < 0 or b < 0:
+                break
+            encoded.append(chr(a * 16 + b))
+            i += 3
+        if encoded:
+            try:
+                result.append("".join(encoded).encode("latin-1").decode("utf-8"))
+            except Exception:
+                return ""
+        else:
+            result.append(text[i])
+            i += 1
+    return "".join(result)
+
+def _chat_file_path(target, cwd):
+    path = target.strip().replace("\\", "/")
+    if path.lower().startswith("file:///"):
+        path = path[8:]
+    elif path.lower().startswith("file://localhost/"):
+        path = path[17:]
+    elif path.lower().startswith("file:/") and not path.lower().startswith("file://"):
+        path = path[6:]
+    if path.startswith("//") or "\x00" in path or "\n" in path or "\r" in path:
+        return ""
+    # Markdown 的行号、页内锚点不属于文件名。保留实际文件名里的井号。
+    if "#" in path and not os.path.isfile(os.path.join(cwd, path)):
+        path = path.split("#")[0]
+    path = _decode_file_url(path).replace("\\", "/")
+    if path.startswith("/") and path[2:4] == ":/":
+        path = path[1:]
+    if not path or path.startswith("//") or "\x00" in path or "\n" in path or "\r" in path:
+        return ""
+    # 兼容代码引用中的 file.cpp:42 和 file.cpp:42:9。
+    for n in range(2):
+        tail = path.split(":")[-1]
+        if tail == "" or tail == path or not tail.isdigit():
+            break
+        path = path[:-len(tail) - 1]
+    if ":" in path and (path[1:3] != ":/" or ":" in path[2:]):
+        return ""
+    if not path or path.startswith("#"):
+        return ""
+    path = os.path.abspath(os.path.join(cwd, path))
+    if os.path.isfile(path) or os.path.isdir(path):
+        return path
+    return ""
+
+def _chat_picture(source, max_edge=320):
+    if source.startswith("data:image/"):
+        return ui.picture(source, max_edge)
+    if source.startswith("file:///"):
+        source = _decode_file_url(source[8:])
+    if len(source) < 4 or source[1:3] != ":/" or ":" in source[2:]:
+        return None
+    if source.split(".")[-1].lower() not in IMAGE_EXTS:
+        return None
+    if not os.path.isfile(source):
+        return None
+    size = os.path.getsize(source)
+    if size <= 0 or size > 12 * 1024 * 1024:
+        return None
+    return ui.picture(fs.read_range(source, 0, size), max_edge)
+
+def _chat_images(paths, icons, previous):
+    # 仅保留当前文档的缩略图。展开操作记录时，用户附件无需重复解码。
+    sources = {}
+    for key in icons:
+        sources[key] = icons[key]
+    loaded = {}
+    for alias in paths:
+        source = paths[alias]
+        if source not in loaded:
+            if len(loaded) >= 24:
+                continue
+            if source in previous:
+                loaded[source] = previous[source]
+            else:
+                try:
+                    picture = _chat_picture(source)
+                except Exception:
+                    picture = None
+                loaded[source] = picture
+        if loaded[source] is not None:
+            sources[alias] = loaded[source]
+    return [sources, loaded]
+
+def _user_attachments(parts, images, attachments, text):
+    thumbnails = []
+    for i in range(len(attachments)):
+        number = str(i + 1)
+        source = attachments[i]
+        label = "图片 " + number
+        if source != "":
+            label = _thumbnail(images, "attachment", label, source)
+        thumbnails.append(label)
+        # 只去掉行首与真实附件一一对应的占位符，保留正文和代码中的图片引用。
+        prefix = "[Image #" + number + "]"
+        if text == prefix or (text.startswith(prefix) and text[len(prefix)] in " \t\r\n"):
+            text = text[len(prefix):].lstrip()
+    parts.append(["attachments", "  ".join(thumbnails)])
+    return text
+
+def _output_file_path(attributes):
+    # 按引号分隔属性，路径可以含空格、中文、等号和右花括号。
+    fields = attributes.replace("\\\n", " ").split('"')
+    values = {}
+    i = 0
+    while i + 1 < len(fields):
+        key = fields[i].strip().replace(" ", "").replace("\t", "")
+        if key.startswith("\\"):
+            key = key[1:]
+        if not key.endswith("="):
+            return ""
+        values[key[:-1]] = fields[i + 1]
+        i += 2
+    if i >= len(fields) or fields[i].strip() or values.get("purpose") != "output":
+        return ""
+    path = values.get("path", "").replace("\\", "/")
+    if not path or path.endswith("/") or "\n" in path or "\x00" in path:
+        return ""
+    return path
+
+def _assistant_parts(parts, text, links):
+    marker = ":codex-file-citation{"
+    if marker not in text:
+        parts.append(["assistant", text])
+        return
+    # 保留代码围栏和行内代码中的原始指令。流式输出未闭合时仍按普通文本显示。
+    rows = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    body = []
+    fence = ""
+    i = 0
+    while i < len(rows):
+        row = rows[i]
+        i += 1
+        stripped = row.strip()
+        if fence:
+            if stripped.startswith(fence) and stripped.replace(fence[0], "") == "":
+                fence = ""
+        elif stripped.startswith("```") or stripped.startswith("~~~"):
+            fence = stripped[:3]
+            while stripped.startswith(fence + fence[0]):
+                fence += fence[0]
+        elif marker in row and not row.startswith("    ") and not row.startswith("\t"):
+            pos = row.find(marker)
+            if row[:pos].count("`") % 2 == 0:
+                rest = row[pos + len(marker):]
+                stop = i
+                # 允许属性间直接换行或用反斜杠续行，避免吞掉后续整段消息。
+                while stop < len(rows) and stop < i + 3 and "}" not in rest:
+                    rest += "\n" + rows[stop]
+                    stop += 1
+                end = rest.find("}")
+                while end >= 0 and rest[:end].count('"') % 2 != 0:
+                    more = rest[end + 1:].find("}")
+                    end = end + 1 + more if more >= 0 else -1
+                if end >= 0:
+                    path = _output_file_path(rest[:end])
+                    if path:
+                        body.append(row[:pos])
+                        prefix = "\n".join(body).rstrip()
+                        if prefix:
+                            parts.append(["assistant", prefix])
+                        key = "agentclient:output/" + str(len(links))
+                        links[key] = {"kind": "file", "path": path}
+                        name = path.split("/")[-1]
+                        parts.append(["output", name, key])
+                        body = []
+                        i = stop
+                        suffix = rest[end + 1:].lstrip()
+                        if suffix:
+                            rows[stop - 1] = suffix
+                            i -= 1
+                        continue
+        body.append(row)
+    tail = "\n".join(body)
+    if tail.strip():
+        parts.append(["assistant", tail])
+
+def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
+                run, links, images=None, width=736):
+    if images is None:
+        images = {}
+    items = messages[:]
+    if pending_text != "":
+        pending = {"role": "user", "text": pending_text}
+        if run is not None:
+            activity = run["activity"]
+            thinking = run.get("status") in ["thinking", "tool"] and not run.get("cancelled")
+            if thinking or len(activity["steps"]) > 0:
+                pending["activity"] = activity
+                pending["running"] = thinking
+            if thinking:
+                status_text = ""
+                status_detail = ""
+        items.append(pending)
+    for item in live_items:
+        text = str(item.get("text", ""))
+        if text.strip() != "":
+            items.append({"role": "assistant", "text": text})
+
+    parts = []
+    turn = 0
+    for item in items:
+        role = "user" if item.get("role") == "user" else "assistant"
+        text = str(item.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
+        if role == "user" and item.get("images"):
+            text = _user_attachments(parts, images, item["images"], text)
+        if text != "" and role == "assistant":
+            _assistant_parts(parts, text, links)
+        elif text != "":
+            parts.append([role, text])
+        if role == "user" and "activity" in item:
+            _activity_parts(parts, item["activity"], links, item.get("running", False),
+                            "agentclient:activity/" + str(turn), images, width)
+            turn += 1
+    if status_text != "":
+        parts.append(["status", _truncate_text(status_text, 68)])
+        if status_detail != "":
+            parts.append(["detail", _truncate_text(status_detail, 108)])
+
+    return parts

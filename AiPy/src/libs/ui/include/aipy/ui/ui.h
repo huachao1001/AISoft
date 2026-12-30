@@ -1819,6 +1819,36 @@ class PhotoView : public View {
   double wheelStep_ = 1.15;
 };
 
+// ── AudioPlayer：可复用的轻量音频控件 ──
+// 控件提供统一的播放/暂停/停止界面和状态属性。平台支持的格式由宿主决定，
+// Windows 下 WAV 可直接播放，其他格式可由宿主监听状态后接入解码器。
+class AudioPlayer : public View {
+ public:
+  AudioPlayer();
+  ~AudioPlayer() override;
+  const char* kind() const override { return "audio_player"; }
+  void play();
+  void pause();
+  void stop();
+  Size measureSelf(const Size& available) override;
+  void drawSelf(Canvas& canvas) override;
+  bool setProperty(const std::string& name, const Value& value) override;
+  Value getProperty(const std::string& name) const override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  bool takesPress() const override { return true; }
+
+ private:
+  void activateAt(int localX, int localY);
+  std::string source_;
+  std::string title_;
+  bool playing_ = false;
+  int position_ = 0;
+  int duration_ = 0;
+  bool pressed_ = false;
+  int pressedAction_ = 0;
+};
+
 // 选择卡：大图标 + 标题 + 说明的整块可选项。安装器的「修复 / 卸载」那种。
 class ChoiceCard : public View {
  public:
@@ -3250,10 +3280,23 @@ class MarkdownPreview : public CodePane {
   // 代码块高亮复用 CodeEditor 的调色板覆盖字典（与 CodeEditor.highlight_colors 同形）。
   Value highlightColors;
 
+ protected:
+  // 派生控件可直接给出已分段的自定义块，复用同一套 Markdown 排版、选择和滚动。
+  // 格式字典与 custom_formats 相同，已知块边界时无需再写正则。
+  struct FormattedBlock {
+    Value format;
+    std::string body;
+  };
+  void setFormattedBlocks(std::vector<FormattedBlock> blocks);
+  virtual void activateLink(const std::string& url);
+  // 派生控件可让某些链接只响应点击，不从链接文字启动拖选或双击选词。
+  virtual bool canSelectLinkText(const std::string&) const { return true; }
+
  private:
   int scrollPixels() const override;
   int maxScrollPixels() const override;
   void scrollToPixels(int offset) override;
+  void resetDocument();
   friend class MarkdownCodeView;
   std::unique_ptr<Impl> impl_;
 };
@@ -3340,6 +3383,7 @@ class Window : public std::enable_shared_from_this<Window> {
   // 与 `systemFrame` 一样是**声明**而不是调用 `center()`：调用式写法要求
   // 「必须在建窗之后、显示之前」这条顺序，而那正是属性驱动要消灭的东西。
   bool centerOnScreen = false;
+  bool fitWorkArea = false;  // 仅在建窗时限制外框大小，保留用户后续调整。
   // 初始尺寸与最小尺寸（设计值）
   int initialWidth = 900;
   int initialHeight = 620;

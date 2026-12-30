@@ -1035,6 +1035,9 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
     return DefWindowProcW(handle, message, wparam, lparam);
   }
   Window* window = state->window;
+  // 脚本可能在按钮回调中关闭对话框并释放最后一个窗口引用。派发守卫只保护
+  // WindowState，这里还需保留窗口和控件树，直到点击或键盘事件完全返回。
+  const auto keepAlive = window->weak_from_this().lock();
 
   switch (message) {
     // 把标题栏那一条划进客户区（只在隐藏系统标题栏时），其余边框保持原样。
@@ -1426,6 +1429,7 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       // 都会先被当成异常中断——滑块松手收不到 `dispatchMouseUp`，按钮的
       // 点击判定也会丢。
       window->mouseUp(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      if (state->destroying || state->destroyed) return 0;
       // 标记「这次释放是我们自己发起的」：`ReleaseCapture` 同步发的
       // `WM_CAPTURECHANGED` 不该被当成「捕获被抢走」。
       if (state != nullptr) state->releasingCapture = true;
@@ -1751,6 +1755,21 @@ bool createWindow(Window* window) {
       state->width = client.right - client.left;
       state->height = client.bottom - client.top;
       resizeOffscreen(state->offscreen, handle, state->width, state->height);
+    }
+  }
+  // 在真实边框和显示器 DPI 确定后限制外框，避免高缩放时底部落到任务栏外。
+  if (window->fitWorkArea && !offscreen) {
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    RECT frame{};
+    if (GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &info) &&
+        GetWindowRect(handle, &frame)) {
+      const auto& area = info.rcWork;
+      const auto w = (std::min)(frame.right - frame.left, area.right - area.left);
+      const auto h = (std::min)(frame.bottom - frame.top, area.bottom - area.top);
+      if (w < frame.right - frame.left || h < frame.bottom - frame.top) {
+        SetWindowPos(handle, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
     }
   }
   // 图标要在显示之前设好：否则任务栏会先用 exe 的嵌入图标画一下，再换成
@@ -2342,6 +2361,16 @@ bool readSelfImage(std::vector<std::uint8_t>* out) {
 
 namespace {
 
+std::wstring findGitExecutable() {
+  std::vector<wchar_t> paths(32768), buf(32768);
+  DWORD n = GetEnvironmentVariableW(L"PATH", paths.data(), static_cast<DWORD>(paths.size()));
+  if (!n || n >= paths.size()) return {};
+  n = SearchPathW(paths.data(), L"git.exe", nullptr,
+                  static_cast<DWORD>(buf.size()), buf.data(), nullptr);
+  if (!n || n >= buf.size()) return {};
+  return std::wstring(buf.data(), n);
+}
+
 // 仅运行固定的 Git 子命令，以参数传入路径，不经过命令解释器。
 // 输出管道只继承写端，避免把应用其他可继承的句柄交给子进程。
 bool runGit(const std::wstring& exe, const std::wstring& cwd,
@@ -2416,20 +2445,31 @@ bool runGit(const std::wstring& exe, const std::wstring& cwd,
 
 }  // namespace
 
+bool gitStatus(const std::string& path, std::string* prefix, std::string* records) {
+  if (path.empty() || path.find('\0') != std::string::npos) return false;
+  const auto git = findGitExecutable();
+  const auto cwd = toWide(path);
+  if (git.empty() || cwd.empty() ||
+      !runGit(git, cwd, L"rev-parse --show-prefix", prefix, 128 * 1024)) return false;
+  while (!prefix->empty() && (prefix->back() == '\n' || prefix->back() == '\r')) {
+    prefix->pop_back();
+  }
+  // 限定所选项目，不刷新索引，也不递归列出未跟踪目录中的每个文件。
+  return runGit(git, cwd, L"--no-optional-locks status --porcelain=v1 -z "
+                          L"--untracked-files=normal --ignored=matching --renames -- .", records);
+}
+
 bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
-                 std::string* patch, std::string* error, std::size_t limit) {
+                 std::string* patch, std::string* error, std::size_t limit,
+                 const std::string* baseBlob, const std::string* nextBlob) {
   limit = (std::min)(limit, std::size_t{64u * 1024 * 1024});
   auto fail = [&](const char* message) { *error = message; return false; };
   if (path.empty() || path.find_first_of("\"\r\n") != std::string::npos ||
       path.find('\0') != std::string::npos) return fail("文件路径无效");
-  std::vector<wchar_t> paths(32768), buf(32768);
-  DWORD n = GetEnvironmentVariableW(L"PATH", paths.data(), static_cast<DWORD>(paths.size()));
-  if (!n || n >= paths.size() ||
-      !(n = SearchPathW(paths.data(), L"git.exe", nullptr,
-                        static_cast<DWORD>(buf.size()), buf.data(), nullptr)) ||
-      n >= buf.size()) return fail("在 PATH 中找不到 git.exe");
-  const std::wstring git(buf.data());
-  n = GetFullPathNameW(toWide(path).c_str(), static_cast<DWORD>(buf.size()), buf.data(), nullptr);
+  const auto git = findGitExecutable();
+  if (git.empty()) return fail("在 PATH 中找不到 git.exe");
+  std::vector<wchar_t> buf(32768);
+  DWORD n = GetFullPathNameW(toWide(path).c_str(), static_cast<DWORD>(buf.size()), buf.data(), nullptr);
   if (!n || n >= buf.size()) return fail("文件路径无效");
   const std::wstring full(buf.data());
   const DWORD attr = GetFileAttributesW(full.c_str());
@@ -2450,6 +2490,32 @@ bool gitFileDiff(const std::string& path, std::string* before, std::string* afte
   std::wstring file = full.substr(pos + 1);
   for (auto& c : file) if (c == L'\\') c = L'/';
   const std::wstring arg = L" -- \"" + file + L"\"";
+  // 短状态提供完整的对象 ID。空串代表该版本不存在，空指针表示读取工作区。
+  // 只接受完整十六进制对象 ID，不把任意修订表达式传给 Git。
+  if (baseBlob) {
+    auto readBlob = [&](const std::string& id, std::string* text) {
+      if (id.empty()) return true;
+      if ((id.size() != 40 && id.size() != 64) ||
+          id.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return false;
+      if (!runGit(git, cwd, L"cat-file blob " + toWide(id), text, limit)) return false;
+      if (text->compare(0, 3, "\xEF\xBB\xBF") == 0) text->erase(0, 3);
+      return text->find('\0') == std::string::npos;
+    };
+    if (!readBlob(*baseBlob, before)) return fail("无法读取原始版本");
+    if (nextBlob) {
+      if (!readBlob(*nextBlob, after)) return fail("无法读取目标版本");
+    } else if (exists && (!readTextFile(path, after) || after->size() > limit ||
+                          after->find('\0') != std::string::npos)) {
+      return fail("无法读取工作区文本文件");
+    }
+    // 暂存区按对象比较，工作区按文件比较。纯新增、删除和重命名无需区段。
+    if (!baseBlob->empty() && (nextBlob ? !nextBlob->empty() : exists)) {
+      std::wstring diff = L"diff --no-ext-diff --no-textconv --no-color --unified=0 ";
+      diff += nextBlob ? toWide(*baseBlob) + L" " + toWide(*nextBlob) : arg;
+      if (!runGit(git, cwd, diff, patch)) patch->clear();
+    }
+    return true;
+  }
   std::string entry;
   if (!runGit(git, cwd, L"ls-tree -z HEAD" + arg, &entry)) {
     return fail("无法读取 Git HEAD，请确认文件位于已有提交的仓库中");
@@ -2571,8 +2637,9 @@ bool openExternalUrl(const std::string&) { return false; }
 // 而不是让脚本拿到一份空数据去解析。
 bool readSelfImage(std::vector<std::uint8_t>*) { return false; }
 bool readTextFile(const std::string&, std::string*) { return false; }
+bool gitStatus(const std::string&, std::string*, std::string*) { return false; }
 bool gitFileDiff(const std::string&, std::string*, std::string*, std::string*,
-                 std::string* error, std::size_t) {
+                 std::string* error, std::size_t, const std::string*, const std::string*) {
   *error = "当前平台未提供 Git 文件读取";
   return false;
 }

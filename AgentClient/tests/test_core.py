@@ -293,6 +293,37 @@ def _install_runtime_stubs():
         sys.modules["ui"] = ui_mod
 
 
+    if "agentui" not in sys.modules:
+        agentui = types.ModuleType("agentui")
+
+        def present(view, parts, actions, images, sources):
+            if sources is not None:
+                view.image_sources = sources
+            if parts is not None:
+                view.text = _block_text(parts)
+
+        agentui.present = present
+        sys.modules["agentui"] = agentui
+
+
+def _block_text(parts):
+    return "\n".join(part[1] for part in parts)
+
+
+def _click(client, url, key="expanded"):
+    # 在 CPython 中模拟原生预览已处理的事件，实际点击走桌面测试。
+    action = client.activity_links.get(url)
+    if url in client.chat_image_paths:
+        client.on_chat_link(["image", client.chat_image_paths[url]])
+    elif action is None:
+        client.on_chat_link(["link", url])
+    elif action.get("kind") == "file":
+        client.on_chat_link(["file", action["path"]])
+    else:
+        action[key] = not action.get(key, False)
+        client.on_chat_link(["toggle", action])
+
+
 _install_runtime_stubs()
 
 import src.codex_data as codex_data  # noqa: E402
@@ -568,17 +599,19 @@ class SessionScanTests(unittest.TestCase):
         self.assertNotIn("hidden", str(messages))
         links = {}
         images = {}
-        doc, _ = app_main._chat_document(messages, "", [], "", "", None, links, images)
+        parts = app_main._chat_parts(messages, "", [], "", "", None, links, images)
+        doc = _block_text(parts)
         self.assertEqual(list(images), ["attachment:0", "attachment:1"])
         self.assertEqual(doc.count("![图片 "), 2)
-        self.assertIn(":::user\n对比这两个界面\n", doc)
+        self.assertIn(["user", "对比这两个界面"], parts)
         for raw in ["[Image #", "<image", "local.png", "data:image", "question_reply", "questionItemId"]:
             self.assertNotIn(raw, doc)
-        self.assertEqual(doc.count(":::user\n"), 1)
+        self.assertEqual(sum(p[0] == "user" for p in parts), 1)
         self.assertIn("用时 25 分 42 秒", doc)
         self.assertNotIn("使用缩略图", doc)
         links["agentclient:activity/0"]["expanded"] = True
-        doc, _ = app_main._chat_document(messages, "", [], "", "", None, {})
+        parts = app_main._chat_parts(messages, "", [], "", "", None, {})
+        doc = _block_text(parts)
         self.assertIn("已选择 使用缩略图", doc)
         self.assertIn("已查看 1 张图像", doc)
         self.assertEqual(codex_data._latest_user_preview(path), text)
@@ -636,14 +669,15 @@ class SessionScanTests(unittest.TestCase):
         rows.extend([row, message_row("user", "[Image #1] 普通文字")])
         messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
         images = {}
-        doc, _ = app_main._chat_document(messages, "", [], "", "", None, {}, images)
+        parts = app_main._chat_parts(messages, "", [], "", "", None, {}, images)
+        doc = _block_text(parts)
         self.assertEqual(list(images.values()), [source] * 3)
-        self.assertEqual(doc.count(":::attachments\n"), 4)
-        self.assertEqual(doc.count(":::user\n"), 3)
-        self.assertIn(":::user\n渲染的是这样\n", doc)
+        self.assertEqual(sum(p[0] == "attachments" for p in parts), 4)
+        self.assertEqual(sum(p[0] == "user" for p in parts), 3)
+        self.assertIn(["user", "渲染的是这样"], parts)
         self.assertIn("正文 [Image #1] 和 `[Image #1]`", doc)
         self.assertIn("[Image #1] 普通文字", doc)
-        self.assertIn(":::attachments\n图片 1\n", doc)
+        self.assertIn(["attachments", "图片 1"], parts)
         for raw in ["local.png", "gone.png", "data:image", "My request", "example.com", "</image>"]:
             self.assertNotIn(raw, doc)
 
@@ -786,6 +820,59 @@ class FileTreeTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_git_state_and_deleted_tree(self):
+        model = codex_data.FileTreeModel(self.root)
+        model.expand(0)
+        model.expand(1)
+        changes = [
+            [" M", "alpha/beta/gamma/one/a.py"], ["A ", "alpha/beta/gamma/two/b.txt"],
+            ["D ", "不在磁盘/子目录/file name.py"], [" D", "README.md"],
+            ["??", "new/"], ["!!", "new/ignored/"], ["R ", "moved.txt"],
+        ]
+        snapshot = codex_data.git_tree_state(self.root, changes)
+        self.assertTrue(model.apply_git(snapshot))
+        self.assertFalse(model.apply_git(snapshot))
+        def state(name):
+            return model.git_kind(os.path.join(self.root, *name.split("/")))
+        self.assertEqual(state("alpha/beta/gamma"), "M")
+        self.assertEqual(state("alpha/beta/gamma/two"), "A")
+        self.assertEqual(state("alpha/beta/gamma/one/a.py"), "M")
+        self.assertEqual(state("new/src/app.py"), "U")
+        self.assertEqual(state("new/ignored/test.log"), "I")
+        self.assertEqual(state("moved.txt"), "R")
+        self.assertEqual(state("不在磁盘/子目录"), "D")
+        self.assertEqual(state("README.md"), "D")
+        self.assertEqual(model.items.count("README.md"), 1)
+        self.assertIn("    a.py", model.items)
+        index = model.items.index("不在磁盘/子目录/")
+        self.assertEqual(model.expand(index), 1)
+        self.assertEqual(model.label(index + 1), "file name.py")
+        self.assertEqual(model.git_kind(model.path_of(index + 1)), "D")
+        self.assertTrue(model.apply_git([{}, {}, {}]))
+        self.assertNotIn("不在磁盘/子目录/", model.items)
+        self.assertEqual(state("README.md"), "")
+        self.assertIn("    a.py", model.items)
+
+    def test_git_directory_priority_and_project_isolation(self):
+        model = codex_data.FileTreeModel(self.root)
+        rows = [["A ", "x/a"], [" D", "x/b"], ["??", "y/a"], ["!!", "z/a"]]
+        model.apply_git(codex_data.git_tree_state(self.root, rows))
+        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "M")
+        self.assertEqual(model.git_kind(os.path.join(self.root, "y")), "A")
+        self.assertEqual(model.git_kind(os.path.join(self.root, "z")), "")
+        for conflict in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]:
+            self.assertEqual(codex_data._git_kind(conflict), "!")
+        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client.file_model = model
+        client.tree_generation = 2
+        client.tree_busy = True
+        client._apply_file_read_result(["tree", 1, None])
+        self.assertTrue(client.tree_busy)
+        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "M")
+        rows.append(["UU", "x/sub/conflict"])
+        model.apply_git(codex_data.git_tree_state(self.root, rows))
+        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "!")
 
     def test_compact_and_expand(self):
         model = codex_data.FileTreeModel(self.root)
@@ -1588,6 +1675,39 @@ class ModelStoreTests(unittest.TestCase):
         self.assertIn("未找到", result["message"])
 
 
+class SourceControlTests(unittest.TestCase):
+    def test_status_keeps_index_worktree_and_original_name_separate(self):
+        scm = app_main.source_control
+        fields = [
+            "# branch.oid a1", "# branch.head main",
+            "1 MM N... 100644 100644 100644 ab cd dir/有 空格.txt",
+            "2 R. N... 100644 100644 100644 aa aa R100 new name", "old name",
+            "u UU N... 100644 100644 100644 100644 ff 45 78 a/conflict file",
+            "? -untracked", "1 A. N... 000000 100644 100644 00 ab new", "",
+        ]
+        branch, head, work, staged = scm.parse_status("\0".join(fields))
+        self.assertEqual((branch, head), ("main", "a1"))
+        self.assertEqual([(x["path"], x["kind"], x["base"], x["target"]) for x in work], [
+            ("dir/有 空格.txt", "M", "cd", None), ("a/conflict file", "!", "45", None),
+            ("-untracked", "U", "", None)])
+        self.assertEqual([(x["base"], x["target"]) for x in staged],
+                         [("ab", "cd"), ("aa", "aa"), ("", "ab")])
+        self.assertEqual(scm.stage_args(True, False, staged[1]),
+                         ["restore", "--staged", "--", "new name", "old name"])
+        self.assertEqual(scm.stage_args(False, False, work[2]), ["add", "-A", "--", "-untracked"])
+        self.assertEqual(scm.stage_args(True, True, None), ["rm", "--cached", "-r", "--", "."])
+
+    def test_staged_preview_never_falls_back_to_worktree(self):
+        limit = app_main.MAX_TEXT_PREVIEW
+        with patch.object(app_main.ui, "git_file_diff", return_value=None, create=True) as git:
+            with patch.object(app_main.fs, "read_range", create=True) as read:
+                self.assertIsNone(app_main._read_change_worker("a.bin", 1, "ab", "cd", limit + 1)[3])
+                git.assert_called_once_with("a.bin", limit, "ab", "cd")
+                self.assertIsNone(app_main._read_change_worker("a.bin", 2, "cd", None, limit + 1)[3])
+                self.assertEqual(git.call_count, 1)
+                read.assert_not_called()
+
+
 class MainLogicTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="ac_theme_")
@@ -1746,6 +1866,54 @@ class MainLogicTests(unittest.TestCase):
             self.assertEqual(app_main._editor_language(name), expected[0], name)
             self.assertEqual(app_main._is_text_name(name), expected[1], name)
 
+    def test_file_views_follow_available_versions(self):
+        node = {"name": "test.md", "text": "current", "dir": False, "supported": True}
+        self.assertEqual(app_main._file_views(node), ["source", "preview", "split"])
+        self.assertEqual(app_main._file_display(node), "source")
+        node["git_before"] = "old"
+        self.assertEqual(app_main._file_display(node), "diff")
+        self.assertEqual(app_main._file_views(node), ["source", "head", "diff", "preview", "split"])
+        for w in (720, 1360):
+            for mode, x in app_main._file_view_buttons(node, w):
+                self.assertEqual(app_main._file_view_at(node, x + 15, 56, w), mode)
+                self.assertEqual(app_main._file_view_at(node, x, 80, w), "")
+        node["name"] = "test.py"
+        self.assertEqual(app_main._file_views(node), ["source", "head", "diff"])
+        node["deleted"] = True
+        self.assertEqual(app_main._file_views(node), ["head", "diff"])
+        node["git_before"] = ""
+        self.assertEqual(app_main._file_views(node), ["head"])
+        self.assertEqual(app_main._file_display(node), "head")
+        node.update(name="test.png", supported=False, size=500, deleted=False)
+        self.assertEqual(app_main._file_views(node), ["photo"])
+        node["name"] = "test.pptx"
+        self.assertEqual(app_main._file_views(node), [])
+
+    def test_file_view_switching_reuses_diff_and_markdown(self):
+        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client.win = types.SimpleNamespace(layout=lambda: None, invalidate=lambda: None)
+        client.nav_mode = "files"
+        client.file_mode = "text"
+        client.current_file = {"name": "a.md", "dir": False, "generation": 1, "text": "NEW",
+                               "supported": True, "git_before": "OLD", "ranges": "", "deleted": False}
+        client.code_editor = types.SimpleNamespace(highlight_colors={})
+        client.md_view = types.SimpleNamespace(mode="preview")
+        calls = []
+        client.diff_view = types.SimpleNamespace(set_texts=lambda *args: calls.append(args))
+        client.editor_key = ""
+        client._sync_code_editor(720, 500)
+        self.assertTrue(client.diff_view.visible)
+        for mode in ("source", "preview", "split", "head", "diff"):
+            client._select_file_view(mode, 1360, 920)
+            self.assertEqual(client.diff_view.visible, mode == "diff")
+            self.assertEqual(client.code_editor.visible, mode in ("source", "head"))
+            self.assertEqual(client.md_view.visible, mode in ("preview", "split"))
+            if client.md_view.visible:
+                self.assertEqual((client.md_view.mode, client.md_view.text), (mode, "NEW"))
+            if client.code_editor.visible:
+                self.assertEqual(client.code_editor.text, "OLD" if mode == "head" else "NEW")
+        self.assertEqual(calls, [("OLD", "NEW", "")])
+
     def test_file_preview_state_and_hex(self):
         geo = app_main._file_preview_geometry(1080, 760)
         self.assertEqual(geo["x"], 317)
@@ -1815,14 +1983,14 @@ class MainLogicTests(unittest.TestCase):
     def test_geometry_helpers(self):
         self.assertEqual(app_main._input_top(760), 596)
         self.assertEqual(app_main._send_x(1080), 324 + (1080 - 336) - 60)
-        self.assertEqual(app_main._nav_hit(30, 112), "nav_file")
-        self.assertEqual(app_main._nav_hit(30, 160), "nav_chat")
-        self.assertEqual(app_main._nav_hit(30, 207), "nav_model")
+        self.assertEqual(app_main._nav_hit(30, 64), "nav_file")
+        self.assertEqual(app_main._nav_hit(30, 112), "nav_chat")
+        self.assertEqual(app_main._nav_hit(30, 159), "nav_model")
 
 
 class ChatPreviewTests(unittest.TestCase):
     def test_empty(self):
-        self.assertEqual(app_main._chat_document([], "", [], "", "", None, {}), ["", ":::"])
+        self.assertEqual(app_main._chat_parts([], "", [], "", "", None, {}), [])
 
     def test_output_cards_and_links(self):
         path = "C:/测试文件/研究院-端侧智能（修订版）.pptx"
@@ -1830,10 +1998,11 @@ class ChatPreviewTests(unittest.TestCase):
         second = ':codex-file-citation{purpose="output" path="C:/报告 [2].pdf"}'
         links = {}
         msg = [{"role": "assistant", "text": "已完成。\n" + token + "\n完毕。"}]
-        doc, _ = app_main._chat_document(msg, "", [{"text": second}], "", "", None, links)
-        self.assertEqual(doc.count(":::output\n"), 2)
-        self.assertIn("研究院-端侧智能（修订版）.pptx\n[打开](agentclient:output/0)", doc)
-        self.assertIn("报告 [2].pdf\n[打开](agentclient:output/1)", doc)
+        parts = app_main._chat_parts(msg, "", [{"text": second}], "", "", None, links)
+        self.assertEqual(sum(p[0] == "output" for p in parts), 2)
+        self.assertIn(["output", "研究院-端侧智能（修订版）.pptx", "agentclient:output/0"], parts)
+        self.assertIn(["output", "报告 [2].pdf", "agentclient:output/1"], parts)
+        doc = _block_text(parts)
         self.assertNotIn(":codex-file-citation", doc)
         self.assertIn("已完成。", doc)
         self.assertIn("完毕。", doc)
@@ -1842,7 +2011,7 @@ class ChatPreviewTests(unittest.TestCase):
         client.activity_links = links
         client.chat_image_paths = {}
         with patch.object(client, "_open_chat_target") as opened:
-            client.on_chat_link("agentclient:output/0")
+            _click(client, "agentclient:output/0")
             opened.assert_called_once_with(path)
         self.assertIn(token, msg[0]["text"])
 
@@ -1853,57 +2022,37 @@ class ChatPreviewTests(unittest.TestCase):
                    ("assistant", token.replace("output", "input"))]
         for role, body in samples:
             links = {}
-            doc, _ = app_main._chat_document([{"role": role, "text": body}], "", [],
+            parts = app_main._chat_parts([{"role": role, "text": body}], "", [],
                                              "", "", None, links)
-            self.assertIn(body, doc)
+            self.assertIn([role, body], parts)
             self.assertFalse(links)
-
-    def test_roles_and_styles(self):
-        rules = {rule["name"]: rule for rule in app_main._chat_formats(":::")}
-        user = rules["user"]
-        self.assertEqual(user["align"], "right")
-        self.assertEqual(user["width"], "fit")
-        self.assertEqual(user["max_width_percent"], 70)
-        self.assertEqual(user["bg"], "#F1F2F3")
-        self.assertEqual(user["border_radius"], 20)
-        for role in ("user", "assistant"):
-            self.assertEqual(rules[role]["markdown"], "block")
-            self.assertEqual(rules[role]["group"], 1)
-        self.assertNotIn("bg", rules["assistant"])
-        self.assertNotIn("align", rules["assistant"])
-        self.assertFalse(rules["status"]["markdown"])
 
     def test_history_and_stream_in_one_document(self):
         messages = [{"role": "user", "text": "## 标题\n\n- 列表"},
                     {"role": "assistant", "text": "**回复**"}]
         live = [{"text": "  "}, {"text": "~~~py\n    print(1)"}]
-        text, end = app_main._chat_document(messages, "下一条", live, "运行中", "执行测试", None, {})
-        self.assertEqual(end, ":::")
-        self.assertEqual(text, ":::user\n## 标题\n\n- 列表\n:::\n"
-                         ":::assistant\n**回复**\n:::\n:::user\n下一条\n:::\n"
-                         ":::assistant\n~~~py\n    print(1)\n:::\n"
-                         ":::status\n运行中\n:::\n:::detail\n执行测试\n:::")
+        parts = app_main._chat_parts(messages, "下一条", live, "运行中", "执行测试", None, {})
+        self.assertEqual(parts, [
+            ["user", "## 标题\n\n- 列表"], ["assistant", "**回复**"], ["user", "下一条"],
+            ["assistant", "~~~py\n    print(1)"], ["status", "运行中"], ["detail", "执行测试"]])
         self.assertEqual(len(messages), 2)
         self.assertEqual(messages[0]["text"], "## 标题\n\n- 列表")
 
     def test_marker_collision(self):
         raw = "~~~\r\n:::\r\n:::assistant\r::::\r\n~~~"
-        doc, end = app_main._chat_document([], raw, [], "状态", "", None, {})
-        self.assertEqual(end, ":::::")
-        self.assertIn("~~~\n:::\n:::assistant\n::::\n~~~\n:::::\n:::status", doc)
-        for rule in app_main._chat_formats(end):
-            if rule["scope"] == "block":
-                self.assertTrue(rule["regex"].endswith(end + "$"))
+        parts = app_main._chat_parts([], raw, [], "状态", "", None, {})
+        self.assertEqual(parts, [["user", "~~~\n:::\n:::assistant\n::::\n~~~"], ["status", "状态"]])
 
     def test_all_loaded_messages_keep_their_full_text(self):
         messages = [{"role": "assistant", "text": "past-" + str(i)} for i in range(51)]
         messages[-1]["text"] = "字" * 6001
-        doc, _ = app_main._chat_document(messages, "pending", [], "", "", None, {})
+        parts = app_main._chat_parts(messages, "pending", [], "", "", None, {})
+        doc = _block_text(parts)
         self.assertIn("past-0\n", doc)
         self.assertIn("past-1\n", doc)
-        self.assertEqual(doc.count(":::assistant\n"), 51)
+        self.assertEqual(sum(p[0] == "assistant" for p in parts), 51)
         self.assertIn("字" * 6001, doc)
-        self.assertTrue(doc.endswith(":::user\npending\n:::"))
+        self.assertEqual(parts[-1], ["user", "pending"])
         self.assertEqual(len(messages[-1]["text"]), 6001)
 
     def setUp(self):
@@ -1947,7 +2096,8 @@ class ChatPreviewTests(unittest.TestCase):
         app.history_busy = False
         app.closing = False
         app.entry_icons = {}
-        app.chat_document = app.chat_end = app.pending_text = ""
+        app.chat_document = []
+        app.pending_text = ""
         app.nav_mode = "chat"
         app.messages = [{"role": "user", "text": "First"}]
         app.live_items = []
@@ -1990,22 +2140,22 @@ class ChatPreviewTests(unittest.TestCase):
         app._sync_chat_preview(1080, 760, True)
         self.assertIn("CodeGraph explore · 2 次调用", self.view.text)
         group = list(app.activity_links)[-1]
-        app.on_chat_link(group)
+        _click(app, group)
         before = self.view.text
         self.assertNotIn("query_0", before)
         first, second = [u for u in app.activity_links if "/tool/" in u]
-        app.on_chat_link(first)
+        _click(app, first, "tool_expanded")
         self.assertIn("query_0", self.view.text)
         self.assertIn("**source**", self.view.text)
         self.assertNotIn("END_0", self.view.text)
         self.assertNotIn("query_1", self.view.text)
-        app.on_chat_link(first + "/output")
+        _click(app, first + "/output", "output_expanded")
         self.assertIn("END_0", self.view.text)
-        app.on_chat_link(second)
+        _click(app, second, "tool_expanded")
         self.assertIn("query_1", self.view.text)
         self.assertIn("END_0", self.view.text)
-        app.on_chat_link(first)
-        app.on_chat_link(second)
+        _click(app, first, "tool_expanded")
+        _click(app, second, "tool_expanded")
         self.assertEqual(before, self.view.text)
 
     def test_user_thumbnails_are_cached_only_for_visible_document(self):
@@ -2033,7 +2183,7 @@ class ChatPreviewTests(unittest.TestCase):
         with patch.object(self.app, "_open_picture") as show:
             for alias, source in self.app.chat_image_paths.items():
                 self.assertIn("](" + alias + ")](" + alias + ")", self.view.text)
-                self.app.on_chat_link(alias)
+                _click(self.app, alias)
                 show.assert_called_with(source)
             self.assertEqual(show.call_count, 2)
 
@@ -2044,14 +2194,30 @@ class ChatPreviewTests(unittest.TestCase):
             "expanded": True, "steps": [step, {"kind": "command", "label": "git diff"}]}}]
         self.app._sync_chat_preview(1080, 760, True)
         before = self.view.text
-        self.assertIn("…  [展开]", before)
+        self.assertIn("icon:right", before)
+        self.assertNotIn("展开", before)
         self.assertNotIn("# END", before)
         link = next(url for url in self.app.activity_links if "/command/" in url)
-        self.app.on_chat_link(link)
+        _click(self.app, link, "command_expanded")
         self.assertIn("\n````\n" + command + "\n````\n", self.view.text)
         self.assertIn("git diff", self.view.text)
-        self.app.on_chat_link(link)
+        _click(self.app, link, "command_expanded")
         self.assertEqual(before, self.view.text)
+
+    def test_multiline_command_preview_uses_one_line_and_expands_original(self):
+        command = "Get-Location\nGet-ChildItem -Force\nWrite-Output 'done'"
+        step = {"kind": "command", "label": command, "expanded": True}
+        self.app.messages = [{"role": "user", "text": "问题", "activity": {
+            "expanded": True, "steps": [step]}}]
+        self.app._sync_chat_preview(1080, 760, True)
+        before = self.view.text
+        self.assertIn("Get-Location Get-ChildItem", before)
+        self.assertNotIn("Get-Location\nGet-ChildItem", before)
+        link = next(url for url in self.app.activity_links if "/command/" in url)
+        _click(self.app, link, "command_expanded")
+        fence = chr(96) * 3
+        self.assertIn("\n" + fence + "\n" + command + "\n" + fence + "\n",
+                      self.view.text)
 
     def test_links_and_activity_files_use_default_opener(self):
         with tempfile.TemporaryDirectory() as cwd:
@@ -2073,15 +2239,15 @@ class ChatPreviewTests(unittest.TestCase):
                 for link in [url, output, target, "中文%20file.txt#L8", "中文 file.txt:12:9",
                              "%E4%B8%AD%E6%96%87%20file.txt", "file:///" + target.replace("\\", "/")]:
                     opener.reset_mock()
-                    self.app.on_chat_link(link)
+                    _click(self.app, link)
                     opener.assert_called_once_with(target)
                 for link in ["https://example.org/a%20b", "http://example.org", "mailto:user@example.org"]:
-                    self.app.on_chat_link(link)
+                    _click(self.app, link)
                     opener.assert_called_with(link)
                 opener.reset_mock()
                 for invalid in ["missing.md", "javascript:alert(1)", "file://server/share",
                                 "data:text/html,bad", "中文 file.txt%00.bin", "attachment:777"]:
-                    self.app.on_chat_link(invalid)
+                    _click(self.app, invalid)
                 opener.assert_not_called()
                 self.assertTrue(toast.called)
 
@@ -2102,17 +2268,17 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertNotIn("检查构建", before)
         first, second = list(self.app.activity_links)
         old_scroll = self.view.scroll
-        self.app.on_chat_link(first)
+        _click(self.app, first)
         self.assertEqual(old_scroll, self.view.scroll)
         self.assertIn("检查构建", self.view.text)
         self.assertIn("运行 2 条命令", self.view.text)
         self.assertIn("查看 1 张图像", self.view.text)
         self.assertNotIn("另一条摘要", self.view.text)
-        self.app.on_chat_link(second)
+        _click(self.app, second)
         self.assertIn("另一条摘要", self.view.text)
-        self.app.on_chat_link(first)
+        _click(self.app, first)
         self.assertNotIn("检查构建", self.view.text)
-        self.app.on_chat_link(second)
+        _click(self.app, second)
         self.assertEqual(before, self.view.text)
 
     def test_independent_activity_details_and_deferred_images(self):
@@ -2138,17 +2304,17 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertNotIn("one.png", before)
         self.assertEqual(app.chat_image_paths, {})
         parent, ops, images = list(app.activity_links)
-        app.on_chat_link(ops)
+        _click(app, ops)
         self.assertIn("已在 2s 内运行 Get-Content README.md", self.view.text)
         self.assertEqual(self.view.text.count("a.py"), 1)
-        app.on_chat_link(images)
+        _click(app, images)
         self.assertEqual(len(app.chat_image_paths), 2)
         self.assertIn("one.png", self.view.text)
         self.assertIn("two.png", self.view.text)
-        app.on_chat_link(ops)
+        _click(app, ops)
         self.assertIn("two.png", self.view.text)
         self.assertNotIn("Get-Content", self.view.text)
-        app.on_chat_link(parent)
+        _click(app, parent)
         self.assertEqual(app.chat_image_paths, {})
         self.assertIn("结论", self.view.text)
 
@@ -2173,7 +2339,7 @@ class ChatPreviewTests(unittest.TestCase):
         app._on_codex_run_event(run)
         self.assertEqual(self.view.text_updates, updates)
         self.assertNotIn("摘要", self.view.text)
-        app.on_chat_link(link)
+        _click(app, link)
         self.assertIn("摘要追加", self.view.text)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         step["text"] += "完成"
@@ -2186,20 +2352,21 @@ class ChatPreviewTests(unittest.TestCase):
         app._on_codex_run_event(run)
         self.assertNotIn("正在思考", self.view.text)
         self.assertIn("思考过程", self.view.text)
-        app.on_chat_link(link)
+        _click(app, link)
         self.assertIn("正文", self.view.text)
         self.assertNotIn("摘要", self.view.text)
         self.assertEqual(self.view.scroll, 10)
 
     def test_duration_without_steps_and_live_activity(self):
         links = {}
-        doc, _ = app_main._chat_document(
+        parts = app_main._chat_parts(
             [{"role": "user", "text": "U", "activity": {"duration_ms": 2400}}],
             "", [], "", "", None, links)
-        self.assertIn("用时 2 秒", doc)
+        self.assertIn(["fold", "用时 2 秒", "", "", False], parts)
         self.assertEqual(links, {})
         run = {"status": "tool", "activity": {"steps": [{"kind": "command"}]}}
-        doc, _ = app_main._chat_document([], "U", [], "执行命令", "隐藏的输出", run, links)
+        parts = app_main._chat_parts([], "U", [], "执行命令", "隐藏的输出", run, links)
+        doc = _block_text(parts)
         self.assertIn("正在思考", doc)
         self.assertNotIn("隐藏的输出", doc)
         self.assertEqual(len(links), 1)
@@ -2230,7 +2397,7 @@ class ChatPreviewTests(unittest.TestCase):
         self.app._sync_chat_preview(1080, 760, False)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.view.scroll = 5
-        self.view.selection = [8, 13]
+        self.view.selection = [0, 5]
         self.app.live_items[0]["text"] += " two"
         self.app._sync_chat_preview(1080, 760, False)
         self.assertEqual(self.view.scroll, 5)
@@ -2239,7 +2406,7 @@ class ChatPreviewTests(unittest.TestCase):
 
     def test_same_length_update_and_selection(self):
         self.app._sync_chat_preview(1080, 760, True)
-        self.view.selection = [8, 13]
+        self.view.selection = [0, 5]
         self.app.messages[0]["text"] = "Other"
         self.app._sync_chat_preview(1080, 760, False)
         self.assertIsNone(self.view.selection)
@@ -2248,7 +2415,7 @@ class ChatPreviewTests(unittest.TestCase):
     def test_reset_on_session_switch(self):
         self.app._sync_chat_preview(1080, 760, True)
         self.view.scroll = 1
-        self.view.selection = [8, 13]
+        self.view.selection = [0, 5]
         self.app._sync_chat_preview(1080, 760, True)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.assertIsNone(self.view.selection)

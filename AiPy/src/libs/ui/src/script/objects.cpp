@@ -711,6 +711,11 @@ const PropertyEntry kViewProperties[] = {
     // ── 图片 ──
     AIPY_UI_PROP("fit"),
     AIPY_UI_PROP("placeholder"),
+    // ── 音频播放器 ──
+    AIPY_UI_PROP("source"),
+    AIPY_UI_PROP("playing"),
+    AIPY_UI_PROP("position"),
+    AIPY_UI_PROP("duration"),
     // 行数 / 选中项（只读）——脚本遍历时常拿它，免得自己数列表。
     {"count", [](const Value& self) { return readViewProp(self, "count"); },
      nullptr},
@@ -967,6 +972,27 @@ Value photoRotate(const Value& self, const Value* args, int count) {
   auto* photo = dynamic_cast<PhotoView*>(viewOf(self).get());
   if (photo == nullptr || count < 1) return Value(false);
   photo->rotate(static_cast<int>(args[0].toInt()));
+  return Value(true);
+}
+
+Value audioPlay(const Value& self, const Value*, int) {
+  auto* audio = dynamic_cast<AudioPlayer*>(viewOf(self).get());
+  if (audio == nullptr) return Value(false);
+  audio->play();
+  return Value(true);
+}
+
+Value audioPause(const Value& self, const Value*, int) {
+  auto* audio = dynamic_cast<AudioPlayer*>(viewOf(self).get());
+  if (audio == nullptr) return Value(false);
+  audio->pause();
+  return Value(true);
+}
+
+Value audioStop(const Value& self, const Value*, int) {
+  auto* audio = dynamic_cast<AudioPlayer*>(viewOf(self).get());
+  if (audio == nullptr) return Value(false);
+  audio->stop();
   return Value(true);
 }
 
@@ -1264,6 +1290,9 @@ const MethodEntry kViewMethods[] = {
     // 的插值只会让判据读到中途值。
     {"zoom_now", &photoZoomNow},
     {"rotate", &photoRotate},
+    {"play", &audioPlay},
+    {"pause", &audioPause},
+    {"stop", &audioStop},
     {nullptr, nullptr},
 };
 
@@ -1331,6 +1360,7 @@ const PropertyEntry kWindowProperties[] = {
     AIPY_UI_WINDOW_PROP("maximizable"),
     AIPY_UI_WINDOW_PROP("enabled"),
     AIPY_UI_WINDOW_PROP("center_on_screen"),
+    AIPY_UI_WINDOW_PROP("fit_work_area"),
     AIPY_UI_WINDOW_PROP("width"),
     AIPY_UI_WINDOW_PROP("height"),
     AIPY_UI_WINDOW_PROP("min_width"),
@@ -2310,6 +2340,9 @@ ViewPtr createView(const std::string& kind) {
   if (kind == "divider") return std::make_shared<Divider>();
   if (kind == "image") return std::make_shared<ImageView>();
   if (kind == "photo" || kind == "photoview") return std::make_shared<PhotoView>();
+  if (kind == "audio_player" || kind == "audioplayer") {
+    return std::make_shared<AudioPlayer>();
+  }
   if (kind == "choice") return std::make_shared<ChoiceCard>();
   if (kind == "breadcrumb") return std::make_shared<Breadcrumb>();
   if (kind == "list") return std::make_shared<ListView>();

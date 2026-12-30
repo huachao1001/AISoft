@@ -6,4 +6,6 @@
              foreground="#4B4F58"/>
   <TextView id="treeLabel" width="match" height="18" textSize="12"
             ellipsis="true" foreground="#19191A"/>
+  <TextView id="treeStatus" width="20" height="18" textSize="11"
+            visible="false" foreground="#19191A"/>
 </LinearLayout>

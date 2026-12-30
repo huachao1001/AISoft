@@ -12,6 +12,7 @@ from ctypes import wintypes
 import json
 import os
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -37,8 +38,11 @@ ROOT = os.path.dirname(PROJECT)
 DEFAULT_PCC = os.path.join(ROOT, "AiPy", "build", "pcc.exe")
 DEFAULT_EXE = os.path.join(PROJECT, "dist", "AgentClient.exe")
 ASSETS = os.path.join(PROJECT, "assets")
-WINDOW_W = 1080
-WINDOW_H = 760
+WINDOW_W = 1360
+WINDOW_H = 920
+# 交互用例沿用原有坐标，同时确保缩回旧尺寸后各区域仍可用。
+TEST_W = 1080
+TEST_H = 760
 
 EXPECTED_ASSET_FILES = {
     "images/activity_command.svg",
@@ -51,7 +55,6 @@ EXPECTED_ASSET_FILES = {
     "images/activity_right.svg",
     "images/agentclient.ico",
     "images/app_icon.png",
-    "images/bg_avatar_me.png",
     "images/icon_chat_menu.svg",
     "images/icon_file.svg",
     "images/icon_folder.svg",
@@ -66,11 +69,21 @@ EXPECTED_ASSET_FILES = {
     "images/nav_chat_fill.svg",
     "images/nav_cube.svg",
     "images/nav_file_fill.svg",
+    "images/nav_git.svg",
     "images/nav_model.svg",
     "images/nav_model_fill.svg",
+    "images/view_source.svg",
+    "images/view_preview.svg",
+    "images/view_split.svg",
+    "images/view_head.svg",
+    "images/view_diff.svg",
+    "images/view_photo.svg",
     "layouts/chat_row.xml",
     "layouts/file_tree_row.xml",
     "layouts/main.xml",
+    "layouts/git_panel.xml",
+    "layouts/git_row.xml",
+    "layouts/git_confirm.xml",
     "layouts/project_confirm.xml",
     "layouts/project_menu.xml",
     "layouts/project_row.xml",
@@ -87,6 +100,7 @@ TREE_SELECTED = (219, 234, 254)
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
+WM_LBUTTONDBLCLK = 0x0203
 WM_MOUSEWHEEL = 0x020A
 WM_CHAR = 0x0102
 WM_KEYDOWN = 0x0100
@@ -527,7 +541,11 @@ def check_assets_and_contract():
     check(actual == EXPECTED_ASSET_FILES,
           "assets/images 与布局资源完整且无冗余旧图")
 
-    used_text = (read_text(os.path.join(PROJECT, "src", "main.py")) + "\n" +
+    source_text = "\n".join(
+        read_text(os.path.join(base, name))
+        for base, _dirs, files in os.walk(os.path.join(PROJECT, "src"))
+        for name in files if name.endswith(".py"))
+    used_text = (source_text + "\n" +
                  read_text(os.path.join(ASSETS, "layouts", "main.xml")) + "\n" +
                  read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml")) + "\n" +
                  read_text(os.path.join(ASSETS, "layouts", "chat_row.xml")) + "\n" +
@@ -541,8 +559,8 @@ def check_assets_and_contract():
 
     pngs = sorted(name for name in actual
                   if name.startswith("images/") and name.endswith(".png"))
-    check(pngs == ["images/app_icon.png", "images/bg_avatar_me.png"],
-          "仅保留应用图标与用户头像位图，功能图标全部为 SVG")
+    check(pngs == ["images/app_icon.png"],
+          "仅保留应用图标位图，功能图标全部为 SVG")
     svgs = sorted(name for name in actual if name.endswith(".svg"))
     check(len(svgs) >= 11 and all("<svg" in read_text(os.path.join(ASSETS, name))
                                   for name in svgs),
@@ -564,7 +582,8 @@ def check_assets_and_contract():
     main_xml = read_text(os.path.join(ASSETS, "layouts", "main.xml"))
     chat_row_xml = read_text(os.path.join(ASSETS, "layouts", "chat_row.xml"))
     tree_row_xml = read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml"))
-    main_py = read_text(os.path.join(PROJECT, "src", "main.py"))
+    # Python 逻辑已按职责拆到 src 下多个模块，静态契约检查合并扫描全部源码。
+    main_py = source_text
     codex_py = read_text(os.path.join(PROJECT, "src", "codex_data.py"))
 
     check("ListView id=\"chatList\"" in main_xml and
@@ -572,9 +591,9 @@ def check_assets_and_contract():
           "CodeEditor id=\"codeEditor\"" in main_xml,
           "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
     tree_decl = main_xml.split("id=\"fileTree\"", 1)[1].split("/>", 1)[0]
-    check("row_height=\"20\"" in tree_decl and "pad_x=\"8\"" in tree_decl and
+    check("row_height=\"26\"" in tree_decl and "row_gap=\"0\"" in tree_decl and "pad_x=\"8\"" in tree_decl and
           "indent=\"6\"" in tree_decl and "font_size=\"12\"" in tree_decl,
-          "文件树行高 20、左右 padding 8、缩进 6")
+          "文件树行高 26、间距 0、左右 padding 8、缩进 6")
     check("id=\"projectName\"" in main_xml and
           "id=\"projectSwitch\"" in main_xml and 'text="切换项目"' in main_xml and
           "icon=\"chevron-down\"" in main_xml and
@@ -586,8 +605,17 @@ def check_assets_and_contract():
           "文件模式加号选择目录，主窗口支持拖入文件夹")
     check(main_xml.index("id=\"navFile\"") <
           main_xml.index("id=\"navChat\"") <
-          main_xml.index("id=\"navModel\""),
-          "左侧导航顺序为文件、会话、模型")
+          main_xml.index("id=\"navModel\"") < main_xml.index("id=\"navGit\""),
+          "左侧导航顺序为文件、会话、模型、源代码管理")
+    check('id="navSettings" x="1186" y="0"' in main_xml and
+          "id=\"titleBar\"" in main_xml and
+          main_xml.index('id="navSettings"') > main_xml.index('id="titleBar"'),
+          "设置图标位于标题栏最小化按钮左侧")
+    check('("nav_file", 6, 40, 48, 48)' in main_py and
+          '("nav_chat", 6, 96, 48, 48)' in main_py and
+          '("nav_model", 6, 152, 48, 48)' in main_py and
+          '("nav_git", 6, 208, 48, 48)' in main_py,
+          "左侧导航热区为 48×48，菜单项之间有清晰间距")
     check("id=\"navSettings\"" in main_xml and
           "icon=\"settings\"" in main_xml and
           "background=\"transparent\"" in
@@ -649,7 +677,7 @@ def check_assets_and_contract():
     for token in ("WM_NCHITTEST", "HTTOP", "HTLEFT", "SetCapture", "WM_SIZING"):
         check(token not in main_py,
               "未手写窗口边界拉伸逻辑（无 %s）" % token)
-    check("self.file_tree.row_height = _px(20)" in main_py and
+    check("self.file_tree.row_height = _px(26)" in main_py and
           "self.file_tree.pad_x = _px(8)" in main_py and
           "self.file_tree.indent = _px(6)" in main_py and
           "self.file_tree.dir_suffix = \"/\"" in main_py and
@@ -702,12 +730,13 @@ def check_assets_and_contract():
           "def _poll_model_test" not in main_py and
           "self.codex.poll_run(" not in main_py,
           "界面通过 process 事件回调实时更新，不使用 100ms/250ms 定时轮询")
-    check(main_py.count("ui.markdown_preview(") == 1 and
-          "self.chat_preview = ui.markdown_preview(" in main_py and
-          "def _chat_document" in main_py and '"custom_formats"' in main_py and
-          "_md_views" not in main_py and "_md_scratch" not in main_py and
-          "def paint_chat" not in main_py and "def _chat_scrollbar" not in main_py,
-          "整份对话共用一个 MarkdownPreview，消息样式由自定义块定义")
+    native = os.path.join(PROJECT, "src", "native")
+    check(main_py.count("agentui.chat_preview(") == 1 and
+          "agentui.present(" in main_py and "def _chat_parts" in main_py and
+          "def _chat_formats" not in main_py and ":::" not in main_py and
+          "public aipy::ui::MarkdownPreview" in read_text(os.path.join(native, "chat_preview.h")) and
+          "setFormattedBlocks(" in read_text(os.path.join(native, "chat_preview.cpp")),
+          "单个客户端原生 ChatPreview 继承 MarkdownPreview，直接接收结构化消息块")
 
     ignore = read_text(os.path.join(ROOT, ".gitignore"))
     check(".tmp/" in ignore and ".tmp_*/" in ignore and ".tmp_*" in ignore,
@@ -790,10 +819,22 @@ def rollout_rows(session_id, cwd, timestamp, messages):
     return rows
 
 
+def remove_fixture(root):
+    # Windows 的 Git 对象文件默认只读，清理临时仓库时允许重试。
+    def retry(function, path, error):
+        if isinstance(error[1], PermissionError) and function in (os.remove, os.unlink):
+            os.chmod(path, stat.S_IWRITE)
+            function(path)
+        else:
+            raise error[1]
+
+    shutil.rmtree(root, onerror=retry)
+
+
 def prepare_fixture():
     root = os.path.join(ROOT, ".tmp", "agentclient_check_%d" % os.getpid())
     if os.path.isdir(root):
-        shutil.rmtree(root)
+        remove_fixture(root)
     os.makedirs(root)
     codex_home = os.path.join(root, "codex")
     temp_dir = os.path.join(root, "temp")
@@ -1230,6 +1271,30 @@ def provider_by_id(store, provider_id):
     return None
 
 
+def check_startup_size(hwnd):
+    image, width, height = capture_client(hwnd)
+    check((width, height) == sp(WINDOW_W, WINDOW_H),
+          "默认客户区为 1360×920，按显示器 DPI 缩放")
+    check(send_hit_test_client(hwnd, *sp(WINDOW_W - 68, 10)) == HTMAXBUTTON and
+          send_hit_test_client(hwnd, *sp(30, WINDOW_H - 30)) == HTCAPTION,
+          "大窗口的最大化按钮和左侧拖动区域位置正确")
+    # 输入区与聊天正文共用 736px 最大宽度，发送按钮随居中的输入区移动。
+    content_x = 317
+    input_area = WINDOW_W - 4 - content_x
+    box_width = min(736, max(200, input_area - 14))
+    composer_x = content_x + (input_area - box_width) // 2
+    check(color_near(image, sp(composer_x + box_width - 60, WINDOW_H - 44),
+                     (237, 237, 237), 8),
+          "发送按钮随默认窗口移动到右下角")
+    wr = window_rect(hwnd)
+    user32.SetWindowPos(hwnd, 0, wr[0], wr[1],
+                        wr[2] - wr[0] - width + s(TEST_W),
+                        wr[3] - wr[1] - height + s(TEST_H),
+                        SWP_NOZORDER | SWP_NOACTIVATE)
+    wait_for(lambda: client_geometry(hwnd)[1:] == sp(TEST_W, TEST_H),
+             "窗口允许缩回 1080×760")
+
+
 def check_window_features(hwnd):
     style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE)) & 0xFFFFFFFF
     ex_style = int(user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
@@ -1252,13 +1317,15 @@ def check_window_features(hwnd):
           "顶部标题栏命中 HTCAPTION，可拖动")
     check(send_hit_test_client(hwnd, *sp(30, 300)) == HTCAPTION,
           "左侧栏空白区命中 HTCAPTION，可拖动")
-    check(send_hit_test_client(hwnd, *sp(30, 112)) == HTCLIENT,
+    check(send_hit_test_client(hwnd, *sp(30, 64)) == HTCLIENT,
           "文件导航按钮命中 HTCLIENT")
-    check(send_hit_test_client(hwnd, *sp(30, 160)) == HTCLIENT,
+    check(send_hit_test_client(hwnd, *sp(30, 120)) == HTCLIENT,
           "会话导航按钮命中 HTCLIENT")
-    check(send_hit_test_client(hwnd, *sp(30, 208)) == HTCLIENT,
+    check(send_hit_test_client(hwnd, *sp(30, 176)) == HTCLIENT,
           "模型导航按钮命中 HTCLIENT")
-    check(send_hit_test_client(hwnd, *sp(30, 730)) == HTCLIENT,
+    check(send_hit_test_client(hwnd, *sp(30, 232)) == HTCLIENT,
+          "版本管理导航按钮命中 HTCLIENT")
+    check(send_hit_test_client(hwnd, *sp(926, 16)) == HTCLIENT,
           "设置按钮命中 HTCLIENT")
     check(send_hit_test_client(hwnd, *sp(620, 10)) == HTCAPTION,
           "标题栏中部（无钉子按钮）命中 HTCAPTION")
@@ -1299,8 +1366,7 @@ def check_window_features(hwnd):
 
 def check_initial_chat(hwnd):
     image, width, height = capture_client(hwnd)
-    check(width == s(WINDOW_W) and height == s(WINDOW_H),
-          "客户区默认放大为 1080x760（控件仍 1 倍设计尺寸）")
+    check((width, height) == sp(TEST_W, TEST_H), "缩放后保持控件设计尺寸")
     check(color_near(image, sp(65, 112), PRIMARY, 8),
           "首屏第一行会话选中态为主题蓝")
     check(color_near(image, sp(65, 177), LIST_BG, 8),
@@ -1338,17 +1404,17 @@ def check_initial_chat(hwnd):
     blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
     neutral = lambda r, g, b: (abs(r - g) <= 10 and abs(g - b) <= 10 and
                                max(r, g, b) <= 105 and min(r, g, b) >= 25)
-    chat_box = rect(10, 139, 50, 184)
-    file_box = rect(10, 91, 50, 136)
-    model_box = rect(10, 187, 50, 232)
-    settings_box = rect(8, 714, 52, 746)
+    chat_box = rect(10, 99, 50, 144)
+    file_box = rect(10, 43, 50, 88)
+    model_box = rect(10, 155, 50, 200)
+    settings_box = rect(906, 0, 946, 32)
     check(count_predicate(image, chat_box, blue) >= 80,
           "从左到右：会话图标选中时蓝色实心填充")
     check(count_predicate(image, file_box, neutral) >= 20 and
-          not neutral(*image.getpixel(sp(30, 112))),
+          not neutral(*image.getpixel(sp(30, 64))),
           "文件图标未选中时为空心中性灰描边")
     check(count_predicate(image, model_box, neutral) >= 20 and
-          not neutral(*image.getpixel(sp(30, 208))),
+          not neutral(*image.getpixel(sp(30, 176))),
           "模型图标未选中时为空心中性灰描边")
     check(count_predicate(image, settings_box, neutral) >= 20,
           "设置按钮只显示中性灰矢量图标，无背景卡片")
@@ -1359,16 +1425,15 @@ def check_initial_chat(hwnd):
           "会话图标水平居中")
     check(file_cx is not None and abs(file_cx - s(30)) <= 2.5 * SCALE,
           "文件图标水平居中")
-    check(settings_cx is not None and abs(settings_cx - s(30)) <= 2.5 * SCALE,
+    check(settings_cx is not None and abs(settings_cx - s(926)) <= 2.5 * SCALE,
           "设置图标水平居中")
 
     user_background = count_color(image, rect(1016, 80, 1035, 596),
                                   USER_BG, 3)
     check(user_background > 100,
           "聊天区用户消息右对齐，圆角背景延伸至正文区右侧")
-    check(count_predicate(image, rect(12, 42, 48, 78),
-                          lambda r, g, b: max(r, g, b) - min(r, g, b) > 20) > 100,
-          "左上角品牌 logo 已加载")
+    check(not os.path.exists(os.path.join(ASSETS, "images", "bg_avatar_me.png")),
+          "头像资源已移除，左上角不再预留头像区域")
     return image
 
 
@@ -1435,21 +1500,33 @@ def check_chat_interactions(hwnd):
     check("用时 3 分 7 秒" in text and "构建摘要" not in text and
           "检查构建流程" not in text and "agentclient:" not in text,
           "历史会话默认收起思考过程，正文与耗时仍可见")
-    click_design(hwnd, 380, 174)
+    # 先从标题拖出再松开，不应启动选区或误展开。双击的第二次按下也不能选词。
+    drag_select(hwnd, 380, 174, 580, 211)
+    after_drag = capture_client(hwnd)[0]
+    check(pixel_diff_count(second, after_drag, rect(333, 161, 750, 230)) < 15,
+          "从折叠标题拖到正文松手，不选中文字也不展开")
+    x, y = sp(380, 174)
+    point = (y << 16) | x
+    user32.SendMessageW(hwnd, WM_LBUTTONDBLCLK, MK_LBUTTON, point)
+    user32.SendMessageW(hwnd, WM_LBUTTONUP, 0, point)
+    wait_update()
+    check(pixel_diff_count(second, capture_client(hwnd)[0], rect(333, 161, 750, 230)) < 15,
+          "灰色折叠标题不触发双击选词")
+    drag_select(hwnd, 380, 174, 396, 175, steps=3)
     key_combo(hwnd, VK_CONTROL, VK_A)
     key_combo(hwnd, VK_CONTROL, VK_C)
     expanded = read_clipboard()
     check("检查构建流程" in expanded and "运行 2 条命令" in expanded and
           "构建摘要" in expanded and "ALPHA_REPLY" in expanded,
-          "点击耗时展开进度、操作统计和摘要")
+          "点击耗时并轻微移动后仍能展开进度、操作统计和摘要")
     check("已查看 1 张图像" in expanded and "Get-Content" not in expanded and
           "app_icon.png" not in expanded, "命令与图像分组默认收起")
-    click_design(hwnd, 385, 251)
+    drag_select(hwnd, 385, 251, 405, 251, steps=3)
     key_combo(hwnd, VK_CONTROL, VK_A)
     key_combo(hwnd, VK_CONTROL, VK_C)
     commands = read_clipboard()
     check("已在 2s 内运行 Get-Content README.md" in commands and "git status" in commands and
-          "app_icon.png" not in commands, "命令单独展开并显示执行用时")
+          "app_icon.png" not in commands, "命令标题内移动后仍能单独展开并显示执行用时")
     click_design(hwnd, 385, 251)
     click_design(hwnd, 385, 288)
     gallery = capture_client(hwnd)[0]
@@ -1587,15 +1664,15 @@ def check_model_page(hwnd, fixture):
           store.get("current_model", "") == "",
           "首次导入不擅自覆盖当前模型")
 
-    click_design(hwnd, 30, 208)
+    click_design(hwnd, 30, 160)
     image = capture_client(hwnd)[0]
     blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
     neutral = lambda r, g, b: (abs(r - g) <= 10 and abs(g - b) <= 10 and
                                max(r, g, b) <= 105 and min(r, g, b) >= 25)
-    check(count_predicate(image, rect(10, 187, 50, 232), blue) >= 80,
+    check(count_predicate(image, rect(10, 155, 50, 200), blue) >= 80,
           "点击模型导航：模型图标蓝色实心选中")
-    check(count_predicate(image, rect(10, 139, 50, 184), neutral) >= 20 and
-          not neutral(*image.getpixel(sp(30, 160))),
+    check(count_predicate(image, rect(10, 99, 50, 144), neutral) >= 20 and
+          not neutral(*image.getpixel(sp(30, 120))),
           "离开会话页后会话图标恢复空心中性灰")
     check(count_color(image, rect(331, 108, 395, 132), PRIMARY, 18) > 80,
           "模型页显示导入配置/新增 Provider/模型/测试连接操作区")
@@ -1754,7 +1831,7 @@ def check_model_page(hwnd, fixture):
     check([item.get("id") for item in store.get("providers", [])] == ["fake"],
           "可删除 Provider 及其模型")
 
-    click_design(hwnd, 30, 160)
+    click_design(hwnd, 30, 112)
     wait_update(0.2)
     back = capture_client(hwnd)[0]
     check(color_near(back, sp(65, 108), PRIMARY, 8),
@@ -1763,7 +1840,7 @@ def check_model_page(hwnd, fixture):
 
 def check_codex_chat(hwnd, fixture):
     focus_window(hwnd)
-    click_design(hwnd, 30, 160)
+    click_design(hwnd, 30, 112)
     click_design(hwnd, 150, 108)
     wait_update(0.2)
     before_send = capture_client(hwnd)[0]
@@ -1875,7 +1952,7 @@ def check_codex_chat(hwnd, fixture):
 
 def check_files_and_editor(hwnd, fixture):
     focus_window(hwnd)
-    click_design(hwnd, 30, 112)
+    click_design(hwnd, 30, 64)
     wait_update(0.25)
     initial, _width, _height = capture_client(hwnd)
     blue = lambda r, g, b: b > 180 and b > r + 90 and b > g + 45
@@ -1883,10 +1960,10 @@ def check_files_and_editor(hwnd, fixture):
                                max(r, g, b) <= 105 and min(r, g, b) >= 25)
     dark = lambda r, g, b: max(r, g, b) <= 120
 
-    check(count_predicate(initial, rect(10, 91, 50, 136), blue) >= 80,
+    check(count_predicate(initial, rect(10, 43, 50, 88), blue) >= 80,
           "文件导航选中时蓝色实心填充")
-    check(count_predicate(initial, rect(10, 139, 50, 184), neutral) >= 20 and
-          not neutral(*initial.getpixel(sp(30, 160))),
+    check(count_predicate(initial, rect(10, 99, 50, 144), neutral) >= 20 and
+          not neutral(*initial.getpixel(sp(30, 120))),
           "离开会话页后会话图标恢复空心中性灰")
     check(count_predicate(initial, rect(73, 38, 137, 53), dark) > 10 and
           count_predicate(initial, rect(73, 53, 137, 74), dark) > 10,
@@ -1923,7 +2000,7 @@ def check_files_and_editor(hwnd, fixture):
     check(pixel_diff_count(initial, alpha_image, tree_box) > 80 and
           pixel_diff_count(initial, alpha_image, rect(73, 53, 205, 74)) > 20,
           "选中 alpha 后更新项目名和根目录")
-    click_design(hwnd, 30, 160)
+    click_design(hwnd, 30, 112)
     alpha_chat = capture_client(hwnd)[0]
     check(color_near(alpha_chat, sp(65, 108), PRIMARY, 8) and
           count_predicate(alpha_chat, rect(75, 140, 305, 188), dark) < 5,
@@ -1934,7 +2011,7 @@ def check_files_and_editor(hwnd, fixture):
     transcript = read_clipboard() or ""
     check("ALPHA_HISTORY_OK" in transcript and "BETA_" not in transcript,
           "聊天正文同步打开 alpha 的会话历史")
-    click_design(hwnd, 30, 112)
+    click_design(hwnd, 30, 64)
     click_design(hwnd, 260, 55)
     click_design(hwnd, 160, 104)
     wait_update(0.22)
@@ -1944,13 +2021,13 @@ def check_files_and_editor(hwnd, fixture):
           "明确选择 beta 后切回原目录")
 
     # 展开 src，点击 main.py 打开 Python 预览。
-    click_design(hwnd, 74, 130)
+    click_design(hwnd, 74, 145)
     wait_update(0.22)
     expanded = capture_client(hwnd)[0]
     check(pixel_diff_count(beta_again, expanded,
                            rect(60, 80, 316, 320)) > 80,
           "点击 src 折叠箭头展开子文件")
-    click_design(hwnd, 130, 170)
+    click_design(hwnd, 130, 197)
     wait_update(0.25)
     main_image = capture_client(hwnd)[0]
     editor_box = rect(317, 80, 1076, 756)
@@ -1961,12 +2038,12 @@ def check_files_and_editor(hwnd, fixture):
           color_near(main_image, sp(1075, 500), (255, 255, 255), 8),
           "代码编辑器铺满右侧区域，无卡片边框和独立标题栏")
 
-    selected_ys = [y for y in range(s(151), s(189))
+    selected_ys = [y for y in range(s(178), s(216))
                    if color_near(main_image, (s(65), y), TREE_SELECTED, 10)]
-    check(s(20) - 2 <= len(selected_ys) <= s(20) + 2 and
-          s(159) <= min(selected_ys) <= s(161) and
-          s(178) <= max(selected_ys) <= s(180),
-          "文件树行高收紧为 20px，点击文件后整行选中填充")
+    check(s(26) - 2 <= len(selected_ys) <= s(26) + 2 and
+          s(183) <= min(selected_ys) <= s(185) and
+          s(208) <= max(selected_ys) <= s(210),
+          "文件树行高 26px、间距为零，点击文件后整行选中填充")
 
     blue_kw = count_predicate(
         main_image, rect(330, 80, 1076, 300),
@@ -1989,17 +2066,17 @@ def check_files_and_editor(hwnd, fixture):
               "点击菜单外部或重选当前项目保留目录展开状态和文件预览")
 
     # 点击目录名选中并折叠/展开，不切换右侧编辑器内容。
-    click_design(hwnd, 130, 130)
+    click_design(hwnd, 130, 145)
     wait_update(0.22)
     dir_collapsed = capture_client(hwnd)[0]
-    check(color_near(dir_collapsed, sp(65, 130), TREE_SELECTED, 10),
+    check(color_near(dir_collapsed, sp(65, 145), TREE_SELECTED, 10),
           "点击目录行显示蓝色选中填充")
     check(pixel_diff_count(main_image, dir_collapsed, editor_box) == 0,
           "点击目录不触发右侧代码编辑器内容切换")
     check(pixel_diff_count(main_image, dir_collapsed,
                            rect(60, 80, 316, 320)) > 80,
           "点击目录行即可折叠 src 子文件")
-    click_design(hwnd, 130, 130)
+    click_design(hwnd, 130, 145)
     wait_update(0.22)
     reopened = capture_client(hwnd)[0]
     check(pixel_diff_count(main_image, reopened, editor_box) == 0,
@@ -2070,9 +2147,9 @@ def check_files_and_editor(hwnd, fixture):
     # 多语言文件预览：Go / HTML / TypeScript 均按后缀高亮。
     previous = capture_client(hwnd)[0]
     language_cases = [
-        ("app.go", 150, "Go"),
-        ("sample.html", 190, "HTML"),
-        ("util.ts", 210, "TypeScript"),
+        ("app.go", 171, "Go"),
+        ("sample.html", 223, "HTML"),
+        ("util.ts", 249, "TypeScript"),
     ]
     for name, y, label in language_cases:
         click_design(hwnd, 130, y)
@@ -2087,7 +2164,7 @@ def check_files_and_editor(hwnd, fixture):
         previous = current
 
     # 单链目录 chain/one/two/three 自动压缩为单个节点，展开后可打开深层文件。
-    click_design(hwnd, 74, 110)
+    click_design(hwnd, 74, 119)
     wait_update(0.24)
     chain_expanded = capture_client(hwnd)[0]
     check(pixel_diff_count(previous, chain_expanded,
@@ -2095,7 +2172,7 @@ def check_files_and_editor(hwnd, fixture):
           "单目录链 chain/one/two/three 压缩为单节点并可展开")
     check(pixel_diff_count(previous, chain_expanded, editor_box) == 0,
           "展开单链目录不切换右侧编辑器内容")
-    click_design(hwnd, 130, 130)
+    click_design(hwnd, 130, 145)
     wait_update(0.24)
     deep_image = capture_client(hwnd)[0]
     check(pixel_diff_count(chain_expanded, deep_image, editor_box) > 50,
@@ -2109,8 +2186,8 @@ def check_files_and_editor(hwnd, fixture):
           "深层文本文件支持选中并复制")
 
     # 不支持的二进制格式：先提示，再选择文本或十六进制打开。
-    # 展开 chain 后 sample.bin 位于第 9 行，中心 y=250。
-    click_design(hwnd, 130, 250)
+    # 展开 chain 后 sample.bin 位于第 9 行，中心 y=301。
+    click_design(hwnd, 130, 301)
     wait_update(0.25)
     prompt_image = capture_client(hwnd)[0]
     notice_yellow = count_color(
@@ -2171,13 +2248,71 @@ def drop_folders(hwnd, paths):
         fail("无法投递 WM_DROPFILES")
 
 
-def check_project_drop(hwnd, pid, fixture):
-    folder = os.path.join(fixture["root"], "新增项目 目录")
+def prepare_file_views(folder):
+    # 使用独立仓库，以便真实验证 HEAD、工作区、未改动文件和目录状态。
     os.makedirs(folder)
-    write_text(os.path.join(folder, "README.md"), "# New project")
+    readme = os.path.join(folder, "README.md")
+    write_text(readme, "# Original\n\nBefore change\n")
+    if not shutil.which("git"):
+        return False
+    root = os.path.dirname(folder)
+    write_text(os.path.join(folder, "src", "demo.py"), "print(1)\n")
+    write_text(os.path.join(folder, "CLEAN.md"), "# Unchanged\n")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+        subprocess.run(["git", "-C", root, "-c", "user.name=AgentClient Test",
+                        "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=NUL", *args],
+                       check=True, capture_output=True)
+    write_text(readme, "# Current\n\nLatest **Markdown**\n")
+    write_text(os.path.join(folder, "src", "demo.py"), "print(2)\n")
+    return True
+
+
+def check_file_views(hwnd):
+    def selected(x):
+        return count_color(capture_client(hwnd)[0], rect(x - 14, 42, x + 14, 70),
+                           (220, 235, 255), 5) > 130
+
+    def copy_pane(x):
+        click_design(hwnd, x, 125)
+        key_combo(hwnd, VK_CONTROL, VK_A)
+        key_combo(hwnd, VK_CONTROL, VK_C)
+        return read_clipboard() or ""
+
+    modified = (0, 86, 232)
+    wait_for(lambda: count_color(capture_client(hwnd)[0], rect(75, 80, 300, 100),
+                                 modified, 12) > 6, "目录 Git 修改颜色")
+    check(count_color(capture_client(hwnd)[0], rect(75, 132, 300, 158),
+                      modified, 12) > 10, "浅色文件树中修改过的目录和文件均显示蓝色")
+    click_design(hwnd, 130, 119)
+    wait_for(lambda: selected(977), "未修改的 Markdown 以源码打开")
+    click_design(hwnd, 130, 145)
+    wait_for(lambda: selected(977) and count_color(
+        capture_client(hwnd)[0], rect(320, 108, 676, 165), (249, 228, 231), 8) > 100,
+        "修改后的 Markdown 默认打开左右对比")
+    click_design(hwnd, 909, 56)
+    check(selected(909) and "# Current" in copy_pane(450), "切换到最新单栏源码")
+    click_design(hwnd, 943, 56)
+    check(selected(943) and "# Original" in copy_pane(450), "切换到修改前 HEAD")
+    click_design(hwnd, 1011, 56)
+    preview = copy_pane(450)
+    check(selected(1011) and "Current" in preview and "# Current" not in preview and
+          "Latest Markdown" in preview, "Markdown 预览使用最新正文并解析标题与粗体")
+    click_design(hwnd, 1045, 56)
+    source, rendered = copy_pane(450), copy_pane(850)
+    check(selected(1045) and "# Current" in source and "Current" in rendered and "# Current" not in rendered,
+          "双栏左侧显示源码，右侧显示渲染结果")
+    click_design(hwnd, 977, 56)
+    check(selected(977) and "Original" in copy_pane(450) and "Current" in copy_pane(850),
+          "重新切回 Git 左右对比保留两个版本")
+
+
+def check_project_drop(hwnd, pid, fixture):
+    folder = os.path.join(fixture["root"], "file-views", "新增项目 目录")
+    with_git = prepare_file_views(folder)
     prefs = os.path.join(fixture["data_dir"], "projects.json")
     before = read_json(prefs)
-    click_design(hwnd, 30, 160)
+    click_design(hwnd, 30, 112)
     click_design(hwnd, 150, 108)
     click_design(hwnd, 510, 620)
     type_text(hwnd, "draft-beta")
@@ -2199,16 +2334,18 @@ def check_project_drop(hwnd, pid, fixture):
     saved = read_json(prefs)
     check(user32.IsWindowEnabled(hwnd) and saved["current"] == folder and saved["paths"] == [folder],
           "确认后进入新项目，路径去重且忽略一起拖入的普通文件")
-    click_design(hwnd, 30, 160)
+    if with_git:
+        check_file_views(hwnd)
+    click_design(hwnd, 30, 112)
     empty = capture_client(hwnd)[0]
     check(color_near(empty, sp(65, 108), LIST_BG, 10) and
           color_near(empty, sp(1020, 716), (237, 237, 237), 10) and
           count_color(empty, rect(1016, 80, 1035, 596), USER_BG, 3) < 5,
           "新项目无会话时不显示其他项目的历史或草稿")
-    click_design(hwnd, 30, 112)
+    click_design(hwnd, 30, 64)
     click_design(hwnd, 220, 56)
     click_design(hwnd, 150, 108)
-    click_design(hwnd, 30, 160)
+    click_design(hwnd, 30, 112)
     restored = capture_client(hwnd)[0]
     check(read_json(prefs)["current"] == fixture["beta"] and
           read_json(prefs)["paths"] == [folder] and
@@ -2289,6 +2426,7 @@ def main():
         SCALE = dpi / 96.0
         print("window: hwnd=%s dpi=%s scale=%.2f" % (hwnd, dpi, SCALE))
 
+        check_startup_size(hwnd)
         check_window_features(hwnd)
         check_initial_chat(hwnd)
         check_chat_interactions(hwnd)
@@ -2301,6 +2439,7 @@ def main():
         wait_for(lambda: proc.poll() is not None,
                  "AgentClient 正常退出", timeout=10.0, interval=0.1)
         hwnd = None
+        check(proc.returncode == 0, "窗口关闭后后台任务正常结束，进程退出码为 0")
         check(runs_are_clean(fixture),
               "退出后临时 runs 目录与 Codex profile 已全部清理")
         leftover = [entry.get("pid", -1) for entry in fake_entries(fixture)
@@ -2324,9 +2463,10 @@ def main():
                     ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                     capture_output=True)
         if fixture is not None:
-            shutil.rmtree(fixture["root"], ignore_errors=True)
-            if os.path.isdir(fixture["root"]):
-                print("WARN: 未能完全清理临时夹具目录：" + fixture["root"])
+            try:
+                remove_fixture(fixture["root"])
+            except OSError as error:
+                print("WARN: 未能完全清理临时夹具目录：" + str(error))
 
     print("PASS: AgentClient 真实 exe 全部验收通过")
     return 0

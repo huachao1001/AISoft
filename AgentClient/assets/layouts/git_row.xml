@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="transparent">
+  <TextView id="name" x="15" y="1" width="202" height="20" textSize="13" ellipsis="true"/>
+  <TextView id="path" x="15" y="20" width="207" height="17" textSize="11" ellipsis="true" foreground="#596274"/>
+  <TextView id="kind" x="226" y="8" width="24" height="24" textSize="13"/>
+</FrameLayout>

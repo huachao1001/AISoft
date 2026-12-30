@@ -1233,7 +1233,7 @@ bool assignOptionalColor(const Value& value, Color* out) {
   return true;
 }
 
-bool parseCustomFormat(const Value& item, CustomFormat* out) {
+bool parseCustomFormat(const Value& item, CustomFormat* out, bool matchText = true) {
   if (out == nullptr || !item.isDict()) return false;
   CustomFormat rule;
   const Value::List& keys = item.dictKeys();
@@ -1322,8 +1322,8 @@ bool parseCustomFormat(const Value& item, CustomFormat* out) {
       }
     }
   }
-  if (rule.pattern.empty()) return false;
-  if (!rule.regex.compile(rule.pattern, rule.ignoreCase)) return false;
+  if (matchText && (rule.pattern.empty() ||
+                    !rule.regex.compile(rule.pattern, rule.ignoreCase))) return false;
   if (rule.hasEndRegex &&
       !rule.endRegex.compile(rule.endPattern, rule.ignoreCase)) {
     return false;
@@ -1818,7 +1818,7 @@ struct MarkdownPreview::Impl {
     Color stroke = kNoColor;
   };
 
-  enum class Drag { none, select, vThumb };
+  enum class Drag { none, select, action, vThumb };
 
   struct TableBox {
     Rect rect;
@@ -1862,6 +1862,7 @@ struct MarkdownPreview::Impl {
   ScrollBarStyle scrollStyle;
   ScrollBarState scrollBar;
   MarkdownStyle style;
+  std::vector<std::pair<CustomFormat, std::string>> formatted;
   mutable InlineContext inlineContext;
   bool customStyle = false;
   // 代码块高亮直接复用 CodeEditor 的语言配置与分词引擎；实例不挂到视图树。
@@ -2559,7 +2560,8 @@ struct MarkdownPreview::Impl {
   int layoutCustomBlock(const CustomFormat& rule,
                         const std::vector<std::string>& content,
                         int sourceLine, int x, int top, int maxW,
-                        int bodyFont, int bodyH) const {
+                        int bodyFont, int bodyH,
+                        const std::string* document = nullptr) const {
     const int padX = px(rule.padX);
     const int padY = px(rule.padY);
     const int limit = std::max(1, maxW * rule.maxWidthPercent / 100);
@@ -2582,7 +2584,7 @@ struct MarkdownPreview::Impl {
       }
       // 引用定义只在所在的子文档生效，图片缓存仍由整个预览复用。
       auto references = std::move(inlineContext.references);
-      y = layoutDocument(fragment, innerX, y, innerW, sourceLine, false);
+      y = layoutDocument(document ? *document : fragment, innerX, y, innerW, sourceLine, false);
       inlineContext.references = std::move(references);
     } else {
       const int bFont = rule.fontSize > 0
@@ -2713,8 +2715,29 @@ struct MarkdownPreview::Impl {
     contentHeightPx = 0;
 
     const int maxW = std::max(40, widthPx - 2 * layoutPadX);
-    const int y = layoutDocument(normalizeNewlines(owner->text), layoutPadX,
-                                 layoutPadY, maxW, 0, true);
+    int y = layoutPadY;
+    if (formatted.empty()) {
+      y = layoutDocument(normalizeNewlines(owner->text), layoutPadX, y, maxW, 0, true);
+    } else {
+      int sourceLine = 0;
+      const int font = style.bodyFontSize > 0 ? std::max(1, px(style.bodyFontSize))
+                                              : layoutFontPx;
+      const int height = font != layoutFontPx && owner->lineHeight <= 0
+          ? std::max(1, static_cast<int>(font * 1.5f + 0.5f)) : layoutLinePx;
+      for (const auto& item : formatted) {
+        const auto& rule = item.first;
+        if (y > layoutPadY) y += px(rule.marginTop);
+        // Markdown 子文档直接交给原解析器，避免先拆行再拼回去。
+        if (rule.blockMarkdown) {
+          y = layoutCustomBlock(rule, {}, sourceLine, layoutPadX, y, maxW,
+                                font, height, &item.second);
+        } else {
+          y = layoutCustomBlock(rule, splitLines(item.second), sourceLine,
+                                layoutPadX, y, maxW, font, height);
+        }
+        sourceLine += 1 + static_cast<int>(std::count(item.second.begin(), item.second.end(), '\n'));
+      }
+    }
     contentHeightPx = y + layoutPadY;
     std::size_t pos = 0;
     for (std::size_t k = 0; k < lines.size(); ++k) {
@@ -3912,6 +3935,35 @@ Size MarkdownPreview::measureSelf(const Size& available) {
 
 void MarkdownPreview::drawSelf(Canvas& canvas) { impl_->draw(canvas); }
 
+void MarkdownPreview::activateLink(const std::string& url) {
+  if (onLink) onLink(Value(url));
+  else native::openExternalUrl(url);
+}
+
+void MarkdownPreview::setFormattedBlocks(std::vector<FormattedBlock> blocks) {
+  impl_->formatted.clear();
+  impl_->formatted.reserve(blocks.size());
+  for (auto& item : blocks) {
+    CustomFormat format;
+    if (parseCustomFormat(item.format, &format, false)) {
+      if (item.body.find('\r') != std::string::npos) item.body = normalizeNewlines(item.body);
+      impl_->formatted.emplace_back(std::move(format), std::move(item.body));
+    }
+  }
+  text.clear();
+  resetDocument();
+}
+
+void MarkdownPreview::resetDocument() {
+  impl_->inlineContext.images.clear();
+  impl_->selAnchor = impl_->selCaret = 0;
+  impl_->hasSelection = impl_->selecting = false;
+  impl_->drag = Impl::Drag::none;
+  impl_->scrollPx = 0;
+  impl_->markDirty();
+  invalidateSelf();
+}
+
 bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
   if (name == "image_sources") {
     if (!value.isDict() && !value.isNone()) return false;
@@ -3922,17 +3974,10 @@ bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
   }
   if (name == "text") {
     const std::string next = normalizeNewlines(value.toString());
-    if (next == text) return true;
+    if (next == text && impl_->formatted.empty()) return true;
     text = next;
-    impl_->inlineContext.images.clear();
-    impl_->selAnchor = 0;
-    impl_->selCaret = 0;
-    impl_->hasSelection = false;
-    impl_->selecting = false;
-    impl_->drag = Impl::Drag::none;
-    impl_->scrollPx = 0;
-    impl_->markDirty();
-    invalidateSelf();
+    impl_->formatted.clear();
+    resetDocument();
     return true;
   }
   if (name == "line_height") {
@@ -4173,10 +4218,11 @@ bool MarkdownPreview::dispatchMouseDown(int windowX, int windowY) {
   if (!selectable) return false;
   impl_->ensureLayout();
   impl_->pressLink = impl_->linkAt(lx, ly);
-  const std::size_t offset = impl_->hitTestOffset(lx, ly);
+  // 点击型链接在按下时就跳过选区跟踪，微小移动仍可在同一链接上松开触发。
+  impl_->selecting = impl_->pressLink.empty() || canSelectLinkText(impl_->pressLink);
+  impl_->drag = impl_->selecting ? Impl::Drag::select : Impl::Drag::action;
+  const std::size_t offset = impl_->selecting ? impl_->hitTestOffset(lx, ly) : 0;
   pressed = true;
-  impl_->drag = Impl::Drag::select;
-  impl_->selecting = true;
   impl_->selAnchor = offset;
   impl_->selCaret = offset;
   impl_->hasSelection = false;
@@ -4188,8 +4234,9 @@ bool MarkdownPreview::dispatchMouseUp(int windowX, int windowY) {
   const bool active = impl_->selecting || pressed ||
                       impl_->drag != Impl::Drag::none;
   if (!active) return false;
-  const bool wasLinkClick =
-      !impl_->pressLink.empty() && impl_->drag == Impl::Drag::select;
+  const bool wasLinkClick = !impl_->pressLink.empty() &&
+      (impl_->drag == Impl::Drag::action ||
+       (impl_->drag == Impl::Drag::select && impl_->selAnchor == impl_->selCaret));
   const std::string pressedLink = impl_->pressLink;
   impl_->pressLink.clear();
   impl_->selecting = false;
@@ -4197,17 +4244,13 @@ bool MarkdownPreview::dispatchMouseUp(int windowX, int windowY) {
   impl_->drag = Impl::Drag::none;
   impl_->dragGrab = 0;
   if (impl_->selAnchor == impl_->selCaret) impl_->hasSelection = false;
-  if (wasLinkClick && impl_->selAnchor == impl_->selCaret) {
+  if (wasLinkClick) {
     const Rect abs = absoluteBounds();
     const int lx = windowX - abs.left;
     const int ly = windowY - abs.top;
     const std::string upLink = impl_->linkAt(lx, ly);
     if (!upLink.empty() && upLink == pressedLink) {
-      if (onLink) {
-        onLink(Value(upLink));
-      } else {
-        native::openExternalUrl(upLink);
-      }
+      activateLink(upLink);
     }
   }
   invalidateSelf();
@@ -4265,7 +4308,8 @@ bool MarkdownPreview::dispatchDoubleClick(int windowX, int windowY) {
   if (!abs.contains(windowX, windowY)) return false;
   const int lx = windowX - abs.left;
   const int ly = windowY - abs.top;
-  impl_->ensureLayout();
+  const auto link = impl_->linkAt(lx, ly);
+  if (!link.empty() && !canSelectLinkText(link)) return true;
   const std::size_t offset = impl_->hitTestOffset(lx, ly);
   std::size_t start = offset;
   std::size_t end = offset;

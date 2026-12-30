@@ -1661,7 +1661,25 @@ win.set_content(d)
 win.layout()
 l = d.left
 r = d.right
+win.fit_work_area = True
+status = ui.git_status(WORKDIR)
+entries = {}
+for row in status:
+    entries[row[1]] = row[0]
+print("git_status:" + str(win.fit_work_area and entries["示例 (A) [1].py"] == "MM"
+      and entries["delete.md"] == " D" and entries["new file"] == "??"
+      and entries["改名 空格.txt"] == "R " and entries["cache.log"] == "!!"
+      and "old name.txt" not in entries and "outside.txt" not in entries))
+staged = ui.git_file_diff(PATH, 8388608, HEAD_BLOB, INDEX_BLOB)
+working = ui.git_file_diff(PATH, 8388608, INDEX_BLOB, None)
 data = ui.git_file_diff(PATH, 8388608)
+print("git_blobs:" + str(staged[0] == data[0] and staged[1].decode("utf-8") == "index only\n"
+      and working[0] == staged[1] and working[1] == data[1]
+      and "@@ -" in staged[2] and "@@ -" in working[2]
+      and ui.git_file_diff(PATH, 8388608, "", INDEX_BLOB)[0] == b""
+      and ui.git_file_diff(PATH, 8388608, HEAD_BLOB, "")[1] == b""
+      and ui.git_file_diff(PATH, 8388608, "HEAD", INDEX_BLOB) is None
+      and ui.git_file_diff(PATH, 3, "", INDEX_BLOB) is None))
 d.set_texts(data[0].decode("utf-8"), data[1].decode("utf-8"), data[2])
 d.font_size = 16
 print("git_ranges:" + str(d.removed_lines == 1 and d.added_lines == 3
@@ -1706,6 +1724,8 @@ def check_git_diff(pcc, scratch, build_dir, lib_dir):
     path.write_bytes(base.encode())
     deleted = work / 'delete.md'
     deleted.write_bytes(b'old\nmore\n')
+    (work / 'old name.txt').write_bytes(b'rename\n')
+    (work / '.gitignore').write_bytes(b'cache.log\n')
     git('add', '.')
     git('commit', '-m', 'fixture')
     path.write_bytes(b'index only\n')
@@ -1713,18 +1733,26 @@ def check_git_diff(pcc, scratch, build_dir, lib_dir):
     git('add', '.')
     path.write_bytes(src.encode())
     deleted.unlink()
+    git('mv', str(work / 'old name.txt'), str(work / '改名 空格.txt'))
+    (work / 'cache.log').write_bytes(b'ignored')
+    (Path(repo) / 'outside.txt').write_bytes(b'outside')
     new = work / 'new file'
     new.write_bytes(b'one\ntwo\n')
 
     def literal(x):
         return '"' + x.as_posix() + '"'
 
-    script = GIT_DIFF_TEST.replace('PATH', literal(path)).replace(
-        'DELETED', literal(deleted)).replace('NEW', literal(new))
+    def blob(prefix):
+        name = prefix + path.relative_to(repo).as_posix()
+        return repr(subprocess.check_output(['git', '-C', repo, 'rev-parse', name]).decode().strip())
+
+    script = GIT_DIFF_TEST.replace('HEAD_BLOB', blob('HEAD:')).replace('INDEX_BLOB', blob(':'))
+    script = script.replace('PATH', literal(path)).replace(
+        'DELETED', literal(deleted)).replace('NEW', literal(new)).replace('WORKDIR', literal(work))
     libtest.check_case(
         pcc, scratch, 'Git 文件：HEAD 与工作区、未跟踪、删除、错误恢复',
         'git_file_diff', script,
-        'git_ranges:True\ngit_load:True\ndiff_info:1|3\ngit_files:True\nalign:True\n'
+        'git_status:True\ngit_blobs:True\ngit_ranges:True\ngit_load:True\ndiff_info:1|3\ngit_files:True\nalign:True\n'
         'diff_scroll:True\ndiff_free:True\ndiff_link:True\n'
         'missing:True\ndeleted:True\nadded:True\n',
         build_dir, lib_dir)

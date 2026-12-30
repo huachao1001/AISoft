@@ -45,12 +45,46 @@ class BrowseMixin:
         """把包内一个文件解到预览目录并用默认程序打开。"""
         import src.archive.mirror as mirror_module
 
-        # 包内真实路径（界面显示的是剥掉公共顶层之后的）。
-        inner = self.top_prefix + item["path"]
-        real_index = -1
+        # 包内真实路径（界面显示的是剥掉公共顶层之后的）。行里的 path 只是
+        # **当前目录内的相对名**，在子目录里双击时必须先拼上 current_dir，
+        # 否则查不到条目——症状是双击任何子目录里的文件都提示「找不到这一项」。
+        relative = util.archive_join_dir(self.current_dir, item["path"])
+        inner = self.top_prefix + relative
+
+        # 新增条目（镜像里只记了 source）：直接交给系统程序打开源文件。
+        current_index = -1
         i = 0
         while i < len(self.raw_entries):
             if self.raw_entries[i]["path"] == inner:
+                current_index = i
+                break
+            i = i + 1
+        if current_index >= 0:
+            source = self.raw_entries[current_index].get("source", "")
+            if source != "":
+                if not os.path.exists(source):
+                    self.set_status("源文件已经不存在：" + source)
+                    return
+                if not self.open_with_enabled:
+                    self.set_status("已解压 " + item["display"])
+                    return
+                import os.filedialog as filedialog
+                if filedialog.open_with(source):
+                    self.set_status("已打开 " + item["display"])
+                else:
+                    self.set_status("没有程序能打开 " + item["display"])
+                return
+
+        # 从内核取条目要按原始条目表的下标：删除过条目之后 raw_entries 的
+        # 行号已经与内核里的下标错位，直接拿它会把别的条目解出来。
+        original = self.raw_entries
+        if self.mirror is not None:
+            original = self.mirror.original
+        real_index = -1
+        i = 0
+        while i < len(original):
+            path = original[i]["path"]
+            if path == inner or path == inner + "/":
                 real_index = i
                 break
             i = i + 1

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="#FFFFFF">
+  <TextView id="question" x="20" y="14" width="507" height="28" textSize="15" foreground="#19191A" ellipsis="true"/>
+  <TextView id="repo" x="20" y="44" width="507" height="21" textSize="12" foreground="#505C70" ellipsis="true"/>
+  <ListView id="entries" x="20" y="76" width="508" height="176" background="#F4F6FA"
+            border_width="0" row_height="29" pad_x="10" font_size="13" border_radius="6"/>
+  <Button id="cancel" x="308" y="268" width="98" height="32" style="flat" text="取消" font_size="13"
+          foreground="#34363A" background="#EDEEF0" hover_background="#E1E3E7" border_width="0" border_radius="5"/>
+  <Button id="confirm" x="416" y="268" width="112" height="32" style="flat" text="确认" font_size="13"
+          foreground="#FFFFFF" background="#2673E5" hover_background="#1F63C8" border_width="0" border_radius="5"/>
+</FrameLayout>

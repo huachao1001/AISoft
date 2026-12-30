@@ -276,10 +276,13 @@ void destroyPlatformIcon(void* icon);
 bool readSelfImage(std::vector<std::uint8_t>* out);
 // 读取磁盘文本文件（UTF-8），供语言配置等外部数据使用。
 bool readTextFile(const std::string& path, std::string* out);
+// 获取仓库子目录前缀及按 NUL 分隔的 Git 短状态，调用方按原始路径解析。
+bool gitStatus(const std::string& path, std::string* prefix, std::string* records);
 // 以 HEAD 为基准读取工作区文件与零上下文的差异区段。失败时给出可显示的原因。
 bool gitFileDiff(const std::string& path, std::string* before, std::string* after,
                  std::string* patch, std::string* error,
-                 std::size_t limit = 64u * 1024 * 1024);
+                 std::size_t limit = 64u * 1024 * 1024,
+                 const std::string* baseBlob = nullptr, const std::string* nextBlob = nullptr);
 
 }  // namespace native
 }  // namespace ui

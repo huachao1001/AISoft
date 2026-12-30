@@ -254,6 +254,32 @@ def main():
     # 预览不该把包标记成「已修改」——否则点一次导出会莫名多出一个包。
     check("preview not dirty", app.mirror is None or not app.mirror.dirty, True)
 
+    # ── 子目录里的文件：路径必须拼上 current_dir ──
+    #
+    # 行里的 path 只是当前目录内的相对名。漏拼 current_dir 时根目录能打开、
+    # 一进子目录就提示「找不到这一项在包里的位置」。
+    print("── 子目录里双击文件（真实事件）──")
+    app.navigate("docs")
+    app.win.layout()
+    guide_row = row_index_of_rows(app, "guide.md")
+    check("guide row exists", guide_row >= 0, True)
+    area = app.list.bounds
+    rh = app.list.row_height
+    gx = area[0] + 40
+    gy = area[1] + guide_row * rh + rh // 2
+    app.win.mouse_down(gx, gy)
+    app.win.mouse_up(gx, gy)
+    app.win.double_click(gx, gy)
+    check("guide stays in docs", app.current_dir, "docs")
+    guide_disk = os.path.join(
+        preview, (app.top_prefix + "docs/guide.md").replace("/", "\\"))
+    check("guide extracted", os.path.isfile(guide_disk), True)
+    if os.path.isfile(guide_disk):
+        handle = open(guide_disk, "r")
+        guide_body = handle.read()
+        handle.close()
+        check("guide content", guide_body.find("guide") >= 0, True)
+
     print("── 关闭 ──")
     app.close_archive()
     check("archive closed", app.archive, None)
