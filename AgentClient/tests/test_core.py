@@ -1973,6 +1973,9 @@ class MainLogicTests(unittest.TestCase):
                 self.assertEqual(data, ["file", 3, "text", "new", "old", diff[2]])
                 app_main._read_file_worker(path, 4, "text", True, 9000000)
                 git.assert_called_once_with(path, app_main.MAX_TEXT_PREVIEW)
+            with patch.object(app_main.ui, "git_file_diff", return_value=[b"", b"new", ""], create=True):
+                data = app_main._read_file_worker(path, 5, "text", True, 100, "U")
+                self.assertEqual(data, ["file", 5, "text", "new", "", ""])
 
     def test_sanitize_editor_text_for_clipboard_safe_binary(self):
         raw = "A\x00B\x01C\n\tD\x7fE\x85F"
@@ -2216,7 +2219,7 @@ class ChatPreviewTests(unittest.TestCase):
         link = next(url for url in self.app.activity_links if "/command/" in url)
         _click(self.app, link, "command_expanded")
         fence = chr(96) * 3
-        self.assertIn("\n" + fence + "\n" + command + "\n" + fence + "\n",
+        self.assertIn("\n" + fence + "powershell\n" + command + "\n" + fence + "\n",
                       self.view.text)
 
     def test_links_and_activity_files_use_default_opener(self):

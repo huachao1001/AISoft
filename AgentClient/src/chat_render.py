@@ -3,9 +3,10 @@
 import os
 import fs
 import ui
+import agentui
 import src.codex_data as codex_data
 from src.common import *
-from src.common import _elapsed_text, _truncate_text
+from src.common import _elapsed_text, _truncate_text, _text_width
 
 
 def _has_activity(steps):
@@ -19,8 +20,7 @@ def _activity_icon(kind):
     return "![ ](icon:" + kind + ")"
 
 def _activity_arrow(expanded):
-    # 折叠箭头使用同一套 SVG 资源。alt 文本保留可复制的尖括号，
-    # 预览组件会把图片作为最后一个操作链接贴到行尾。
+    # 折叠箭头使用同一套 SVG 资源，alt 文本保留可复制的尖括号。
     return "![⌄](icon:down)" if expanded else "![›](icon:right)"
 
 def _activity_header(title, icon, target, url, links):
@@ -42,22 +42,51 @@ def _group_type(kind):
         return "operation"
     return kind
 
-def _entry(kind, text, width, target=""):
-    # 为图标和缩进留出空间，路径太长时缩略，避免两端对齐把命令拆成疏松的两行。
-    remaining = width - 76
-    for i in range(min(161, len(text))):
-        char = text[i]
-        if char > "~":
-            remaining -= 14
-        elif char in " iIlrtf.,:;/\\-":
-            remaining -= 5
-        elif char in "mwMW@":
-            remaining -= 12
+def _measure_text(text, size, dpi):
+    try:
+        pixel = int(size * dpi / 96)
+        if pixel < 1:
+            pixel = 1
+        width = agentui.measure_text(text, pixel, False, False, False,
+                                     "Microsoft YaHei UI")
+        if dpi != 96:
+            return width * 96.0 / dpi
+        return width
+    except Exception:
+        return _text_width(text, size)
+
+def _px_design(value, dpi):
+    return int(value * dpi / 96) * 96.0 / dpi
+
+def _entry_available(width, reserve, dpi):
+    # entry 块左右各 7px 内边距，图标 14px，图标后两个空格。
+    available = (width - 2 * _px_design(7, dpi) - _px_design(14, dpi) -
+                 _measure_text("  ", 13, dpi) - reserve)
+    return max(1, available)
+
+def _fit_text(text, limit, dpi):
+    if len(text) > 2000:
+        text = text[:2000]
+    if _measure_text(text, 13, dpi) <= limit:
+        return text
+    ellipsis = "…"
+    available = limit - _measure_text(ellipsis, 13, dpi)
+    if available <= 0:
+        return ellipsis
+    low = 0
+    high = len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _measure_text(text[:mid], 13, dpi) <= available:
+            low = mid
         else:
-            remaining -= 8
-        if remaining < 0 or i == 160:
-            text = text[:i] + "…"
-            break
+            high = mid - 1
+    if low <= 0:
+        return ellipsis
+    return text[:low] + ellipsis
+
+def _entry(kind, text, width, target="", reserve=0, dpi=96):
+    text = _fit_text(text, _entry_available(width, reserve, dpi), dpi)
     value = _trace_literal(text, False)
     if target != "":
         if kind == "tool":
@@ -65,28 +94,66 @@ def _entry(kind, text, width, target=""):
         value = "[" + value + "](" + target + ")"
     return "![ ](entry:" + kind + ")  " + value
 
-def _command_entry(step, prefix, width, url, links, include_body=True):
+def _arrow_reserve(dpi):
+    return _measure_text(" ", 13, dpi) + _px_design(14, dpi)
+
+def _command_entry(step, prefix, width, url, links, include_body=True, dpi=96):
     command = step["label"]
     # 折叠标题把多行脚本压成单行并尽量填满可用宽度。展开后仍使用原始脚本。
     preview = codex_data.collapse_text(command, 0)
-    compact_entry = _entry("command", prefix + preview, width - 24)
-    if "\n" not in command and not compact_entry.endswith("…"):
-        return compact_entry
-    entry = _entry("command", prefix + preview, width - 24, url)
+    label = prefix + preview
+    if "\n" not in command and _measure_text(label, 13, dpi) <= _entry_available(width, 0, dpi):
+        return _entry("command", label, width, "", 0, dpi)
+    entry = _entry("command", label, width, url, _arrow_reserve(dpi), dpi)
     links[url] = step
     arrow = _activity_arrow(step.get("command_expanded", False))
-    # 命令行与工具行使用同一个箭头交互。整行文字和右侧箭头都指向同一
-    # 个活动链接，避免出现“展开/折叠”文字挤在命令预览后面。
-    entry += "\n[" + arrow + "](" + url + ")"
+    # 箭头紧随命令行，文字和箭头指向同一个活动链接。
+    entry += " [" + arrow + "](" + url + ")"
     if not step.get("command_expanded", False):
         return entry
-    return entry + (_literal_block(command) if include_body else "")
+    return entry + (_literal_block(command, _script_language(command, "command")) if include_body else "")
 
-def _literal_block(value):
+def _script_language(text, kind="command"):
+    value = str(text)
+    lower = value.lower()
+    if lower.find("#!/usr/bin/env python") == 0 or lower.find("#!/usr/bin/python") == 0:
+        return "python"
+    if lower.find("#!/bin/bash") == 0 or lower.find("#!/bin/sh") == 0 or lower.find("#!/usr/bin/env bash") == 0:
+        return "shell"
+    if lower.find("#!/usr/bin/env pwsh") == 0 or lower.find("#!/usr/bin/pwsh") == 0:
+        return "powershell"
+    if kind == "script":
+        if lower.find("def ") >= 0 or lower.find("import ") >= 0 or lower.find("from ") >= 0 or lower.find("print(") >= 0:
+            return "python"
+        if lower.find("function ") >= 0 or lower.find("const ") >= 0 or lower.find("let ") >= 0 or lower.find("=>") >= 0 or lower.find("console.log") >= 0 or lower.find("require(") >= 0:
+            return "javascript"
+    markers = ["$env:", "$outputencoding", "$true", "$false", "$null", "$_",
+               "get-content", "get-childitem", "select-object", "where-object",
+               "foreach-object", "write-output", "set-content", "get-item",
+               "literalpath", "select-string", "get-filehash", "get-location",
+               "new-object", "invoke-webrequest", "convertto-json",
+               "convertfrom-json", "powershell", "pwsh", "start-process",
+               "stop-process", "test-path", "remove-item", "copy-item",
+               "move-item", "new-item"]
+    for marker in markers:
+        if marker in lower:
+            return "powershell"
+    if kind == "command":
+        if lower.find("@echo") == 0 or "%1" in lower or "%~dp0" in lower or lower.find("cmd /c") == 0 or lower.find("cmd.exe") == 0:
+            return "batch"
+        if lower.find("bash ") == 0 or lower.find("sh ") == 0 or lower.find("zsh ") == 0:
+            return "shell"
+        if "|" in value or ";" in value or "$" in value:
+            return "powershell"
+    elif kind == "script" and ("|" in value or ";" in value or "$" in value):
+        return "powershell"
+    return ""
+
+def _literal_block(value, language=""):
     fence = "```"
     while fence in value:
         fence += "`"
-    return "\n\n" + fence + "\n" + value + "\n" + fence + "\n"
+    return "\n\n" + fence + language + "\n" + value + "\n" + fence + "\n"
 
 def _tool_name(step):
     server = step.get("server", "")
@@ -109,17 +176,18 @@ def _tool_body(step, url, links):
             title += "  [" + ("收起全文" if full else "显示全文") + "](" + target + ")"
             if not full:
                 value = "\n".join(value[:1600].split("\n")[:16]) + "\n…"
-        body += "\n\n> " + title + _literal_block(value)
+        language = _script_language(value, "script") if key == "script" else ""
+        body += "\n\n> " + title + _literal_block(value, language)
     return body
 
-def _tool_entry(step, prefix, width, url, links, include_body=True):
+def _tool_entry(step, prefix, width, url, links, include_body=True, dpi=96):
     label = prefix + _tool_name(step)
     if not (step.get("script") or step.get("query") or step.get("output")):
-        return _entry("tool", label, width)
+        return _entry("tool", label, width, "", 0, dpi)
     links[url] = step
     opened = step.get("tool_expanded", False)
     arrow = _activity_arrow(opened)
-    entry = _entry("tool", label, width - 24, url) + "\n[" + arrow + "](" + url + ")"
+    entry = _entry("tool", label, width, url, _arrow_reserve(dpi), dpi) + " [" + arrow + "](" + url + ")"
     if not opened:
         return entry
     return entry + (_tool_body(step, url, links) if include_body else "")
@@ -129,7 +197,7 @@ def _thumbnail(images, kind, name, source):
     images[alias] = source
     return "[![" + name + "](" + alias + ")](" + alias + ")"
 
-def _group_parts(parts, steps, url, links, images, width):
+def _group_parts(parts, steps, url, links, images, width, dpi=96):
     counts = {}
     files = []
     details = []
@@ -145,7 +213,7 @@ def _group_parts(parts, steps, url, links, images, width):
                     if expanded:
                         target = url + "/file/" + str(len(files))
                         links[target] = {"kind": "file", "path": path}
-                        details.append(_entry(kind, path, width, target))
+                        details.append(("entry", _entry(kind, path, width, target, 0, dpi)))
             continue
         key = "tool:" + step.get("server", "") if kind == "tool" else kind
         counts[key] = counts.get(key, 0) + 1
@@ -169,21 +237,21 @@ def _group_parts(parts, steps, url, links, images, width):
             if kind == "command":
                 target = url + "/command/" + str(detail_index)
                 detail_index += 1
-                details.append(_command_entry(step, prefix, width, target, links,
-                                              False))
+                details.append(("entry", _command_entry(step, prefix, width, target, links,
+                                                        False, dpi)))
                 if step.get("command_expanded", False):
-                    # 展开内容紧跟对应的命令行，不能等所有操作行收集完后
-                    # 再统一追加到操作组末尾。
-                    details.append(_literal_block(step.get("label", "")))
+                    # 展开内容紧跟对应的命令行；块级角色才能把围栏代码渲染成代码块。
+                    label = step.get("label", "")
+                    details.append(("entries", _literal_block(label, _script_language(label, "command"))))
             elif kind == "tool":
                 target = url + "/tool/" + str(detail_index)
                 detail_index += 1
-                details.append(_tool_entry(step, prefix, width, target, links,
-                                           False))
+                details.append(("entry", _tool_entry(step, prefix, width, target, links,
+                                                     False, dpi)))
                 if step.get("tool_expanded", False):
-                    details.append(_tool_body(step, target, links))
+                    details.append(("entries", _tool_body(step, target, links)))
             else:
-                details.append(_entry(kind, prefix + label, width))
+                details.append(("entry", _entry(kind, prefix + label, width, "", 0, dpi)))
 
     title = []
     icon = steps[0]["kind"]
@@ -218,10 +286,10 @@ def _group_parts(parts, steps, url, links, images, width):
             break
     parts.append(_activity_header("  ".join(title), icon, target, url, links))
     if len(thumbnails) > 0:
-        details.append("  ".join(thumbnails))
+        details.append(("entry", "  ".join(thumbnails)))
     if len(details) > 0:
-        for detail in details:
-            parts.append(["entry", detail])
+        for role, detail in details:
+            parts.append([role, detail])
 
 def _all_same_tool(steps, name):
     for step in steps:
@@ -229,7 +297,7 @@ def _all_same_tool(steps, name):
             return False
     return True
 
-def _activity_parts(parts, activity, links, running, url, images, width):
+def _activity_parts(parts, activity, links, running, url, images, width, dpi=96):
     steps = activity.get("steps", [])
     ms = activity.get("duration_ms", None)
     title = "正在思考" if running else "思考过程"
@@ -275,7 +343,7 @@ def _activity_parts(parts, activity, links, running, url, images, width):
                 parts.append(["trace", "已选择 " + _trace_literal(step.get("text", ""))])
 
     # 上下文压缩是会话中的可见状态。实时 item/started 会标记 active，历史
-    # compact 事件则显示完成态，和 ChatGPT 的灰色状态胶囊保持一致。
+    # compact 事件则显示完成态，按普通活动行对齐展示。
     for step in steps:
         if step.get("kind") != "compact":
             continue
@@ -297,7 +365,7 @@ def _activity_parts(parts, activity, links, running, url, images, width):
             i += 1
         elif kind == "image":
             if not gallery_rendered and gallery:
-                _group_parts(parts, gallery, url + "/images", links, images, width)
+                _group_parts(parts, gallery, url + "/images", links, images, width, dpi)
                 gallery_rendered = True
             i += 1
         elif kind in operation_kinds:
@@ -306,7 +374,7 @@ def _activity_parts(parts, activity, links, running, url, images, width):
                    steps[j].get("kind", "") in operation_kinds and
                    _group_type(steps[j].get("kind", "")) == _group_type(kind)):
                 j += 1
-            _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width)
+            _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width, dpi)
             i = j
         else:
             i += 1
@@ -326,10 +394,10 @@ def _entry_icons():
     for name in resources:
         picture = ui.icon(resources[name])
         icon_value = {"image": picture, "tint": "#00000000" if name in ["down", "right"] else CHAT_HINT}
-        if name in ["down", "right", "compact"]:
+        if name in ["down", "right"]:
             icon_value["width"] = 14
             icon_value["height"] = 14
-            icon_value["margin_y"] = 3 if name == "compact" else 4
+            icon_value["margin_y"] = 4
         icons["icon:" + name] = icon_value
         if name in ["command", "files", "tool", "search"]:
             icons["entry:" + name] = {"image": picture, "width": 14, "height": 14,
@@ -528,7 +596,7 @@ def _assistant_parts(parts, text, links):
         parts.append(["assistant", tail])
 
 def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
-                run, links, images=None, width=736):
+                run, links, images=None, width=736, dpi=96):
     if images is None:
         images = {}
     items = messages[:]
@@ -562,7 +630,7 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
             parts.append([role, text])
         if role == "user" and "activity" in item:
             _activity_parts(parts, item["activity"], links, item.get("running", False),
-                            "agentclient:activity/" + str(turn), images, width)
+                            "agentclient:activity/" + str(turn), images, width, dpi)
             turn += 1
     if status_text != "":
         parts.append(["status", _truncate_text(status_text, 68)])

@@ -51,7 +51,19 @@ class AgentClientBase(_AgentClientGeometry):
 
         self.surface = self.root.find("surface")
         self.chat_list = self.root.find("chatList")
-        self.file_tree = self.root.find("fileTree")
+        self.file_tree = agentui.file_tree()
+        self.file_tree.background = "transparent"
+        self.file_tree.border_width = 0
+        self.file_tree.min_height = 0
+        self.file_tree.row_height = _px(26)
+        self.file_tree.row_gap = 0
+        self.file_tree.pad_x = _px(8)
+        self.file_tree.indent = _px(6)
+        self.file_tree.font_size = _px(12)
+        self.file_tree.dir_suffix = "/"
+        self.file_tree.toggle_on_press = True
+        self.file_tree.visible = False
+        self.root.add(self.file_tree)
         self.project_info = self.root.find("projectInfo")
         self.project_name = self.root.find("projectName")
         self.project_switch = self.root.find("projectSwitch")
@@ -112,6 +124,7 @@ class AgentClientBase(_AgentClientGeometry):
         self.code_editor.border_width = 0
         # git 修改对比：有未提交改动时自动替换右侧预览。
         self.diff_view = ui.diff_view("", "", "plaintext")
+        self.diff_view.unified = True
         self.diff_view.visible = False
         self.diff_view.background = "transparent"
         self.diff_view.border_width = 0
@@ -261,14 +274,12 @@ class AgentClientBase(_AgentClientGeometry):
         self.chat_list.on_select = self.on_list_select
         self.chat_list.selected = -1
 
-        self.file_tree.row_factory = self.make_file_tree_row
-        self.file_tree.on_bind = self.bind_file_tree_row
         self.file_tree.on_select = self.on_file_tree_select
         self.file_tree.on_expand = self.on_file_tree_expand
         self.file_tree.dir_suffix = "/"
         # 点击目录行即选中并折叠/展开；点击箭头只折叠/展开，符合资源管理器习惯。
         self.file_tree.toggle_on_press = True
-        self.file_tree.items = self.file_model.items
+        self._sync_file_tree()
         self.file_tree.expanded = False
         self.file_tree.visible = False
         self.project_name.text = self.project["name"]
@@ -285,6 +296,7 @@ class AgentClientBase(_AgentClientGeometry):
         self.search_input.on_input = self.on_search_input
         self.composer_input.on_input = self.on_composer_input
         self.composer_input.on_submit = self.on_composer_submit
+        self.composer_input.multiline = True
         self.composer_input.cue = "输入消息，Enter 发送"
         self.nav_chat.on_click = self.on_nav_chat
         self.nav_file.on_click = self.on_nav_file
@@ -517,8 +529,8 @@ class AgentClientBase(_AgentClientGeometry):
         self.search_input.height = _px(26)
         self.search_input.font_size = _px(12)
 
-        self.composer_input.x = _px(self._content_x() + 20)
-        self.composer_input.height = _px(34)
+        self.composer_input.x = _px(self._content_x())
+        self.composer_input.height = _px(113)
         self.composer_input.font_size = _px(14)
 
         self.sidebar_drag.x = 0
@@ -773,9 +785,10 @@ class AgentClientBase(_AgentClientGeometry):
         box_width = min(CHAT_CONTENT_MAX_WIDTH, max(200, input_area - 14))
         self.composer_box_width = box_width
         self.composer_box_x = content_x + (input_area - box_width) // 2
-        self.composer_input.x = _px(self.composer_box_x + 13)
-        self.composer_input.y = _px(height - 155)
-        self.composer_input.width = _px(max(120, box_width - 26))
+        self.composer_input.x = _px(self.composer_box_x)
+        self.composer_input.y = _px(height - 164)
+        self.composer_input.width = _px(max(120, box_width))
+        self.composer_input.height = _px(113)
 
         tool_y = height - 44
         delta = self.composer_box_x - 324
@@ -877,45 +890,21 @@ class AgentClientBase(_AgentClientGeometry):
         self.chat_list.notify()
         self.win.invalidate()
 
-    def make_file_tree_row(self, index):
-        return ui.load("layouts/file_tree_row")
+    def _file_tree_statuses(self):
+        result = []
+        for row in self.file_model.rows:
+            result.append(self.file_model.git_kind(row["path"]))
+        return result
 
-    def bind_file_tree_row(self, view, index, item):
-        node = self.file_model.row(index)
-        if node is None:
-            return
-        kind = self.file_model.git_kind(node["path"])
-        selected = index == self.file_tree.selected
-        color = GIT_TREE_COLORS.get(kind, "#19191A")
-        if selected:
-            view.background = "#DCEBFF"
-            color = "#19191A" if kind == "" else GIT_TREE_COLORS.get(kind, "#19191A")
-        else:
-            view.background = "transparent"
-        label = view.find("treeLabel")
-        if label is not None:
-            label.text = node.get("label", "")
-            label.foreground = color
-        badge = view.find("treeStatus")
-        if badge is not None:
-            badge.visible = kind != "" and kind != "I"
-            badge.text = kind if badge.visible else ""
-            badge.foreground = color
-        icon = view.find("treeIcon")
-        if icon is not None:
-            # 目录不显示文件夹图标：隐藏图标控件，名称紧随折叠箭头，
-            # 左边的尖括号就是目录的图标；文件继续显示矢量文件图标。
-            icon.visible = not node["dir"]
-            icon_name = "icon_file.svg"
-            if not node["dir"]:
-                icon_name = _file_tree_icon(node.get("label", ""))
-            icon.icon = self.icons[icon_name]
-            icon.foreground = color if selected else GIT_TREE_COLORS.get(kind, "#4B4F58")
+    def _sync_file_tree(self):
+        self.file_tree.items = self.file_model.items
+        agentui.set_tree_statuses(self.file_tree, self._file_tree_statuses())
 
     def _refresh_tree_status(self):
         if self.closing or self.nav_mode != "files" or self.tree_busy or not self.file_model.root:
             return
-        task = threading.start("_git_status_worker", self.file_model.root, self.tree_generation)
+        task = threading.start("_git_status_worker", self.file_model.root,
+                               self.tree_generation)
         if task:
             self.tree_busy = True
             self._watch_file_task()
@@ -934,7 +923,7 @@ class AgentClientBase(_AgentClientGeometry):
         if snapshot is None:
             snapshot = [{}, {}, {}]
         if self.file_model.apply_git(snapshot, include_missing=False):
-            self.file_tree.items = self.file_model.items
+            self._sync_file_tree()
             # TreeView 的 items 更新不会保证回收池中的可见行立即重新绑定。
             # Git 状态变更后主动通知，确保文件和目录颜色马上刷新。
             self.file_tree.notify()
@@ -1038,9 +1027,11 @@ class AgentClientBase(_AgentClientGeometry):
         mode = self.file_mode
         if mode == "auto" or mode in node or node.get(mode + "_loading", False):
             return
-        # 小文件直接读取，避免线程池在原生窗口刚切换时出现首个结果延迟。
-        # 大文件仍走后台任务，保持界面不卡顿。
-        if "change" not in node and node.get("size", 0) <= 256 * 1024:
+        git_kind = node.get("git_kind", "")
+        changed = git_kind in ["M", "A", "D", "R", "U", "!"]
+        # 小文件且没有 Git 变更时直接读取，避免线程池在原生窗口刚切换时出现首个结果延迟。
+        # 有变更的文件需要查询 Git 差异，放到后台任务避免阻塞界面。
+        if "change" not in node and not changed and node.get("size", 0) <= 256 * 1024:
             self._apply_file_read_result(
                 _read_file_tree_worker(node["path"], node["generation"], mode,
                                        node["supported"], node["size"]))
@@ -1048,12 +1039,17 @@ class AgentClientBase(_AgentClientGeometry):
         node[mode + "_loading"] = True
         if "change" in node:
             change = node["change"]
-            task = threading.start("_read_change_worker", node["path"], node["generation"],
-                                   change["base"], change["target"], node["size"])
+            task = threading.start("_read_change_worker", node["path"],
+                                   node["generation"], change["base"], change["target"],
+                                   node["size"])
+        elif changed:
+            task = threading.start("_read_file_worker", node["path"],
+                                   node["generation"], mode, node["supported"],
+                                   node["size"], git_kind)
         else:
             task = threading.start(
-                "_read_file_tree_worker", node["path"], node["generation"], mode,
-                node["supported"], node["size"])
+                "_read_file_tree_worker", node["path"], node["generation"],
+                mode, node["supported"], node["size"])
         if not task:
             node[mode + "_loading"] = False
             return
@@ -1107,7 +1103,7 @@ class AgentClientBase(_AgentClientGeometry):
     def on_file_tree_expand(self, index):
         added = self.file_model.expand(index)
         if added > 0:
-            self.file_tree.items = self.file_model.items
+            self._sync_file_tree()
             self.win.layout()
             self.win.invalidate()
 
@@ -1186,7 +1182,8 @@ class AgentClientBase(_AgentClientGeometry):
             return
         self.history_busy = True
         path = self.current_session.get("path", "")
-        task = threading.start("_history_worker", path, self.history_before, self.history_generation)
+        task = threading.start("_history_worker", path,
+                               self.history_before, self.history_generation)
         if not task:
             self.history_busy = False
             self.show_toast("无法读取更早的消息")
@@ -1239,10 +1236,20 @@ class AgentClientBase(_AgentClientGeometry):
         padding = max(_px(18), (w - _px(CHAT_CONTENT_MAX_WIDTH) + 1) // 2)
         self.activity_links = {}
         images = {}
+        dpi = 96
+        try:
+            value = self.win.dpi()
+            if value > 0:
+                dpi = value
+        except Exception:
+            dpi = 96
+        # 按原生布局的实际物理宽度换算回设计值，避免 DPI 取整造成偏差。
+        content_width = ((int(w * dpi / 96) - 2 * int(padding * dpi / 96)) *
+                         96.0 / dpi)
         document = _chat_parts(self.messages, self.pending_text,
                                self.live_items, self.run_status_text,
                                self.run_status_detail, self.active_run,
-                               self.activity_links, images, w - 2 * padding)
+                               self.activity_links, images, content_width, dpi)
         # 原生预览在替换文档时会重置选区和滚动位置。向上翻阅时保留阅读位置。
         scroll = view.scroll
         follow = reset or not self.chat_document or scroll >= view.max_scroll - 1
@@ -1311,7 +1318,7 @@ class AgentClientBase(_AgentClientGeometry):
         if panel_w < 20 or panel_h < 20:
             return
 
-        p.fill_round_rect(60, 32, panel_w, panel_h, 8, CHAT_BG)
+        p.fill_round_rect(60, 32, panel_w, panel_h, 8, PANEL_BG)
 
         list_w = self._sidebar_value()
         if self.nav_mode != "model":
@@ -1372,6 +1379,9 @@ class AgentClientBase(_AgentClientGeometry):
             elif hovered:
                 p.fill_round_rect(x, 41, 30, 30, 6, "#EDF0F5")
             p.draw_image(self.icons["view_" + mode + ".svg"], x + 5, 46, 20, 20, 0)
+            if mode == "diff":
+                p.fill_rect(x + 11, 52, 8, 2, "#F28B82")
+                p.fill_rect(x + 11, 59, 8, 2, "#81C995")
         return buttons[0][1] - 10
 
     def paint_file_tip(self, painter):

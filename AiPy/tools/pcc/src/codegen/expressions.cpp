@@ -300,6 +300,15 @@ bool CodeGen::expr(const Node& node) {
         const auto it = classNames_.find(callee.text);
         if (it != classNames_.end()) {
           const std::size_t total = node.children.size() - 1;
+          bool dynamic = false;
+          for (std::size_t i = 0; i < total; ++i) {
+            const Kind kind = node.children[1 + i]->kind;
+            if (kind == Kind::Keyword || kind == Kind::Starred) dynamic = true;
+          }
+          if (dynamic) {
+            nameRead(callee.text, callee);
+            return callValueArgs(node);
+          }
           if (total != node.argsCount) {
             return failAt(diag::keywordArguments(), node);
           }
@@ -786,11 +795,17 @@ bool CodeGen::call(const Node& node) {
       // 类是 LOAD_GLOBAL + INSTANTIATE，不是 CALL。走错分支的症状是
       // 运行期报「扩展函数 Point 没有链接进来」。
       if (aliasClasses_.count(func.text) != 0) {
-        if (total != node.argsCount) {
-          return failAt(diag::keywordArguments(), node);
+        bool dynamic = false;
+        for (std::size_t i = 0; i < total; ++i) {
+          const Kind kind = node.children[1 + i]->kind;
+          if (kind == Kind::Keyword || kind == Kind::Starred) dynamic = true;
         }
         emit("LOAD_GLOBAL", node);
         emitU16(qualifiedSlot(alias->second));
+        if (dynamic) return callValueArgs(node);
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
         for (std::size_t i = 0; i < total; ++i) {
           if (!expr(*node.children[1 + i])) return false;
         }
@@ -800,16 +815,7 @@ bool CodeGen::call(const Node& node) {
       }
       const int index = rawFunctionIndex(alias->second);
       if (index >= 0) {
-        if (total != node.argsCount) {
-          return failAt(diag::keywordArguments(), node);
-        }
-        for (std::size_t i = 0; i < total; ++i) {
-          if (!expr(*node.children[1 + i])) return false;
-        }
-        emit("CALL", node);
-        emitU16(index);
-        emitU8(static_cast<int>(total));
-        return true;
+        return callScript(node, index);
       }
     }
   }
@@ -958,11 +964,17 @@ bool CodeGen::call(const Node& node) {
         if (name == func.text) isClass = true;
       }
       if (isClass) {
-        if (total != node.argsCount) {
-          return failAt(diag::keywordArguments(), node);
+        bool dynamic = false;
+        for (std::size_t i = 0; i < total; ++i) {
+          const Kind kind = node.children[1 + i]->kind;
+          if (kind == Kind::Keyword || kind == Kind::Starred) dynamic = true;
         }
         emit("LOAD_GLOBAL", node);
         emitU16(qualifiedSlot(qualified));
+        if (dynamic) return callValueArgs(node);
+        if (total != node.argsCount) {
+          return failAt(diag::keywordArguments(), node);
+        }
         for (std::size_t i = 0; i < total; ++i) {
           if (!expr(*node.children[1 + i])) return false;
         }
@@ -972,16 +984,7 @@ bool CodeGen::call(const Node& node) {
       }
       const int index = rawFunctionIndex(qualified);
       if (index >= 0) {
-        if (total != node.argsCount) {
-          return failAt(diag::keywordArguments(), node);
-        }
-        for (std::size_t i = 0; i < total; ++i) {
-          if (!expr(*node.children[1 + i])) return false;
-        }
-        emit("CALL", node);
-        emitU16(index);
-        emitU8(static_cast<int>(total));
-        return true;
+        return callScript(node, index);
       }
     }
     if (!receiverName.empty()) {

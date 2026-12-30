@@ -110,6 +110,133 @@ std::vector<Change> textChanges(const std::string& before, const std::string& af
   return changes;
 }
 
+struct UnifiedRow {
+  int kind = 0;  // 0 上下文，1 新增，2 删除，3 折叠的未修改区段
+  int line = 0;
+  int count = 0;
+  std::string text;
+};
+
+// 单栏差异：删除行在前、新增行在后，过长的未修改区段折叠成一条提示。
+std::vector<UnifiedRow> unifiedRows(const std::string& before,
+                                    const std::string& after,
+                                    const std::vector<Change>& changes) {
+  const auto a = linesOf(before);
+  const auto b = linesOf(after);
+  const int n = static_cast<int>(a.size());
+  const int m = static_cast<int>(b.size());
+  std::vector<UnifiedRow> rows;
+  int i = 0, j = 0;
+  auto addContext = [&](int count) {
+    for (int k = 0; k < count && i < n && j < m; ++k, ++i, ++j) {
+      UnifiedRow row;
+      row.kind = 0;
+      row.line = j + 1;
+      row.text = std::string(b[static_cast<std::size_t>(j)]);
+      rows.push_back(std::move(row));
+    }
+  };
+  for (const auto& h : changes) {
+    addContext(std::min(std::max(0, h.a - i), std::max(0, h.b - j)));
+    while (i < h.a && i < n) {
+      UnifiedRow row;
+      row.kind = 2;
+      row.line = i + 1;
+      row.text = std::string(a[static_cast<std::size_t>(i)]);
+      rows.push_back(std::move(row));
+      ++i;
+    }
+    while (j < h.b && j < m) {
+      UnifiedRow row;
+      row.kind = 1;
+      row.line = j + 1;
+      row.text = std::string(b[static_cast<std::size_t>(j)]);
+      rows.push_back(std::move(row));
+      ++j;
+    }
+    for (int k = 0; k < h.removed && i < n; ++k, ++i) {
+      UnifiedRow row;
+      row.kind = 2;
+      row.line = i + 1;
+      row.text = std::string(a[static_cast<std::size_t>(i)]);
+      rows.push_back(std::move(row));
+    }
+    for (int k = 0; k < h.added && j < m; ++k, ++j) {
+      UnifiedRow row;
+      row.kind = 1;
+      row.line = j + 1;
+      row.text = std::string(b[static_cast<std::size_t>(j)]);
+      rows.push_back(std::move(row));
+    }
+  }
+  while (i < n && j < m) {
+    UnifiedRow row;
+    row.kind = 0;
+    row.line = j + 1;
+    row.text = std::string(b[static_cast<std::size_t>(j)]);
+    rows.push_back(std::move(row));
+    ++i;
+    ++j;
+  }
+  while (i < n) {
+    UnifiedRow row;
+    row.kind = 2;
+    row.line = i + 1;
+    row.text = std::string(a[static_cast<std::size_t>(i)]);
+    rows.push_back(std::move(row));
+    ++i;
+  }
+  while (j < m) {
+    UnifiedRow row;
+    row.kind = 1;
+    row.line = j + 1;
+    row.text = std::string(b[static_cast<std::size_t>(j)]);
+    rows.push_back(std::move(row));
+    ++j;
+  }
+  const int context = 2;
+  std::vector<UnifiedRow> out;
+  std::size_t pos = 0;
+  while (pos < rows.size()) {
+    if (rows[pos].kind != 0) {
+      out.push_back(std::move(rows[pos++]));
+      continue;
+    }
+    std::size_t end = pos;
+    while (end < rows.size() && rows[end].kind == 0) ++end;
+    const int run = static_cast<int>(end - pos);
+    if (run > context * 2 + 1) {
+      for (int k = 0; k < context; ++k) out.push_back(std::move(rows[pos + k]));
+      UnifiedRow bar;
+      bar.kind = 3;
+      bar.count = run - context * 2;
+      out.push_back(std::move(bar));
+      for (int k = run - context; k < run; ++k) out.push_back(std::move(rows[pos + k]));
+    } else {
+      for (std::size_t k = pos; k < end; ++k) out.push_back(std::move(rows[k]));
+    }
+    pos = end;
+  }
+  if (out.empty()) {
+    UnifiedRow row;
+    row.kind = 0;
+    row.line = 1;
+    out.push_back(std::move(row));
+  }
+  // 折叠提示条按两行高度占位，上下各留出间距，避免贴着相邻代码行。
+  std::vector<UnifiedRow> spaced;
+  spaced.reserve(out.size() + 4);
+  for (UnifiedRow& row : out) {
+    spaced.push_back(std::move(row));
+    if (spaced.back().kind == 3) {
+      UnifiedRow spacer;
+      spacer.kind = 4;
+      spaced.push_back(std::move(spacer));
+    }
+  }
+  return spaced;
+}
+
 }  // namespace
 
 struct DiffView::Impl {
@@ -119,6 +246,7 @@ struct DiffView::Impl {
   int beforeCount = 0, afterCount = 0;
   int scroll = 0;
   std::vector<unsigned char> removedFlag, addedFlag;
+  std::vector<UnifiedRow> unifiedRows;
   std::string path, error;
 
   void syncEditors() {
@@ -132,7 +260,10 @@ struct DiffView::Impl {
       editors[i]->setProperty(
           "line_height",
           Value(static_cast<long long>(owner->lineHeight)));
-      editors[i]->setProperty("line_numbers", Value(owner->lineNumbers));
+      editors[i]->setProperty("line_numbers",
+                              Value(!owner->unified && owner->lineNumbers));
+      editors[i]->setProperty("pad_x", Value(static_cast<long long>(
+                                          owner->unified ? 54 : 12)));
       editors[i]->setProperty("highlight", Value(owner->highlight));
       editors[i]->setProperty("highlight_colors", owner->highlightColors);
       editors[i]->setProperty("read_only", Value(true));
@@ -163,12 +294,30 @@ void DiffView::updateDiff(const std::string& patch) {
   const int m = impl_->afterCount = right->lineCount();
   auto changes = gitChanges(patch, n, m);
   if (changes.empty()) changes = textChanges(left->text, right->text);
+  impl_->removed = impl_->added = 0;
+  for (const auto& h : changes) {
+    impl_->removed += h.removed;
+    impl_->added += h.added;
+  }
+  if (unified) {
+    impl_->unifiedRows = unifiedRows(before, after, changes);
+    std::string merged;
+    for (std::size_t k = 0; k < impl_->unifiedRows.size(); ++k) {
+      if (k) merged.push_back('\n');
+      if (impl_->unifiedRows[k].kind != 3) merged += impl_->unifiedRows[k].text;
+    }
+    left->setProperty("text", Value(merged));
+    impl_->scroll = 0;
+    left->scrollTo(0);
+    requestLayout();
+    return;
+  }
+  impl_->unifiedRows.clear();
 
   // 连续删除和新增从同一显示行开始，较短一侧留空，之后的上下文重新对齐。
   std::vector<int> rowsA(n), rowsB(m);
   impl_->removedFlag.clear();
   impl_->addedFlag.clear();
-  impl_->removed = impl_->added = 0;
   int i = 0, j = 0, row = 0;
   for (const auto& h : changes) {
     while (i < h.a) {
@@ -186,8 +335,6 @@ void DiffView::updateDiff(const std::string& patch) {
       rowsB[j++] = row + k;
       impl_->addedFlag[row + k] = 1;
     }
-    impl_->removed += h.removed;
-    impl_->added += h.added;
     row = end;
   }
   while (i < n || j < m) {
@@ -252,9 +399,102 @@ bool DiffView::dispatchWheel(int x, int y, int delta) {
   return true;
 }
 
+int DiffView::headerHeight() const { return unified ? 0 : scale(30); }
+
+bool DiffView::onCollapsedRow(int windowX, int windowY) const {
+  if (!unified) return false;
+  const Rect abs = absoluteBounds();
+  if (!abs.contains(windowX, windowY)) return false;
+  const Rect box = leftPane()->bounds();
+  const int lx = windowX - abs.left;
+  const int ly = windowY - abs.top;
+  if (lx < box.left || lx >= box.right || ly < box.top) return false;
+  const int line = leftPane()->linePixels();
+  if (line <= 0) return false;
+  const int contentY = ly - box.top + leftPane()->scrollPixels();
+  const int index = contentY / line;
+  if (index < 0 || index >= static_cast<int>(impl_->unifiedRows.size())) {
+    return false;
+  }
+  return impl_->unifiedRows[static_cast<std::size_t>(index)].kind == 3 ||
+         impl_->unifiedRows[static_cast<std::size_t>(index)].kind == 4;
+}
+
+bool DiffView::dispatchMouseDown(int windowX, int windowY) {
+  if (onCollapsedRow(windowX, windowY)) return true;
+  return CodeView::dispatchMouseDown(windowX, windowY);
+}
+
+bool DiffView::dispatchMouseUp(int windowX, int windowY) {
+  if (onCollapsedRow(windowX, windowY)) return true;
+  return CodeView::dispatchMouseUp(windowX, windowY);
+}
+
+bool DiffView::dispatchDoubleClick(int windowX, int windowY) {
+  if (onCollapsedRow(windowX, windowY)) return true;
+  return CodeView::dispatchDoubleClick(windowX, windowY);
+}
+
+void DiffView::dispatchMouseMove(int windowX, int windowY) {
+  CodeView::dispatchMouseMove(windowX, windowY);
+}
+
 void DiffView::drawSelf(Canvas& canvas) {
   const Rect area = contentRect();
   if (area.isEmpty()) return;
+  if (unified) {
+    const CodePane& pane = *leftPane();
+    const Rect box = pane.bounds();
+    const int top = box.top;
+    const int line = pane.linePixels();
+    const int scroll = pane.scrollPixels();
+    const int fontPx = std::max(1, scale(12));
+    const int gutter = scale(52);
+    const int sepX = area.left + gutter;
+    for (std::size_t i = 0; i < impl_->unifiedRows.size(); ++i) {
+      const UnifiedRow& row = impl_->unifiedRows[i];
+      const int y = top + static_cast<int>(i) * line - scroll;
+      if (y + line <= area.top || y >= area.bottom) continue;
+      if (row.kind == 1) {
+        canvas.fillRect(Rect{area.left, y, area.right, y + line}, 0xFFE6F4EA);
+        canvas.fillRect(Rect{area.left, y, area.left + std::max(2, scale(4)),
+                             y + line},
+                        0xFF2DA44E);
+      } else if (row.kind == 2) {
+        canvas.fillRect(Rect{area.left, y, area.right, y + line}, 0xFFFBE9EB);
+        canvas.fillRect(Rect{area.left, y, area.left + std::max(2, scale(4)),
+                             y + line},
+                        0xFFCF222E);
+      } else if (row.kind == 3) {
+        const int pad = scale(18);
+        const int barH = scale(32);
+        const int barTop = y + line - barH / 2;
+        const Rect bar{area.left + pad, barTop,
+                       area.right - pad, barTop + barH};
+        canvas.fillRoundRect(bar, scale(5), 0xFFF3F3F3);
+        const std::string label =
+            std::to_string(row.count) + " unmodified lines";
+        canvas.drawRun(label,
+                       Rect{bar.left + scale(7), bar.top, bar.right - scale(7),
+                            bar.bottom},
+                       0xFF666666, std::max(1, scale(13)), false);
+        continue;
+      } else if (row.kind == 4) {
+        continue;
+      }
+      canvas.fillRect(Rect{sepX, y, sepX + std::max(1, scale(1)), y + line},
+                      0xFFE8EAED);
+      const std::string number = std::to_string(row.line);
+      const int w = native::advanceText(number, fontPx, false);
+      const int nx = sepX - scale(10) - w;
+      const Color numberInk = row.kind == 1
+                                  ? 0xFF2DA44E
+                                  : (row.kind == 2 ? 0xFFCF222E : 0xFF6B7280);
+      canvas.drawRun(number, Rect{nx, y, nx + w + scale(4), y + line},
+                     numberInk, fontPx, false);
+    }
+    return;
+  }
   const int top = primaryPane().bounds().top;
   canvas.fillRect(Rect{area.left, area.top, area.right, top}, 0xFFF3F4F6);
   const int pad = scale(12);
@@ -355,6 +595,17 @@ bool DiffView::setProperty(const std::string& name, const Value& value) {
     invalidateSelf();
     return true;
   }
+  if (name == "unified") {
+    const bool next = value.toBool();
+    if (next != unified) {
+      unified = next;
+      setMode(unified ? Mode::Editor : Mode::Split);
+      impl_->syncEditors();
+      updateDiff();
+      invalidateSelf();
+    }
+    return true;
+  }
   return CodeView::setProperty(name, value);
 }
 
@@ -374,6 +625,7 @@ Value DiffView::getProperty(const std::string& name) const {
   }
   if (name == "line_numbers") return Value(lineNumbers);
   if (name == "highlight") return Value(highlight);
+  if (name == "unified") return Value(unified);
   if (name == "highlight_colors") return highlightColors;
   if (name == "removed_lines") {
     return Value(static_cast<long long>(impl_->removed));

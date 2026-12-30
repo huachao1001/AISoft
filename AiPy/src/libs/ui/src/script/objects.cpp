@@ -515,6 +515,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("tail_icon_size"),
     AIPY_UI_PROP("tail_icon_gap"),
     AIPY_UI_PROP("password"),
+    AIPY_UI_PROP("multiline"),
     // ── 看图控件 ──
     //
     // 读写都在 `PhotoView::setProperty/getProperty`：`zoom` / `rotation` /
@@ -625,6 +626,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("after"),
     AIPY_UI_PROP("before_title"),
     AIPY_UI_PROP("after_title"),
+    AIPY_UI_PROP("unified"),
     {"removed_lines",
      [](const Value& self) { return readViewProp(self, "removed_lines"); },
      nullptr},

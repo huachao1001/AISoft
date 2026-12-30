@@ -667,6 +667,11 @@ class View : public std::enable_shared_from_this<View> {
   // 参数是本视图的局部横坐标——窗口知道点击位置，但「光标该落在第几个字」
   // 只有控件自己算得出来。
   virtual void focusAt(int localX) { (void)localX; }
+  // 需要二维落点的控件（多行输入）覆写这一条；默认仍只按横坐标定位。
+  virtual void focusAtPoint(int localX, int localY) {
+    (void)localY;
+    focusAt(localX);
+  }
 
   // ── 树 ──
   virtual void add(const ViewPtr& child);
@@ -2913,9 +2918,9 @@ class Input : public View {
   Color effectiveBorderColor() const override;
 
   // 光标放到离 localX 最近的位置（点进来时调）
-  void placeCaretAt(int localX);
+  void placeCaretAt(int localX, int localY);
   // Shift 点击 / 拖拽：把光标移到 localX 处并保留锚点，从而形成选区。
-  void extendCaretTo(int localX);
+  void extendCaretTo(int localX, int localY);
   void setCaretToEnd();
   void insertText(const std::string& utf8);
   void backspace();
@@ -2932,6 +2937,7 @@ class Input : public View {
   bool pasteClipboard();
   // takesFocus() 为真时，窗口在点中后调它放光标
   void focusAt(int localX) override;
+  void focusAtPoint(int localX, int localY) override;
 
   // 焦点变化：拿到焦点时把光标坐标交给输入法（否则中文输入时候选框不会
   // 出现在输入框下面），失焦时不用做什么——`updateImeCaret` 会自己忽略。
@@ -2952,6 +2958,8 @@ class Input : public View {
   std::string cue;
   // 密码模式：显示为圆点，内容仍是原文，可选中可复制。
   bool password = false;
+  // 多行模式：按控件宽度自动折行，Up/Down 跨行移动，Shift+Enter 插入换行。
+  bool multiline = false;
   // 尾部图标（`icon` 的右端位置）——密码显隐、清空按钮这类行内按钮。
   // 与前置图标一样参与文字区宽度计算，否则文字会压到图标上。
   bool tailIconVisible = false;
@@ -2965,6 +2973,18 @@ class Input : public View {
  private:
   // 显示用文本：密码模式下一个码点一个 U+2022。
   std::string displayText() const;
+  struct VisualLine {
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::vector<int> offsets;
+  };
+  // 按宽度折行后的可视行；多行模式的光标、绘制、命中都读这一份。
+  std::vector<VisualLine> layoutLines() const;
+  int lineAdvance() const;
+  int xInLine(const VisualLine& line, std::size_t byteIndex) const;
+  std::size_t lineHitByte(const VisualLine& line, int localX) const;
+  int caretLineIndex() const;
+  bool moveCaretVertical(int direction, bool extend);
   // 「第几个码点」与「第几个 UTF-8 字节」的换算。插入点、选区下标全用字节
   // 下标（与 `text` 的语义一致），而排版表按码点存。
   std::vector<int> caretOffsets() const;
@@ -2972,6 +2992,7 @@ class Input : public View {
   int xForByte(std::size_t byteIndex) const;
   // 最接近 localX 的字节下标。
   std::size_t hitTestByte(int localX) const;
+  std::size_t hitTestByte(int localX, int localY) const;
   // 保证光标在可视区内（推进 scroll_）
   void ensureCaretVisible();
   // 把光标的客户区坐标交给窗口层，让输入法的组字串/候选框贴过来。
@@ -3009,10 +3030,17 @@ class Input : public View {
   bool selecting_ = false;
   // 文本比框宽时，文本整体左移的像素数
   int scroll_ = 0;
+  // 多行模式的纵向滚动量（像素）
+  int scrollY_ = 0;
   // 排版缓存：文本/字号/DPI 变了才重算。插入点每帧都要，而重排一次不便宜。
   mutable std::vector<int> offsets_;
   mutable std::string offsetsKey_;
   mutable int offsetsFont_ = 0;
+  // 多行折行缓存：文本、字号、宽度任一变化时重排。
+  mutable std::vector<VisualLine> lines_;
+  mutable std::string linesKey_;
+  mutable int linesFont_ = 0;
+  mutable int linesWidth_ = 0;
   // 是否已经把光标坐标上报给输入法。见 `syncWindowState`。
   bool imeReported_ = false;
 };
@@ -3191,6 +3219,10 @@ class DiffView : public CodeView {
   void setTexts(std::string original, std::string modified,
                 const std::string& patch = {});
   bool dispatchWheel(int x, int y, int delta) override;
+  bool dispatchMouseDown(int windowX, int windowY) override;
+  bool dispatchMouseUp(int windowX, int windowY) override;
+  bool dispatchDoubleClick(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;
   Value getProperty(const std::string& name) const override;
@@ -3204,12 +3236,14 @@ class DiffView : public CodeView {
   int lineHeight = 0;
   bool lineNumbers = true;
   bool highlight = true;
+  bool unified = false;
   Value highlightColors;
 
  private:
+  bool onCollapsedRow(int windowX, int windowY) const;
   void onSyncScroll(CodePane* source) override;
   void updateDiff(const std::string& patch = {});
-  int headerHeight() const override { return scale(30); }
+  int headerHeight() const override;
   std::unique_ptr<Impl> impl_;
 };
 

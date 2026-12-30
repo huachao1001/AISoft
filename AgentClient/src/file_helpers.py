@@ -50,7 +50,7 @@ def _read_change_worker(path, generation, base, target, size):
         pass
     return ["file", generation, "text", None, None, ""]
 
-def _read_file_worker(path, generation, mode, supported, size):
+def _read_file_worker(path, generation, mode, supported, size, git_kind=""):
     """读取单个文件并保留旧调用者需要的 Git 差异语义。"""
     try:
         limit = MAX_HEX_PREVIEW
@@ -62,7 +62,9 @@ def _read_file_worker(path, generation, mode, supported, size):
                     text = _preview_text(diff[1], False)
                     before = None
                     # 删除文件没有工作区版本，Git 接口只返回 HEAD 正文，没有区段头。
-                    if diff[2] != "" or (len(diff[1]) == 0 and (len(diff[0]) > 0 or not os.path.isfile(path))):
+                    # 新增、未跟踪和重命名文件在 HEAD 中不存在，用空正文作为修改前版本。
+                    if (diff[2] != "" or (len(diff[1]) == 0 and (len(diff[0]) > 0 or not os.path.isfile(path)))
+                            or git_kind in ["A", "U", "R"]):
                         before = _preview_text(diff[0], False)
                     return ["file", generation, mode, text, before, diff[2]]
         raw = fs.read_range(path, 0, limit)
@@ -203,7 +205,7 @@ def _editor_language(name):
 
 GIT_TREE_COLORS = {
     "A": "#00762E", "U": "#007453", "R": "#7322D0",
-    "M": "#0056E8", "D": "#D00023", "!": "#B80071", "I": "#626774",
+    "M": "#B8860B", "D": "#D00023", "!": "#B80071", "I": "#8C8C8C",
 }
 
 def _file_tree_icon(name):
@@ -270,7 +272,7 @@ def _hex_dump_model(content):
 
 FILE_VIEW_LABELS = {
     "source": "当前源码", "preview": "Markdown 预览", "split": "源码与预览",
-    "head": "原始版本 (HEAD)", "diff": "左右对比", "photo": "查看图片",
+    "head": "原始版本 (HEAD)", "diff": "差异视图", "photo": "查看图片",
 }
 
 def _has_long_line(body):
@@ -297,7 +299,9 @@ def _file_views(node):
     if not deleted:
         views.append("source")
     if node.get("git_before") is not None:
-        if "change" not in node or node["change"]["base"]:
+        is_new = (node.get("git_before", "") == "" and not deleted and
+                  node.get("git_kind", "") in ["A", "U", "R"])
+        if ("change" not in node or node["change"]["base"]) and not is_new:
             views.append("head")
         if not deleted or node["git_before"]:
             views.append("diff")
@@ -312,6 +316,9 @@ def _file_display(node):
     if node.get("git_before") is not None:
         if node.get("deleted", False) and not node["git_before"]:
             return "head"
+        if (node.get("git_before", "") == "" and "change" not in node and
+                node.get("git_kind", "") in ["A", "U", "R"]):
+            return "source"
         return "diff"
     return "source"
 

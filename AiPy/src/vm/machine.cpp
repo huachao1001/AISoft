@@ -446,8 +446,12 @@ Result Machine::callFunction(const Program& program, const std::string& name,
 // 脚本实例分支要用（它已按 MRO 找好函数并绑好 self）。//
 // 返回 true 表示压了帧（正常调用）；返回 false 且 `produced` 非空表示这是个
 // 协程/生成器函数——调用它不执行函数体，只产出对象。`error` 非空才是失败。
-static bool pushValueFrame(const Program& program, const Value& callable,
+static bool pushValueFrame(const Program& program,
+                           std::vector<Value>& globals,
+                           const Value& callable,
                            std::vector<Value> positional,
+                           const List& keywordKeys,
+                           const List& keywordValues,
                            std::vector<Frame>& frames, std::size_t stackBase,
                            std::string* error, Value* produced = nullptr) {
   if (produced != nullptr) *produced = Value();
@@ -474,11 +478,13 @@ static bool pushValueFrame(const Program& program, const Value& callable,
   const Function& fn = program.functions[static_cast<std::size_t>(index)];
 
   std::vector<Value> locals(static_cast<std::size_t>(fn.localCount), Value());
-  // 默认值在这里补不了（拿不到 globals）：脚本方法的默认参数很少见，
-  // 真需要时调用方会把位补齐。
+  const Value defaults =
+      fn.defaultSlot >= 0 && fn.defaultSlot < static_cast<int>(globals.size())
+          ? globals[static_cast<std::size_t>(fn.defaultSlot)]
+          : Value();
   std::string bindError;
-  if (!bindArguments(fn, Value(), positional, List{}, List{}, &locals,
-                     &bindError)) {
+  if (!bindArguments(fn, defaults, positional, keywordKeys, keywordValues,
+                     &locals, &bindError)) {
     *error = fn.name + "() " + bindError;
     return false;
   }
@@ -823,6 +829,173 @@ static bool invokeBuiltin(const Program& program, std::vector<Value>& globals,
     return false;
   }
   *out = value;
+  return true;
+}
+
+// 按值调用内建/内建类型时，把关键字字典转成 KeywordArgs 并复用 invokeBuiltin。
+static bool callBuiltinWithKeywords(const Program& program,
+                                    std::vector<Value>& globals,
+                                    std::uint16_t index,
+                                    const std::vector<Value>& positional,
+                                    const Value& keywords, Value* out,
+                                    std::string* errorType, std::string* error) {
+  if (index >= program.builtins.size()) {
+    *errorType = "RuntimeError";
+    *error = "内建号越界（编译器 bug）";
+    return false;
+  }
+  const std::string& name = program.builtinNames[index];
+  const List& keys = keywords.dictKeys();
+  const List& values = keywords.dictValues();
+  if (keys.size() > 8 || positional.size() > 8) {
+    *errorType = "TypeError";
+    *error = "内建最多 8 个参数";
+    return false;
+  }
+  if (!keys.empty()) {
+    if (!builtinTakesKeywords(name)) {
+      *errorType = "TypeError";
+      *error = name + "() takes no keyword arguments";
+      return false;
+    }
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+      const std::string key = keys[i].asString();
+      if (name == "print") {
+        if (key != "sep" && key != "end") {
+          *errorType = "TypeError";
+          *error = "print() got an unexpected keyword argument '" + key + "'";
+          return false;
+        }
+        continue;
+      }
+      if (builtinKeywordPosition(name, key) < 0 &&
+          !builtinAcceptsKeyword(name, key)) {
+        *errorType = "TypeError";
+        *error = name + "() got an unexpected keyword argument '" + key + "'";
+        return false;
+      }
+    }
+  }
+  Value args[8];
+  for (std::size_t i = 0; i < positional.size(); ++i) args[i] = positional[i];
+  std::vector<std::string> names;
+  std::vector<Value> vals;
+  names.reserve(keys.size());
+  vals.reserve(values.size());
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    names.push_back(keys[i].asString());
+    vals.push_back(values[i]);
+  }
+  KeywordArgs keywordArgs;
+  keywordArgs.names = names.empty() ? nullptr : names.data();
+  keywordArgs.values = vals.empty() ? nullptr : vals.data();
+  keywordArgs.count = static_cast<int>(names.size());
+  std::string failure;
+  if (!invokeBuiltin(program, globals, index, args,
+                     static_cast<int>(positional.size()), keywordArgs, out,
+                     &failure)) {
+    *errorType = "TypeError";
+    *error = failure.empty() ? std::string("内建调用失败") : failure;
+    return false;
+  }
+  return true;
+}
+
+// 内建类型作为值被调用且没有进入 Program::builtins 表时，按全局内建表
+// 处理关键字：int(base=)、dict(**kwargs) 以及能直接映射到位置的参数。
+static bool callGlobalBuiltinWithKeywords(const std::string& name,
+                                          const std::vector<Value>& positional,
+                                          const Value& keywords, Value* out,
+                                          std::string* errorType,
+                                          std::string* error) {
+  const int globalIndex = builtinIndexFromName(name);
+  if (globalIndex < 0) {
+    *errorType = "TypeError";
+    *error = "'" + name + "' object is not callable";
+    return false;
+  }
+  const List& keys = keywords.dictKeys();
+  const List& values = keywords.dictValues();
+  if (keys.size() > 8 || positional.size() > 8) {
+    *errorType = "TypeError";
+    *error = "内建最多 8 个参数";
+    return false;
+  }
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    const std::string key = keys[i].asString();
+    if (name == "int" && key == "base") continue;
+    if (name == "dict") continue;
+    if (builtinKeywordPosition(name, key) < 0 &&
+        !builtinAcceptsKeyword(name, key)) {
+      *errorType = "TypeError";
+      *error = name + "() got an unexpected keyword argument '" + key + "'";
+      return false;
+    }
+  }
+  if (name == "int") {
+    Value base;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+      if (keys[i].asString() == "base") base = values[i];
+    }
+    if (!base.isNone()) {
+      if (positional.size() != 1) {
+        *errorType = "TypeError";
+        *error = "int expected 1 argument, got " +
+                 std::to_string(positional.size());
+        return false;
+      }
+      *out = integerFromBase(positional[0], base.toInt());
+      return true;
+    }
+  }
+  if (name == "dict" && !keys.empty()) {
+    if (positional.size() > 1) {
+      *errorType = "TypeError";
+      *error = "dict expected at most 1 positional argument, got " +
+               std::to_string(positional.size());
+      return false;
+    }
+    Value base;
+    if (positional.empty()) {
+      base = Value::dict({}, {});
+    } else if (positional[0].isDict()) {
+      base = Value::dict(positional[0].dictKeys(), positional[0].dictValues());
+    } else {
+      base = dictFromPairs(positional[0]);
+      if (hasPendingException()) {
+        *errorType = "ValueError";
+        *error = "dictionary update sequence element has wrong length";
+        return false;
+      }
+    }
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+      setItem(base, keys[i], values[i]);
+    }
+    *out = base;
+    return true;
+  }
+  Value args[8];
+  for (std::size_t i = 0; i < positional.size(); ++i) args[i] = positional[i];
+  int argc = static_cast<int>(positional.size());
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    const std::string key = keys[i].asString();
+    const int pos = builtinKeywordPosition(name, key);
+    if (pos < 0) {
+      *errorType = "TypeError";
+      *error = name + "() got an unexpected keyword argument '" + key + "'";
+      return false;
+    }
+    while (argc <= pos) args[argc++] = Value();
+    args[pos] = values[i];
+  }
+  std::string failure;
+  Value produced = builtinAt(globalIndex)(args, argc, &failure);
+  if (!failure.empty()) {
+    *errorType = "TypeError";
+    *error = failure;
+    return false;
+  }
+  *out = produced;
   return true;
 }
 
@@ -1312,12 +1485,14 @@ static Result execute(const Program& program, std::vector<Value>& globals,
         const Value keywords = stack[--sp];
         const Value positionals = stack[--sp];
         const Value callable = stack[--sp];
+        const List& kwKeys = keywords.dictKeys();
+        const List& kwValues = keywords.dictValues();
         // 原生函数（含绑定过的）：没有关键字参数概念，展开后按位置调。
         // `f(*args, **kw)` 落在原生函数上时 kw 必须为空——C++ 函数签名里
         // 没有形参名，猜一个映射是最坏的做法。
         if (isNativeFunction(callable) ||
             boundNativeFunction(callable) != nullptr) {
-          if (!keywords.dictKeys().empty()) {
+          if (!kwKeys.empty()) {
             raiseException("TypeError", "原生函数不接受关键字参数");
             break;
           }
@@ -1332,62 +1507,169 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           }
           stack[sp++] = produced;
           break;
-        }        const int index = functionIndexOf(callable);
-        if (index < 0) {
-          raiseException("TypeError", "'" + typeName(callable) +
-                                          "' object is not callable");
-          break;
         }
-        if (index >= static_cast<int>(program.functions.size())) {
-          return fail("函数号越界（编译器 bug）");
-        }
-        if (frames.size() >= static_cast<std::size_t>(Machine::kMaxCallDepth)) {
-          return fail("调用层数超过 " + std::to_string(Machine::kMaxCallDepth) +
-                      "，脚本里可能有无限递归");
-        }
-        const Function& fn = program.functions[static_cast<std::size_t>(index)];
-
-        std::vector<Value> locals(static_cast<std::size_t>(fn.localCount), Value());
-        const Value defaults =
-            fn.defaultSlot >= 0 && fn.defaultSlot < static_cast<int>(globals.size())
-                ? globals[static_cast<std::size_t>(fn.defaultSlot)]
-                : Value();
-        std::string bindError;
-        if (!bindArguments(fn, defaults, positionals.asList(),
-                           keywords.dictKeys(), keywords.dictValues(), &locals,
-                           &bindError)) {
-          raiseException("TypeError", fn.name + "() " + bindError);
-          break;
-        }
-
-        const List& captures = functionCaptures(callable);
-        if (!captures.empty() && fn.captureStart >= 0) {
-          for (std::size_t i = 0; i < captures.size(); ++i) {
-            const std::size_t slot =
-                static_cast<std::size_t>(fn.captureStart) + i;
-            if (slot < locals.size()) locals[slot] = captures[i];
+        // 内建函数值与内建类型值：按名转关键字并走 invokeBuiltin。
+        if (isBuiltinFunction(callable) || isBuiltinClass(callable)) {
+          if (isBuiltinClass(callable) &&
+              isExceptionClassName(builtinClassName(callable))) {
+            if (!kwKeys.empty()) {
+              raiseException("TypeError", builtinClassName(callable) +
+                                              "() takes no keyword arguments");
+              break;
+            }
+            std::vector<Value> flat = positionals.asList();
+            Value produced;
+            std::string errorType;
+            std::string error;
+            if (!callCallable(program, globals, callable, flat, &produced,
+                              &errorType, &error)) {
+              raiseException(errorType.empty() ? "RuntimeError" : errorType,
+                             error);
+              break;
+            }
+            stack[sp++] = produced;
+            break;
           }
-        }
-
-        // 生成器：只造对象，不执行函数体。
-        if (fn.isCoroutine) {
-          stack[sp++] = makeCoroutine(index, std::move(locals));
+          int builtin = isBuiltinFunction(callable)
+                            ? builtinFunctionIndex(callable)
+                            : -1;
+          if (builtin < 0 && isBuiltinClass(callable)) {
+            const std::string className = builtinClassName(callable);
+            for (std::size_t i = 0; i < program.builtinNames.size(); ++i) {
+              if (program.builtinNames[i] == className) {
+                builtin = static_cast<int>(i);
+                break;
+              }
+            }
+          }
+          if (builtin >= 0) {
+            Value produced;
+            std::string errorType;
+            std::string error;
+            if (!callBuiltinWithKeywords(
+                    program, globals, static_cast<std::uint16_t>(builtin),
+                    positionals.asList(), keywords, &produced, &errorType,
+                    &error)) {
+              raiseException(errorType.empty() ? "RuntimeError" : errorType,
+                             error);
+              break;
+            }
+            stack[sp++] = produced;
+            break;
+          }
+          if (!kwKeys.empty()) {
+            const std::string className = builtinClassName(callable);
+            Value produced;
+            std::string errorType;
+            std::string error;
+            if (!callGlobalBuiltinWithKeywords(className, positionals.asList(),
+                                               keywords, &produced, &errorType,
+                                               &error)) {
+              raiseException(errorType.empty() ? "RuntimeError" : errorType,
+                             error);
+              break;
+            }
+            stack[sp++] = produced;
+            break;
+          }
+          std::vector<Value> flat = positionals.asList();
+          Value produced;
+          std::string errorType;
+          std::string error;
+          if (!callCallable(program, globals, callable, flat, &produced,
+                            &errorType, &error)) {
+            raiseException(errorType.empty() ? "RuntimeError" : errorType, error);
+            break;
+          }
+          stack[sp++] = produced;
           break;
         }
-        if (fn.isGenerator) {
-          stack[sp++] = makeGenerator(index, std::move(locals));
+        // 脚本类：造实例并按关键字绑定 __init__。
+        if (isClass(callable)) {
+          const Value instance = makeInstance(callable);
+          const Value init = classLookupRaw(callable, "__init__");
+          if (isFunction(init)) {
+            const int index = functionIndexOf(init);
+            if (index < 0 || index >= static_cast<int>(program.functions.size())) {
+              return fail("函数号越界（编译器 bug）");
+            }
+            if (frames.size() >=
+                static_cast<std::size_t>(Machine::kMaxCallDepth)) {
+              return fail("调用层数超过 " +
+                          std::to_string(Machine::kMaxCallDepth) +
+                          "，脚本里可能有无限递归");
+            }
+            const Function& fn =
+                program.functions[static_cast<std::size_t>(index)];
+            std::vector<Value> positional;
+            positional.reserve(positionals.asList().size() + 1);
+            positional.push_back(instance);
+            for (const Value& item : positionals.asList()) {
+              positional.push_back(item);
+            }
+            std::vector<Value> locals(static_cast<std::size_t>(fn.localCount),
+                                      Value());
+            const Value defaults =
+                fn.defaultSlot >= 0 &&
+                        fn.defaultSlot < static_cast<int>(globals.size())
+                    ? globals[static_cast<std::size_t>(fn.defaultSlot)]
+                    : Value();
+            std::string bindError;
+            if (!bindArguments(fn, defaults, positional, kwKeys, kwValues,
+                               &locals, &bindError)) {
+              raiseException("TypeError", classNameOf(callable) + "() " +
+                                              bindError);
+              break;
+            }
+            Frame callee;
+            callee.code = &fn.code;
+            callee.lines = &fn.lines;
+            callee.function = &fn;
+            callee.pc = 0;
+            callee.stackBase = sp;
+            callee.locals = std::move(locals);
+            callee.initInstance = instance;
+            callee.isInitFrame = true;
+            frames.push_back(std::move(callee));
+            break;
+          }
+          if (!positionals.asList().empty() || !kwKeys.empty()) {
+            raiseException("TypeError",
+                           classNameOf(callable) + "() takes no arguments");
+            break;
+          }
+          stack[sp++] = instance;
           break;
         }
-
-        Frame callee;
-        callee.code = &fn.code;
-        callee.lines = &fn.lines;
-        callee.function = &fn;
-        callee.pc = 0;
-        callee.stackBase = sp;
-        callee.locals = std::move(locals);
-        frames.push_back(std::move(callee));
-        break;
+        {
+          const int index = functionIndexOf(callable);
+          if (index < 0) {
+            raiseException("TypeError", "'" + typeName(callable) +
+                                            "' object is not callable");
+            break;
+          }
+          std::vector<Value> positional;
+          positional.reserve(positionals.asList().size() + 1);
+          if (isBoundMethod(callable)) {
+            positional.push_back(boundMethodSelf(callable));
+          }
+          for (const Value& item : positionals.asList()) {
+            positional.push_back(item);
+          }
+          std::string frameError;
+          Value produced;
+          if (!pushValueFrame(program, globals, callable,
+                              std::move(positional), kwKeys, kwValues, frames,
+                              sp, &frameError, &produced)) {
+            if (!frameError.empty()) {
+              raiseException("TypeError", frameError);
+              break;
+            }
+            stack[sp++] = produced;
+            break;
+          }
+          break;
+        }
       }
 
       case Op::kMakeClass: {
@@ -1813,8 +2095,8 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           for (int i = 0; i < argc; ++i) positional.push_back(args[i]);
           std::string frameError;
           Value produced;
-          if (!pushValueFrame(program, bound, std::move(positional), frames,
-                              sp, &frameError, &produced)) {
+          if (!pushValueFrame(program, globals, bound, std::move(positional),
+                              List{}, List{}, frames, sp, &frameError, &produced)) {
             if (!frameError.empty()) {
               raiseException("TypeError", frameError);
             } else {
@@ -1857,8 +2139,8 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           for (int i = 0; i < argc; ++i) positional.push_back(args[i]);
           std::string frameError;
           Value produced;
-          if (!pushValueFrame(program, bound, std::move(positional), frames,
-                              sp, &frameError, &produced)) {
+          if (!pushValueFrame(program, globals, bound, std::move(positional),
+                              List{}, List{}, frames, sp, &frameError, &produced)) {
             if (!frameError.empty()) {
               raiseException("TypeError", frameError);
             } else {
@@ -1903,8 +2185,8 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           for (int i = 0; i < argc; ++i) positional.push_back(args[i]);
           std::string frameError;
           Value produced;
-          if (!pushValueFrame(program, bound, std::move(positional), frames,
-                              sp, &frameError, &produced)) {
+          if (!pushValueFrame(program, globals, bound, std::move(positional),
+                              List{}, List{}, frames, sp, &frameError, &produced)) {
             if (!frameError.empty()) {
               raiseException("TypeError", frameError);
             } else {
@@ -1925,13 +2207,13 @@ static Result execute(const Program& program, std::vector<Value>& globals,
       case Op::kCallMethodKw: {
         // 栈是 [接收者, 位置实参..., 键1, 值1, ...]。
         const std::uint16_t nameIndex = read16(code, frame.pc);
-        const std::uint8_t positional = code[frame.pc + 2];
+        const std::uint8_t positionalCount = code[frame.pc + 2];
         const std::uint8_t keywordCount = code[frame.pc + 3];
         frame.pc += 4;
         if (nameIndex >= program.consts.size()) {
           return fail("方法名越界（编译器 bug）");
         }
-        if (positional > 8 || keywordCount > 8) {
+        if (positionalCount > 8 || keywordCount > 8) {
           return fail("方法调用最多 8 个参数");
         }
         Value keywordValues[8];
@@ -1941,13 +2223,57 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           keywordNames[i] = stack[--sp].asString();
         }
         Value args[8];
-        for (int i = positional - 1; i >= 0; --i) args[i] = stack[--sp];
+        for (int i = positionalCount - 1; i >= 0; --i) args[i] = stack[--sp];
         const Value target = stack[--sp];
         const std::string name = program.consts[nameIndex].asString();
+        List kwKeys, kwVals;
+        for (int i = 0; i < keywordCount; ++i) {
+          kwKeys.push_back(Value(keywordNames[i]));
+          kwVals.push_back(keywordValues[i]);
+        }
 
-        // 只有 list.sort 接受关键字。其它方法一律报错而不是静默忽略：
-        // `x.append(v=1)` 被忽略会变成「追加了 None」，比报错难查得多。
-        if (name != "sort" || !target.isList()) {
+        if (target.isList() && name == "sort") {
+          Value key;
+          bool reverse = false;
+          for (int i = 0; i < keywordCount; ++i) {
+            if (keywordNames[i] == "key") {
+              key = keywordValues[i];
+            } else if (keywordNames[i] == "reverse") {
+              reverse = keywordValues[i].toBool();
+            } else {
+              raiseException("TypeError", "sort() got an unexpected keyword "
+                                          "argument '" + keywordNames[i] + "'");
+              break;
+            }
+          }
+          if (hasPendingException()) break;
+          // 键先一次性求好再排序：与 CPython 一样，key 带副作用时只调一次。
+          if (!key.isNone()) {
+            const List items = iterate(target);
+            List keys;
+            keys.reserve(items.size());
+            for (const Value& item : items) {
+              Value produced;
+              std::string errorType;
+              std::string error;
+              if (!callCallable(program, globals, key, {item}, &produced,
+                                &errorType, &error)) {
+                raiseException(errorType.empty() ? "RuntimeError" : errorType,
+                               error);
+                break;
+              }
+              keys.push_back(produced);
+            }
+            if (hasPendingException()) break;
+            sortListByKeys(target, Value::list(std::move(keys)), reverse);
+          } else {
+            sortListByKeys(target, Value(), reverse);
+          }
+          stack[sp++] = Value();
+          break;
+        }
+
+        auto rejectKeywords = [&]() {
           std::string rejected;
           for (int i = 0; i < keywordCount; ++i) {
             if (!rejected.empty()) rejected += ", ";
@@ -1956,47 +2282,70 @@ static Result execute(const Program& program, std::vector<Value>& globals,
           raiseException("TypeError",
                          typeName(target) + "." + name +
                              "() takes no keyword arguments (" + rejected + ")");
-          break;
-        }
+        };
+        auto pushBound = [&](const Value& bound) -> bool {
+          if (ObjectMethod native = boundNativeFunction(bound)) {
+            (void)native;
+            rejectKeywords();
+            return false;
+          }
+          if (!isCallableValue(bound)) {
+            raiseException("TypeError", "'" + typeName(bound) +
+                                            "' object is not callable");
+            return false;
+          }
+          std::vector<Value> positional;
+          positional.reserve(static_cast<std::size_t>(positionalCount) + 1);
+          if (isBoundMethod(bound)) positional.push_back(boundMethodSelf(bound));
+          for (int i = 0; i < positionalCount; ++i) positional.push_back(args[i]);
+          std::string frameError;
+          Value produced;
+          if (!pushValueFrame(program, globals, bound, std::move(positional),
+                              kwKeys, kwVals, frames, sp, &frameError,
+                              &produced)) {
+            if (!frameError.empty()) {
+              raiseException("TypeError", frameError);
+              return false;
+            }
+            stack[sp++] = produced;
+          }
+          return true;
+        };
 
-        Value key;
-        bool reverse = false;
-        for (int i = 0; i < keywordCount; ++i) {
-          if (keywordNames[i] == "key") {
-            key = keywordValues[i];
-          } else if (keywordNames[i] == "reverse") {
-            reverse = keywordValues[i].toBool();
-          } else {
-            raiseException("TypeError", "sort() got an unexpected keyword "
-                                        "argument '" + keywordNames[i] + "'");
+        if (isInstance(target)) {
+          std::string error;
+          const Value bound = instanceAttrOf(target, name, &error);
+          if (!error.empty()) {
+            raiseException("AttributeError", error);
             break;
           }
+          pushBound(bound);
+          break;
         }
-        if (hasPendingException()) break;
-
-        // 键先一次性求好再排序：与 CPython 一样，key 带副作用时只调一次。
-        if (!key.isNone()) {
-          const List items = iterate(target);
-          List keys;
-          keys.reserve(items.size());
-          for (const Value& item : items) {
-            Value produced;
-            std::string errorType;
-            std::string error;
-            if (!callCallable(program, globals, key, {item}, &produced,
-                              &errorType, &error)) {
-              raiseException(errorType.empty() ? "RuntimeError" : errorType,
-                             error);
-              break;
-            }
-            keys.push_back(produced);
+        if (isClass(target)) {
+          Value member;
+          if (!classLookup(target, name, &member)) {
+            raiseException("AttributeError", "type object '" +
+                                                 classNameOf(target) +
+                                                 "' has no attribute '" + name + "'");
+            break;
           }
-          if (hasPendingException()) break;
-          sortListByKeys(target, Value::list(std::move(keys)), reverse);
-        } else {
-          sortListByKeys(target, Value(), reverse);
+          pushBound(descriptorValue(member, target, false));
+          break;
         }
-        stack[sp++] = Value();
+        if (isSuper(target)) {
+          const Value self = superSelf(target);
+          const Value current = superClassOf(target);
+          Value member;
+          if (!superLookupValue(self, current, name, &member)) {
+            raiseException("AttributeError",
+                           "'super' object has no attribute '" + name + "'");
+            break;
+          }
+          pushBound(descriptorValue(member, self, isInstance(self)));
+          break;
+        }
+        rejectKeywords();
         break;
       }
 

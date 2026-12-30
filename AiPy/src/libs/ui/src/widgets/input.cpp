@@ -176,6 +176,161 @@ std::size_t Input::hitTestByte(int localX) const {
   return best;
 }
 
+int Input::lineAdvance() const {
+  const int lh = native::lineHeight(scale(fontSize), bold);
+  return multiline ? lh + scale(3) : lh;
+}
+
+std::vector<Input::VisualLine> Input::layoutLines() const {
+  const std::string shown = displayText();
+  const int pixel = scale(fontSize);
+  const int fontKey = pixel * 2 + (bold ? 1 : 0);
+  const int width = std::max(1, textRect().width());
+  if (!lines_.empty() && linesKey_ == shown && linesFont_ == fontKey &&
+      linesWidth_ == width) {
+    return lines_;
+  }
+
+  std::vector<VisualLine> out;
+  std::size_t paraStart = 0;
+  while (true) {
+    const std::size_t newline = shown.find('\n', paraStart);
+    const std::size_t paraEnd =
+        newline == std::string::npos ? shown.size() : newline;
+    const std::string para = shown.substr(paraStart, paraEnd - paraStart);
+    std::vector<std::size_t> bytes;
+    bytes.push_back(0);
+    for (std::size_t at = 0; at < para.size();) {
+      at = nextCodepoint(para, at);
+      bytes.push_back(at);
+    }
+    std::vector<int> off = native::runOffsets(para, pixel, bold);
+    if (off.size() != bytes.size()) {
+      off.clear();
+      for (std::size_t k = 0; k < bytes.size(); ++k) {
+        if (k == 0) {
+          off.push_back(0);
+        } else {
+          off.push_back(
+              native::advanceText(para.substr(0, bytes[k]), pixel, bold));
+        }
+      }
+    }
+    for (std::size_t k = 1; k < off.size(); ++k) {
+      if (off[k] < off[k - 1]) off[k] = off[k - 1];
+    }
+    const std::size_t count = bytes.size() - 1;
+    auto emit = [&](std::size_t from, std::size_t to) {
+      VisualLine line;
+      line.start = paraStart + bytes[from];
+      line.end = paraStart + bytes[to];
+      const int base = off[from];
+      line.offsets.reserve(to - from + 1);
+      for (std::size_t k = from; k <= to; ++k) {
+        line.offsets.push_back(off[k] - base);
+      }
+      out.push_back(std::move(line));
+    };
+    std::size_t lineStart = 0;
+    for (std::size_t cp = 0; cp < count; ++cp) {
+      if (cp > lineStart && off[cp + 1] - off[lineStart] > width) {
+        emit(lineStart, cp);
+        lineStart = cp;
+      }
+    }
+    emit(lineStart, count);
+    if (newline == std::string::npos) break;
+    paraStart = paraEnd + 1;
+  }
+
+  lines_ = out;
+  linesKey_ = shown;
+  linesFont_ = fontKey;
+  linesWidth_ = width;
+  return lines_;
+}
+
+int Input::xInLine(const VisualLine& line, std::size_t byteIndex) const {
+  if (line.offsets.empty()) return 0;
+  const std::string shown = displayText();
+  const std::size_t clamped =
+      std::min(std::max(byteIndex, line.start), line.end);
+  std::size_t at = line.start;
+  std::size_t cp = 0;
+  while (at < clamped && at < line.end) {
+    at = nextCodepoint(shown, at);
+    ++cp;
+  }
+  if (cp >= line.offsets.size()) return line.offsets.back();
+  return line.offsets[cp];
+}
+
+std::size_t Input::lineHitByte(const VisualLine& line, int localX) const {
+  const Rect area = textRect();
+  const int target = localX - area.left;
+  const std::vector<int>& offsets = line.offsets;
+  std::size_t best = 0;
+  int bestDiff = 0;
+  bool first = true;
+  for (std::size_t index = 0; index < offsets.size(); ++index) {
+    const int diff = target > offsets[index] ? target - offsets[index]
+                                             : offsets[index] - target;
+    if (first || diff < bestDiff) {
+      bestDiff = diff;
+      best = index;
+      first = false;
+    }
+  }
+  const std::string shown = displayText();
+  std::size_t at = line.start;
+  for (std::size_t cp = 0; cp < best && at < line.end; ++cp) {
+    at = nextCodepoint(shown, at);
+  }
+  return std::min(at, line.end);
+}
+
+int Input::caretLineIndex() const {
+  const std::vector<VisualLine> lines = layoutLines();
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    if (caret_ < lines[i].end) return static_cast<int>(i);
+    if (caret_ == lines[i].end) {
+      // 软折行边界上光标显示在下一行行首；硬换行仍留在本行行尾。
+      if (i + 1 < lines.size() && lines[i + 1].start == lines[i].end) continue;
+      return static_cast<int>(i);
+    }
+  }
+  return static_cast<int>(lines.size() - 1);
+}
+
+std::size_t Input::hitTestByte(int localX, int localY) const {
+  if (!multiline) return hitTestByte(localX);
+  const Rect area = textRect();
+  const std::vector<VisualLine> lines = layoutLines();
+  const int step = lineAdvance();
+  const int contentY = localY - area.top + scrollY_;
+  int index = contentY <= 0 ? 0 : contentY / step;
+  if (index >= static_cast<int>(lines.size())) {
+    index = static_cast<int>(lines.size()) - 1;
+  }
+  return lineHitByte(lines[static_cast<std::size_t>(index)], localX);
+}
+
+bool Input::moveCaretVertical(int direction, bool extend) {
+  const std::vector<VisualLine> lines = layoutLines();
+  const int index = caretLineIndex();
+  int target = index + direction;
+  if (target < 0) target = 0;
+  if (target >= static_cast<int>(lines.size())) {
+    target = static_cast<int>(lines.size()) - 1;
+  }
+  if (target == index) return true;
+  const int x = xInLine(lines[static_cast<std::size_t>(index)], caret_);
+  const Rect area = textRect();
+  const std::size_t byte =
+      lineHitByte(lines[static_cast<std::size_t>(target)], area.left + x);
+  return moveCaret(byte, extend);
+}
+
 bool Input::selectionRange(std::size_t* begin, std::size_t* end) const {
   if (selectBegin_ == selectEnd_) return false;
   *begin = std::min(selectBegin_, selectEnd_);
@@ -235,13 +390,20 @@ bool Input::pasteClipboard() {
   std::string pasted;
   if (!native::clipboardText(&pasted)) return false;
   if (pasted.empty()) return false;
-  // 换行与制表符在单行输入框里没有位置。换成空格而不是丢掉：丢掉会让
-  // 「复制两行文本粘进来」变成一个连着的词，作者看不到分隔。
-  for (char& ch : pasted) {
-    const unsigned char byte = static_cast<unsigned char>(ch);
-    if (byte == '\r' || byte == '\n' || byte == '\t') ch = ' ';
+  // 单行输入框里换行与制表符没有位置，换成空格；多行输入框保留换行。
+  std::string cleaned;
+  cleaned.reserve(pasted.size());
+  for (std::size_t at = 0; at < pasted.size(); ++at) {
+    char ch = pasted[at];
+    if (ch == '\r') {
+      if (at + 1 < pasted.size() && pasted[at + 1] == '\n') continue;
+      ch = '\n';
+    }
+    if (ch == '\t') ch = ' ';
+    if (ch == '\n' && !multiline) ch = ' ';
+    cleaned.push_back(ch);
   }
-  insertText(pasted);
+  insertText(cleaned);
   return true;
 }
 
@@ -263,10 +425,13 @@ Rect Input::textRect() const {
   const int right = all.right - pad -
                     (tailIconVisible ? scale(tailIconSize) + scale(tailIconGap) : 0);
   const int linePixels = native::lineHeight(scale(fontSize), bold);
-  const int top = all.top + (all.height() - linePixels) / 2;
+  // 多行输入框把首行固定在框内上方的固定留白处，剩余高度用于纵向滚动。
+  const int top = multiline ? all.top + scale(15)
+                            : all.top + (all.height() - linePixels) / 2;
+  const int bottom = multiline ? all.bottom : top + linePixels;
   // 右边界与 ensureCaretVisible 共用同一个口径：可视区只有一个来源，
   // 否则滚动量和裁剪范围会各算一套，末字刚好卡在两者之间被切掉。
-  return Rect{left, top, std::max(left, right), top + linePixels};
+  return Rect{left, top, std::max(left, right), bottom};
 }
 
 Rect Input::tailIconRect() const {
@@ -287,6 +452,25 @@ Size Input::measureSelf(const Size& available) {
 
 void Input::ensureCaretVisible() {
   const Rect area = textRect();
+  if (multiline) {
+    const std::vector<VisualLine> lines = layoutLines();
+    const int step = lineAdvance();
+    const int lineH = native::lineHeight(scale(fontSize), bold);
+    const int index = caretLineIndex();
+    const int lineTop = index * step;
+    const int lineBottom = lineTop + lineH;
+    const int room = area.height();
+    if (lineTop < scrollY_) {
+      scrollY_ = lineTop;
+    } else if (lineBottom > scrollY_ + room) {
+      scrollY_ = lineBottom - room;
+    }
+    const int total = static_cast<int>(lines.size() - 1) * step + lineH;
+    const int maxScroll = std::max(0, total - room);
+    scrollY_ = std::min(std::max(0, scrollY_), maxScroll);
+    scroll_ = 0;
+    return;
+  }
   const int room = area.width();
   if (room <= 0) {
     scroll_ = 0;
@@ -314,6 +498,15 @@ void Input::ensureCaretVisible() {
 }
 
 void Input::focusAt(int localX) {
+  int localY = textRect().top;
+  if (multiline) {
+    const int index = caretLineIndex();
+    localY = textRect().top + index * lineAdvance();
+  }
+  focusAtPoint(localX, localY);
+}
+
+void Input::focusAtPoint(int localX, int localY) {
   // Shift 按住时点击是「扩展选区」，不是「重新放光标」。
   //
   // 这一条必须在**这里**判：`Window::mouseDown` 会先调 `focusAt` 再分派
@@ -321,10 +514,10 @@ void Input::focusAt(int localX) {
   // 于是 Shift+点击永远选不出东西。
   if (shiftGesture()) {
     if (selectBegin_ == selectEnd_) selectBegin_ = caret_;
-    extendCaretTo(localX);
+    extendCaretTo(localX, localY);
     return;
   }
-  placeCaretAt(localX);
+  placeCaretAt(localX, localY);
 }
 
 // 这次手势按着 Shift 吗。状态在 `Window` 上（平台层按真实键盘填，脚本也能
@@ -357,9 +550,18 @@ void Input::updateImeCaret() {
   // 局部坐标 → 客户区坐标：输入法要的是窗口客户区坐标，而 textRect 是本视图
   // 的局部坐标。absoluteBounds 是「本视图左上角在窗口坐标系里的位置」。
   const Rect abs = absoluteBounds();
-  const int caretX = abs.left + area.left + xForByte(caret_) - scroll_;
-  const int caretY = abs.top + area.top;
-  host->setImeCaret(caretX, caretY, area.height());
+  int caretX = abs.left + area.left + xForByte(caret_) - scroll_;
+  int caretY = abs.top + area.top;
+  int caretH = area.height();
+  if (multiline) {
+    const std::vector<VisualLine> lines = layoutLines();
+    const int index = caretLineIndex();
+    caretX = abs.left + area.left +
+             xInLine(lines[static_cast<std::size_t>(index)], caret_);
+    caretY = abs.top + area.top + index * lineAdvance() - scrollY_;
+    caretH = native::lineHeight(scale(fontSize), bold);
+  }
+  host->setImeCaret(caretX, caretY, caretH);
 }
 
 void Input::toggleCaretBlink() {
@@ -370,8 +572,8 @@ void Input::toggleCaretBlink() {
   invalidate();
 }
 
-void Input::placeCaretAt(int localX) {
-  caret_ = hitTestByte(localX);
+void Input::placeCaretAt(int localX, int localY) {
+  caret_ = hitTestByte(localX, localY);
   // 单击不保留选区：这是所有编辑器的习惯。Shift+点击才扩展选区，见
   // `extendCaretTo`。
   selectBegin_ = selectEnd_ = caret_;
@@ -380,10 +582,10 @@ void Input::placeCaretAt(int localX) {
   invalidate();
 }
 
-void Input::extendCaretTo(int localX) {
+void Input::extendCaretTo(int localX, int localY) {
   // 锚点（selectBegin_）不动，只移动另一端。这样从右往左拖也能选中，
   // 而且中途折返（拖过头再拖回来）会自然地缩小选区。
-  caret_ = hitTestByte(localX);
+  caret_ = hitTestByte(localX, localY);
   selectEnd_ = caret_;
   ensureCaretVisible();
   updateImeCaret();
@@ -402,6 +604,7 @@ bool Input::dispatchMouseDown(int windowX, int windowY) {
   }
 
   const int localX = windowX - abs.left;
+  const int localY = windowY - abs.top;
   const bool shift = shiftGesture();
   if (shift) {
     // 焦点已经由 `Window::mouseDown` 调过 `focusAt`，它按「Shift = 扩展」
@@ -414,7 +617,7 @@ bool Input::dispatchMouseDown(int windowX, int windowY) {
 
   // 普通按下：放光标、清选区、开始拖选（拖动时才真的形成选区）。
   // 光标位置 `focusAt` 已经放好了（同一坐标、同一套命中），不再算一遍。
-  caret_ = hitTestByte(localX);
+  caret_ = hitTestByte(localX, localY);
   selectBegin_ = selectEnd_ = caret_;
   selecting_ = true;
   pressed = true;
@@ -440,7 +643,8 @@ void Input::dispatchMouseMove(int windowX, int windowY) {
   if (!selecting_) return;
   // 指针可以拖到控件外：那时按边界收，与系统输入框一致（拖出左边界 = 选到
   // 开头）。`hitTestByte` 自己会夹到最近的插入点，所以不需要额外夹。
-  extendCaretTo(windowX - absoluteBounds().left);
+  const Rect abs = absoluteBounds();
+  extendCaretTo(windowX - abs.left, windowY - abs.top);
 }
 
 // 指针离开窗口：结束拖选。
@@ -572,19 +776,58 @@ void Input::drawSelf(Canvas& canvas) {
   // 按插入点画就是这个字符格的范围，与系统的观感一致。
   std::size_t selBegin = 0;
   std::size_t selEnd = 0;
+  const std::string shown = displayText();
+  const std::vector<VisualLine> lines = multiline ? layoutLines()
+                                                  : std::vector<VisualLine>{};
+  const int step = lineAdvance();
+  const int lineH = native::lineHeight(pixelSize, bold);
   if (selectionRange(&selBegin, &selEnd)) {
-    const int x1 = area.left + xForByte(selBegin) - scroll_;
-    const int x2 = area.left + xForByte(selEnd) - scroll_;
-    if (x2 > x1) {
-      canvas.fillRect(Rect{x1, area.top, x2, area.bottom}, t.selBg);
+    if (multiline) {
+      for (std::size_t i = 0; i < lines.size(); ++i) {
+        const VisualLine& ln = lines[i];
+        const std::size_t b = std::max(selBegin, ln.start);
+        const std::size_t e = std::min(selEnd, ln.end);
+        const int top = area.top + static_cast<int>(i) * step - scrollY_;
+        const int bottom = top + lineH;
+        if (bottom < area.top || top > area.bottom) continue;
+        if (b < e) {
+          const int x1 = area.left + xInLine(ln, b);
+          const int x2 = area.left + xInLine(ln, e);
+          if (x2 > x1) canvas.fillRect(Rect{x1, top, x2, bottom}, t.selBg);
+        }
+        // 换行符被选中时，行尾补一小段高亮，提示选区跨到了下一行。
+        if (ln.end < shown.size() && shown[ln.end] == '\n' &&
+            selBegin <= ln.end && selEnd > ln.end) {
+          const int x1 = area.left + (ln.offsets.empty() ? 0 : ln.offsets.back());
+          canvas.fillRect(Rect{x1, top, x1 + scale(4), bottom}, t.selBg);
+        }
+      }
+    } else {
+      const int x1 = area.left + xForByte(selBegin) - scroll_;
+      const int x2 = area.left + xForByte(selEnd) - scroll_;
+      if (x2 > x1) {
+        canvas.fillRect(Rect{x1, area.top, x2, area.bottom}, t.selBg);
+      }
     }
   }
 
-  const std::string shown = displayText();
   if (shown.empty()) {
     // 占位提示与光标可以并存：空输入框也要能看见插入点。
     if (!cue.empty()) {
-      canvas.drawText(cue, area, t.textFaint, pixelSize, bold, 0);
+      const Rect cueBox{area.left, area.top, area.right, area.top + lineH};
+      canvas.drawText(cue, multiline ? cueBox : area, t.textFaint, pixelSize,
+                      bold, 0);
+    }
+  } else if (multiline) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+      const VisualLine& ln = lines[i];
+      const int top = area.top + static_cast<int>(i) * step - scrollY_;
+      if (top + lineH < area.top || top > area.bottom) continue;
+      if (ln.end <= ln.start) continue;
+      const std::string seg = shown.substr(ln.start, ln.end - ln.start);
+      const Rect lineBox{area.left, top, area.right, top + lineH};
+      canvas.drawRunAt(seg, ln.offsets, area.left, lineBox, ink, pixelSize,
+                       bold);
     }
   } else {
     // ── 逐字画在自己的插入点上，不整串一次画 ──
@@ -608,8 +851,18 @@ void Input::drawSelf(Canvas& canvas) {
     // 1px 竖线 + 普通填充：实测 fillRect 在整数坐标下就是单列实色。
     // 位置与字形同源（xForByte 走的是同一份排版表），所以不会压着字。
     const int bar = std::max(1, scale(1));
-    const int caretX = area.left + xForByte(caret_) - scroll_;
-    canvas.fillRect(Rect{caretX, area.top, caretX + bar, area.bottom}, t.accent);
+    if (multiline) {
+      const int index = caretLineIndex();
+      const VisualLine& ln = lines[static_cast<std::size_t>(index)];
+      const int caretX = area.left + xInLine(ln, caret_);
+      const int caretY = area.top + index * step - scrollY_;
+      canvas.fillRect(Rect{caretX, caretY, caretX + bar, caretY + lineH},
+                      t.accent);
+    } else {
+      const int caretX = area.left + xForByte(caret_) - scroll_;
+      canvas.fillRect(Rect{caretX, area.top, caretX + bar, area.bottom},
+                      t.accent);
+    }
   }
   canvas.popClip();
 
@@ -622,6 +875,7 @@ void Input::drawSelf(Canvas& canvas) {
 Value Input::getProperty(const std::string& name) const {
   if (name == "cue") return Value(cue);
   if (name == "password") return Value(password);
+  if (name == "multiline") return Value(multiline);
   if (name == "pad_x") return Value(static_cast<long long>(padX));
   // 尾部图标回的是**资源名**（`"search"`），不是 Icon 对象：XML 里写的就是
   // 名字，脚本设完再读回来该拿到同一个东西。Icon 对象没有可比较的形状，
@@ -665,6 +919,17 @@ bool Input::setProperty(const std::string& name, const Value& value) {
     password = value.toBool();
     // 换显示形态后排版表整份失效（掩码与原文的码点数相同，但字形宽度不同）。
     offsetsKey_.clear();
+    lines_.clear();
+    ensureCaretVisible();
+    invalidate();
+    return true;
+  }
+  if (name == "multiline") {
+    multiline = value.toBool();
+    offsetsKey_.clear();
+    lines_.clear();
+    scroll_ = 0;
+    scrollY_ = 0;
     ensureCaretVisible();
     invalidate();
     return true;
@@ -699,6 +964,7 @@ bool Input::setProperty(const std::string& name, const Value& value) {
   }
   if (name == "pad_x") {
     padX = std::max(0, static_cast<int>(value.toInt()));
+    lines_.clear();
     requestLayout();
     return true;
   }
@@ -708,6 +974,7 @@ bool Input::setProperty(const std::string& name, const Value& value) {
   // `substr(begin, end-begin)` 会抛出去。
   if (handled && (name == "text" || name == "font_size" || name == "bold")) {
     offsetsKey_.clear();
+    lines_.clear();
     const std::size_t size = text.size();
     caret_ = std::min(caret_, size);
     selectBegin_ = std::min(selectBegin_, size);
@@ -752,6 +1019,12 @@ bool Input::dispatchKey(const std::string& key) {
     if (base == "V") {
       return pasteClipboard();
     }
+    if (multiline && base == "Home") {
+      return moveCaret(0, shift);
+    }
+    if (multiline && base == "End") {
+      return moveCaret(text.size(), shift);
+    }
   }
 
   if (base == "Backspace") {
@@ -761,6 +1034,9 @@ bool Input::dispatchKey(const std::string& key) {
   if (base == "Delete") {
     eraseForward();
     return true;
+  }
+  if (multiline && (base == "Up" || base == "Down")) {
+    return moveCaretVertical(base == "Up" ? -1 : 1, shift);
   }
   // ── 移动光标 ──
   //
@@ -785,14 +1061,35 @@ bool Input::dispatchKey(const std::string& key) {
     return moveCaret(target, shift);
   }
   if (base == "Home") {
+    if (multiline) {
+      const std::vector<VisualLine> lines = layoutLines();
+      const int index = caretLineIndex();
+      return moveCaret(lines[static_cast<std::size_t>(index)].start, shift);
+    }
     return moveCaret(0, shift);
   }
   if (base == "End") {
+    if (multiline) {
+      const std::vector<VisualLine> lines = layoutLines();
+      const int index = caretLineIndex();
+      return moveCaret(lines[static_cast<std::size_t>(index)].end, shift);
+    }
     return moveCaret(text.size(), shift);
   }
-  if (base == "Return" && onSubmit) {
-    onSubmit(Value(text));
-    return true;
+  if (base == "Return") {
+    if (multiline) {
+      // 多行输入框：Shift+Enter 插入换行，单独 Enter 仍触发提交。
+      if (shift || !onSubmit) {
+        insertText("\n");
+        return true;
+      }
+      onSubmit(Value(text));
+      return true;
+    }
+    if (onSubmit) {
+      onSubmit(Value(text));
+      return true;
+    }
   }
   // 回车仍然冒泡给窗口（脚本常常把它当「确认」）；这里只是先给 onSubmit
   // 一次机会，消费与否由它自己决定——没有 onSubmit 时不拦。

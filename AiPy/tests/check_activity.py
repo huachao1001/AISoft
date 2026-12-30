@@ -1229,6 +1229,53 @@ CASES = [
         '    print("unhashable")\n',
         'unhashable\n',
     ),
+    (
+        '普通类方法与构造关键字实参',
+        'class Point:\n'
+        '    def __init__(self, x=0, y=0):\n'
+        '        self.x = x\n'
+        '        self.y = y\n'
+        '    def move(self, dx=1, dy=1):\n'
+        '        self.x = self.x + dx\n'
+        '        self.y = self.y + dy\n'
+        '        return self.x * 10 + self.y\n'
+        'p = Point(y=3, x=2)\n'
+        'print(p.x, p.y)\n'
+        'print(p.move(dy=5, dx=4))\n',
+        '2 3\n68\n',
+    ),
+    (
+        '类方法静态方法与 super 关键字',
+        'class Base:\n'
+        '    def calc(self, a=0, b=0):\n'
+        '        return a * 10 + b\n'
+        'class Child(Base):\n'
+        '    @classmethod\n'
+        '    def name(cls, suffix="!"):\n'
+        '        return "child" + suffix\n'
+        '    @staticmethod\n'
+        '    def pair(x=0, y=0):\n'
+        '        return x - y\n'
+        '    def calc(self, a=0, b=0):\n'
+        '        return super().calc(b=b, a=a) + 1\n'
+        'print(Child.name(suffix="?"))\n'
+        'print(Child.pair(y=2, x=9))\n'
+        'print(Child().calc(a=4, b=7))\n',
+        'child?\n7\n48\n',
+    ),
+    (
+        '方法值与内建值关键字',
+        'class Box:\n'
+        '    def add(self, a=0, b=0):\n'
+        '        return a + b\n'
+        'f = Box().add\n'
+        'print(f(b=5, a=3))\n'
+        's = sorted\n'
+        'print(s([3, 1, 2], reverse=True))\n'
+        'i = int\n'
+        'print(i("ff", base=16))\n',
+        '8\n[3, 2, 1]\n255\n',
+    ),
     # ── 期望被拒绝的 ──
     (
         '两个 Activity 被拒绝',

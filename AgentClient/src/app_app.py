@@ -1392,7 +1392,7 @@ class AgentClientApp(AgentClientBase):
         self.file_mode = "auto"
         self.file_scroll = 0
         self.editor_key = ""
-        self.file_tree.items = self.file_model.items
+        self._sync_file_tree()
         self.file_tree.expanded = False
         self.file_tree.selected = -1
         self.win.layout()

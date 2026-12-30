@@ -209,8 +209,9 @@ void Window::mouseDown(int windowX, int windowY, bool shift) {
   for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
     if (!probe->takesFocus()) continue;
     probe->focused = true;
-    // 「光标落在第几个字」只有控件自己算得出来，所以给它局部横坐标。
-    probe->focusAt(windowX - probe->absoluteBounds().left);
+    // 多行输入需要纵坐标定位到点击的那一行，单行控件忽略 y。
+    const Rect probeAbs = probe->absoluteBounds();
+    probe->focusAtPoint(windowX - probeAbs.left, windowY - probeAbs.top);
     break;
   }
 
@@ -237,7 +238,8 @@ bool Window::doubleClick(int windowX, int windowY) {
   for (View* probe = target.get(); probe != nullptr; probe = probe->parent()) {
     if (!probe->takesFocus()) continue;
     probe->focused = true;
-    probe->focusAt(windowX - probe->absoluteBounds().left);
+    const Rect probeAbs = probe->absoluteBounds();
+    probe->focusAtPoint(windowX - probeAbs.left, windowY - probeAbs.top);
     break;
   }
   const bool handled = content_->dispatchDoubleClick(windowX, windowY);

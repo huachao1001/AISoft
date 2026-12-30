@@ -5,13 +5,13 @@
   "rules": [
     {
       "type": "tag",
-      "regex": "</?[A-Za-z][A-Za-z0-9:_-]*|/?>",
+      "regex": "<\\??/?[A-Za-z][A-Za-z0-9:_-]*|/?>|\\?>",
       "color": "#800000"
     },
     {
       "type": "attribute",
       "regex": "\\b[A-Za-z_:][A-Za-z0-9_.:-]*\\s*=",
-      "color": "#E50000"
+      "color": "#FF0000"
     },
     {
       "type": "comment",
@@ -22,22 +22,22 @@
     {
       "type": "string",
       "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
-      "color": "#A31515"
+      "color": "#0000FF"
     },
     {
       "type": "string",
       "regex": "'(?:\\\\.|[^'\\\\])*'",
-      "color": "#A31515"
+      "color": "#0000FF"
     },
     {
       "type": "number",
       "regex": "\\b(?:0[xX][0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
-      "color": "#098658"
+      "color": "#0000FF"
     },
     {
       "type": "operator",
       "regex": "[+\\-*/%=!<>&|\\^~?]+",
-      "color": "#1F2328"
+      "color": "#000000"
     }
   ]
 }

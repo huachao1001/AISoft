@@ -229,6 +229,33 @@ def main(argv):
             '25\n'
             '25\n')
 
+        print('── 本地模块函数与类的关键字实参 ──')
+        expect_output(pcc, aipy_run, scratch, 'keyword_args', [
+            ('mathx.py',
+             'def add(a, b=2, c=3):\n'
+             '    return a * 100 + b * 10 + c\n'
+             '\n'
+             'class Box:\n'
+             '    def __init__(self, x=1, y=2):\n'
+             '        self.x = x\n'
+             '        self.y = y\n'
+             '    def total(self, k=0):\n'
+             '        return self.x + self.y + k\n'),
+        ],
+            'from mathx import add, Box\n'
+            'import mathx\n'
+            'print(add(c=9, a=1))\n'
+            'print(mathx.add(b=5, a=2))\n'
+            'b = Box(y=8, x=3)\n'
+            'print(b.x, b.y)\n'
+            'print(b.total(k=4))\n'
+            'print(mathx.Box(x=7).total())\n',
+            '129\n'
+            '253\n'
+            '3 8\n'
+            '15\n'
+            '9\n')
+
         print('── import 后 from-import 同一个模块 ──')
         expect_output(pcc, aipy_run, scratch, 'mixed', [
             ('lib.py',

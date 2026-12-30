@@ -63,6 +63,7 @@ struct CustomFormat {
   bool fitWidth = false;
   bool alignRight = false;
   bool trailingLink = false;
+  bool singleLine = false;
   int maxWidthPercent = 100;
   bool hasEndRegex = false;
   std::string endPattern;
@@ -1267,6 +1268,8 @@ bool parseCustomFormat(const Value& item, CustomFormat* out, bool matchText = tr
       rule.fitWidth = v.toString() == "fit";
     } else if (key == "trailing_link") {
       rule.trailingLink = v.toBool();
+    } else if (key == "single_line") {
+      rule.singleLine = v.toBool();
     } else if (key == "align") {
       rule.alignRight = v.toString() == "right";
     } else if (key == "max_width_percent" && v.isNumber()) {
@@ -1606,6 +1609,7 @@ Value customFormatsToValue(const std::vector<CustomFormat>& rules) {
     if (rule.fitWidth) rput("width", Value("fit"));
     if (rule.alignRight) rput("align", Value("right"));
     if (rule.trailingLink) rput("trailing_link", Value(true));
+    if (rule.singleLine) rput("single_line", Value(true));
     if (rule.maxWidthPercent != 100) {
       rput("max_width_percent", Value(rule.maxWidthPercent));
     }
@@ -2328,6 +2332,29 @@ struct MarkdownPreview::Impl {
     return y + lines.back().height;
   }
 
+  // 与 buildLine / 绘制同一套 span 宽度，避免逐字符取整累积后超出代码框。
+  int measureCodeRange(const StyledText& styled, std::size_t start,
+                       std::size_t end, int fontPx, Color baseColor,
+                       bool baseBold, bool baseItalic,
+                       const std::string& baseFamily) const {
+    if (end <= start) return 0;
+    if (styled.spans.empty()) {
+      return advanceCached(styled.text.substr(start, end - start), fontPx,
+                           baseBold, style.codeMono, baseItalic, baseFamily);
+    }
+    int total = 0;
+    std::size_t i = start;
+    while (i < end) {
+      Span span = styleAt(styled, baseColor, baseBold, i);
+      const std::size_t stop = std::min(span.end, end);
+      if (stop <= i) break;
+      total += advanceCached(styled.text.substr(i, stop - i), fontPx, span.bold,
+                             span.mono, span.italic, span.family);
+      i = stop;
+    }
+    return total;
+  }
+
   // 代码按原文换行。段落排版会清掉行首尾空格，还会在换行时拉宽词间距。
   int addCodeLine(const StyledText& styled, int x, int top, int maxW,
                   int fontPx, int lineH) const {
@@ -2336,31 +2363,59 @@ struct MarkdownPreview::Impl {
     // 预留一个很小的安全边距，避免最后几个字符越过代码卡片右边界。
     const int safeW = std::max(20, maxW - px(8));
     const std::size_t total = styled.text.size();
-    int y = top;
-    std::size_t lineStart = 0;
-    int width = 0;
-    std::size_t i = 0;
-    while (i < total) {
+    if (total == 0) {
+      emitLine(styled, 0, 0, x, top, fontPx, lineH, maxW, style.codeText,
+               style.codeBold, style.codeItalic, style.codeFamily);
+      return top + lineH;
+    }
+    std::vector<std::size_t> cuts;
+    cuts.reserve(total + 1);
+    cuts.push_back(0);
+    std::size_t p = 0;
+    while (p < total) {
       std::size_t len = 0;
-      utf8Decode(styled.text, i, &len);
+      utf8Decode(styled.text, p, &len);
       if (len == 0) len = 1;
-      const int cw = advanceCached(styled.text.substr(i, len), fontPx,
-                                   style.codeBold, style.codeMono,
-                                   style.codeItalic, style.codeFamily);
-      if (i > lineStart && width + cw > safeW) {
-        emitLine(styled, lineStart, i, x, y, fontPx, lineH, maxW,
+      p = std::min(total, p + len);
+      cuts.push_back(p);
+    }
+    int y = top;
+    std::size_t index = 0;
+    while (index + 1 < cuts.size()) {
+      const std::size_t start = cuts[index];
+      const int remaining = measureCodeRange(
+          styled, start, total, fontPx, style.codeText, style.codeBold,
+          style.codeItalic, style.codeFamily);
+      if (remaining <= safeW) {
+        emitLine(styled, start, total, x, y, fontPx, lineH, maxW,
                  style.codeText, style.codeBold, style.codeItalic,
                  style.codeFamily);
         y += lineH;
-        lineStart = i;
-        width = 0;
+        break;
       }
-      width += cw;
-      i += len;
+      std::size_t lo = index + 1;
+      std::size_t hi = cuts.size() - 1;
+      if (measureCodeRange(styled, start, cuts[lo], fontPx, style.codeText,
+                           style.codeBold, style.codeItalic,
+                           style.codeFamily) <= safeW) {
+        while (lo < hi) {
+          const std::size_t mid = (lo + hi + 1) / 2;
+          if (measureCodeRange(styled, start, cuts[mid], fontPx,
+                               style.codeText, style.codeBold,
+                               style.codeItalic, style.codeFamily) <= safeW) {
+            lo = mid;
+          } else {
+            hi = mid - 1;
+          }
+        }
+      }
+      emitLine(styled, start, cuts[lo], x, y, fontPx, lineH, maxW,
+               style.codeText, style.codeBold, style.codeItalic,
+               style.codeFamily);
+      y += lineH;
+      index = lo;
     }
-    emitLine(styled, lineStart, total, x, y, fontPx, lineH, maxW,
-             style.codeText, style.codeBold, style.codeItalic, style.codeFamily);
-    return y + lineH;
+    return y;
   }
 
   int addInline(const std::string& text, int x, int top, int maxW,
@@ -2649,8 +2704,15 @@ struct MarkdownPreview::Impl {
           styled.spans.push_back(sp);
           applyInlineFormats(styled, style);
         }
-        y = addRuns(styled, innerX, y, textWidth, innerX, textWidth, bFont, bLine,
-                    bColor, bBold, rule.markdown, bItalic, bFamily);
+        if (rule.singleLine) {
+          // 调用方已按可用宽度截断，单行直接排版，避免逐词取整导致多出一次换行。
+          emitLine(styled, 0, styled.text.size(), innerX, y, bFont, bLine,
+                   innerW, bColor, bBold, bItalic, bFamily);
+          y += lines.back().height;
+        } else {
+          y = addRuns(styled, innerX, y, textWidth, innerX, textWidth, bFont, bLine,
+                      bColor, bBold, rule.markdown, bItalic, bFamily);
+        }
       }
       if (action.linkPadX) {
         const int startY = stacked ? y + px(6) : top + padY;
@@ -3815,8 +3877,10 @@ struct MarkdownPreview::Impl {
             const int radius = std::min(px(span.borderRadius), std::min(w, h) / 2);
             if (radius > 0) canvas.pushClipRound(area, radius);
             Color imageTint = span.imageTint == kNoColor ? span.color : span.imageTint;
+            // 链接内的图标默认跟随链接色；调用方显式指定不同 tint 时保留原色。
             if (!span.url.empty() && span.url == hoveredLink &&
-                style.linkHover != kNoColor && colorAlpha(imageTint) == 0) {
+                style.linkHover != kNoColor &&
+                (span.imageTint == kNoColor || span.imageTint == span.color)) {
               imageTint = style.linkHover;
             }
             span.image->drawInto(canvas, area, imageTint);

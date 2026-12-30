@@ -332,6 +332,7 @@ const Attribute kAttributes[] = {
     {"centered", "centered", ValueType::kBool},
     {"collapsed", "collapsed", ValueType::kBool},
     {"password", "password", ValueType::kBool},
+    {"multiline", "multiline", ValueType::kBool},
     // 树：`expanded="true"` 打开时全展开。单行的展开状态由 `selected` 沿着
     // 祖先链展开——XML 里写不出「第 3 行展开、第 4 行不展开」那种粒度。
     {"expanded", "expanded", ValueType::kBool},

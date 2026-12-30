@@ -249,6 +249,7 @@ bool CodeGen::compileClass(const Node& classNode) {
       const int index = rawFunctionIndex(qualified);
       if (index < 0) return failAt(diag::duplicateFunction(qualified), member);
       memberNames.push_back(member.text);
+      if (!emitDefaultValuesFor(member, index)) return false;
       emit("MAKE_FUNCTION", member);
       emitU16(index);
       emitU16(0);
@@ -604,8 +605,14 @@ bool CodeGen::emitDefaultValuesFor(const Node& node, int index) {
           functions_[static_cast<std::size_t>(index)].blockIndex)];
   if (target.defaultSlot < 0) return true;
 
-  const bool isMethod = !args.params.empty() && args.params[0] == "self";
-  const std::size_t firstParam = isMethod ? 1 : 0;
+  // 注册时是否剥掉了 self，要看参数表长度：Activity 方法剥掉了，
+  // 普通类方法保留 self。只按「第一个参数叫 self」判断会把普通类方法
+  // 的默认值写偏一格，也会误伤顶层 `def f(self=1)`。
+  const std::size_t expectedWithSelf =
+      args.params.size() + args.kwonlyParams.size();
+  const bool strippedSelf =
+      target.paramCount < static_cast<int>(expectedWithSelf);
+  const std::size_t firstParam = strippedSelf ? 1 : 0;
 
   // 列表与 paramCount 等长，按参数下标直接放默认值。没有默认值的位置只是
   // 占位（None）——函数表里的 defaultMask 告诉 VM 哪些位置是真的，占位值

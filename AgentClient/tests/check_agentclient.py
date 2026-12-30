@@ -2279,17 +2279,18 @@ def check_file_views(hwnd):
         key_combo(hwnd, VK_CONTROL, VK_C)
         return read_clipboard() or ""
 
-    modified = (0, 86, 232)
+    modified = (184, 134, 11)
     wait_for(lambda: count_color(capture_client(hwnd)[0], rect(75, 80, 300, 100),
                                  modified, 12) > 6, "目录 Git 修改颜色")
     check(count_color(capture_client(hwnd)[0], rect(75, 132, 300, 158),
-                      modified, 12) > 10, "浅色文件树中修改过的目录和文件均显示蓝色")
+                      modified, 12) > 10, "浅色文件树中修改过的目录和文件均显示黄色")
     click_design(hwnd, 130, 119)
     wait_for(lambda: selected(977), "未修改的 Markdown 以源码打开")
     click_design(hwnd, 130, 145)
-    wait_for(lambda: selected(977) and count_color(
-        capture_client(hwnd)[0], rect(320, 108, 676, 165), (249, 228, 231), 8) > 100,
-        "修改后的 Markdown 默认打开左右对比")
+    wait_for(lambda: selected(977) and (
+        count_color(capture_client(hwnd)[0], rect(320, 80, 1076, 300), (251, 233, 235), 8) > 100 or
+        count_color(capture_client(hwnd)[0], rect(320, 80, 1076, 300), (230, 244, 234), 8) > 100),
+        "修改后的 Markdown 默认打开差异视图")
     click_design(hwnd, 909, 56)
     check(selected(909) and "# Current" in copy_pane(450), "切换到最新单栏源码")
     click_design(hwnd, 943, 56)
@@ -2303,8 +2304,9 @@ def check_file_views(hwnd):
     check(selected(1045) and "# Current" in source and "Current" in rendered and "# Current" not in rendered,
           "双栏左侧显示源码，右侧显示渲染结果")
     click_design(hwnd, 977, 56)
-    check(selected(977) and "Original" in copy_pane(450) and "Current" in copy_pane(850),
-          "重新切回 Git 左右对比保留两个版本")
+    diff = copy_pane(450)
+    check(selected(977) and "Original" in diff and "Current" in diff,
+          "重新切回统一差异视图保留两个版本")
 
 
 def check_project_drop(hwnd, pid, fixture):

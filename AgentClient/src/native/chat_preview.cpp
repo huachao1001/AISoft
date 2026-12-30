@@ -42,16 +42,10 @@ Value blockStyle(const std::string& role) {
                  {"border_width", 1}, {"border_radius", 16}, {"pad_x", 16},
                  {"pad_y", 14}, {"margin_top", 0}, {"margin_bottom", 17}});
   }
-  if (role == "fold" || role == "trace") {
-    return dict({{"markdown", true}, {"trailing_link", role == "fold"},
+  if (role == "fold" || role == "trace" || role == "compact") {
+    return dict({{"markdown", true}, {"single_line", role != "trace"},
                  {"font_size", 13}, {"color", kHint},
                  {"pad_x", 0}, {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 14}});
-  }
-  if (role == "compact") {
-    return dict({{"markdown", true}, {"width", "fit"}, {"font_size", 12},
-                 {"color", kHint}, {"bg", "#F1F2F3"}, {"border_radius", 16},
-                 {"pad_x", 12}, {"pad_y", 6}, {"margin_top", 2},
-                 {"margin_bottom", 14}});
   }
   if (role == "status" || role == "detail") {
     return dict({{"markdown", false}, {"font_size", role == "status" ? 12 : 11},
@@ -59,7 +53,7 @@ Value blockStyle(const std::string& role) {
                  {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 2}});
   }
   if (role == "entry") {
-    return dict({{"markdown", true}, {"trailing_link", true}, {"font_size", 13},
+    return dict({{"markdown", true}, {"single_line", true}, {"font_size", 13},
                  {"color", kHint}, {"pad_x", 7}, {"pad_y", 0},
                  {"margin_top", 0}, {"margin_bottom", 3}});
   }
@@ -73,12 +67,11 @@ std::string foldTitle(const Value::List& row) {
   const auto leading = icon.empty() ? std::string() : "![ ](icon:" + icon + ")  ";
   const auto title = row[1].toString();
   if (url.empty()) return leading + title;
-  // 标题保持整行可点击，箭头单独占最后一行。MarkdownPreview 的
-  // trailing_link 会把最后一个链接贴到块的右边，而不是接在截断文本后面。
+  // 箭头紧跟在标题文字后面，文字与箭头都指向同一个折叠链接。
   // 右、下方向使用同一套 Chevron SVG，展开时切换为旋转后的资源。
   const char* arrow = row[4].toBool() ? "down" : "right";
   const char* alt = row[4].toBool() ? "⌄" : "›";
-  return "[" + leading + "⟦" + title + "⟧](" + url + ")\n"
+  return "[" + leading + "⟦" + title + "⟧](" + url + ") "
          "[![" + std::string(alt) + "](" + "icon:" + arrow + ")](" + url + ")";
 }
 
