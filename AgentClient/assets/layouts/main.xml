@@ -89,7 +89,7 @@
   <ImageView id="iconPlus" x="280" y="46" width="22" height="22"
              icon="images/icon_plus.svg" fit="contain" foreground="#565658"/>
   <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
-             icon="images/icon_chat_menu.svg" fit="contain" foreground="#565658"/>
+             icon="images/icon_refresh.svg" fit="contain" foreground="#565658"/>
 
   <ImageView id="toolFolder" x="408" y="716" width="20" height="20"
              icon="images/icon_folder.svg" fit="contain" foreground="#565658"/>
@@ -133,9 +133,9 @@
             hover_background="#33A6A6A6" border_width="0" padding="0"
             border_radius="6"/>
     <Button id="titleMin" role="minimize" x="946" y="0" width="44" height="32"
-            hover_foreground="#F2F2F2" hover_background="#B3A6A6A6"/>
+            hover_foreground="#4D4D4D" hover_background="#B3A6A6A6"/>
     <Button id="titleMax" role="maximize" x="990" y="0" width="44" height="32"
-            hover_foreground="#F2F2F2" hover_background="#B3A6A6A6"/>
+            hover_foreground="#4D4D4D" hover_background="#B3A6A6A6"/>
     <Button id="titleClose" role="close" x="1034" y="0" width="46" height="32"
             hover_background="#CCC42B1C"/>
   </View>

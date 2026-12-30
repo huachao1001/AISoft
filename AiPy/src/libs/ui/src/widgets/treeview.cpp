@@ -599,6 +599,7 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
     for (std::size_t i = 0; i < items.size() && i < expanded_.size(); ++i) {
       if (expanded_[i]) wasExpanded.push_back(rowKey(static_cast<int>(i)));
     }
+    const int keepScroll = scrollOffset();
     const std::string wasSelected =
         selected >= 0 && selected < static_cast<int>(items.size())
             ? rowKey(selected)
@@ -655,7 +656,8 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
       }
     }
     rebuildRows();
-    setScrollOffset(0);
+    // 展开/刷新会重设 items；保留原滚动位置，避免点击项在鼠标下发生偏移。
+    setScrollOffset(keepScroll);
     requestLayoutInternal();
     return true;
   }

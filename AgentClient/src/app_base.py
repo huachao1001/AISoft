@@ -24,9 +24,11 @@ from src.model_geometry import _model_page_geometry, _model_modal_geometry
 from src.chat_render import *
 from src.chat_render import _has_activity, _activity_icon, _activity_header, _trace_literal, _group_type, _entry, _command_entry, _literal_block, _tool_name, _tool_entry, _thumbnail, _group_parts, _all_same_tool, _activity_parts, _entry_icons, _decode_file_url, _chat_file_path, _chat_picture, _chat_images, _user_attachments, _output_file_path, _assistant_parts, _chat_parts
 from src.extras import _AgentClientExtras
+from src.preview_ui import _PreviewExtras
+from src.ui_shared import paint_nav_glow
 
 
-class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
+class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
     def __init__(self):
         self.win = ui.window("AgentClient")
         self.win.width = _px(WINDOW_W)
@@ -160,6 +162,15 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
         self.model_popup_view.on_paint = self.paint_model_selector_popup
         self.model_popup_view.on_click = self.on_model_selector_popup_click
         self.root.add(self.model_popup_view)
+        self.svg_preview_view = ui.view()
+        self.svg_preview_view.visible = False
+        self.svg_preview_view.background = "transparent"
+        self.svg_preview_view.border_width = 0
+        self.svg_preview_view.on_paint = self.paint_svg_preview
+        self.svg_preview_view.on_click = self._close_svg_preview
+        self.root.add(self.svg_preview_view)
+        self.svg_preview_icon = None
+        self.svg_preview_path = ""
         self.project_menu = ui.load("layouts/project_menu")
         self.project_menu.on_click = self.close_project_menu
         self.project_popup = self.project_menu.find("projectPopup")
@@ -749,7 +760,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
         if mode not in _file_views(node):
             return
         if mode == "photo":
-            self._open_picture(node["path"].replace("\\", "/"))
+            if _file_ext(node.get("name", "")).lower() == "svg":
+                self._open_svg_preview(node["path"])
+            else:
+                self._open_picture(node["path"].replace("\\", "/"))
             return
         if mode == "audio":
             node["display"] = "audio"
@@ -823,6 +837,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
         self.model_popup_view.y = 0
         self.model_popup_view.width = _px(width)
         self.model_popup_view.height = _px(height)
+        self.svg_preview_view.x = 0
+        self.svg_preview_view.y = 0
+        self.svg_preview_view.width = _px(width)
+        self.svg_preview_view.height = _px(height)
 
         self._sync_chat_preview(width, height, False)
         self.picture_panel.width = _px(width)
@@ -1010,7 +1028,12 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
             self.hover = ""
             self.win.invalidate()
             return
-        self.open_file(self._load_file_node(node))
+        loaded = self._load_file_node(node)
+        self.open_file(loaded)
+        if (loaded.get("media") == "image" and
+                _file_ext(node.get("label", "")).lower() != "svg"):
+            # 普通图片不是代码，点击文件直接打开图片预览。
+            self._open_picture(loaded["path"].replace("\\", "/"))
 
     def open_file(self, node):
         self.hide_file_tip()
@@ -1065,6 +1088,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
         if change["original"]:
             node["left_label"] += " · " + change["original"]
         self.open_file(node)
+        if (not node.get("deleted", False) and
+                node.get("media") == "image" and
+                _file_ext(node.get("name", "")).lower() != "svg"):
+            self._open_picture(node["path"].replace("\\", "/"))
 
     def _start_async_file_read(self, node):
         mode = self.file_mode
@@ -1178,6 +1205,8 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
     def on_window_key(self, ev):
         if self.model_selector_open and ev[0] == "Escape":
             self._close_model_selector()
+        elif self.svg_preview_view.visible and ev[0] == "Escape":
+            self._close_svg_preview(ev)
         elif self.picture_panel.visible and ev[0] == "Escape":
             self.picture_panel.image = None
         elif self.project_menu.visible and ev[0] == "Escape":
@@ -1416,28 +1445,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
         for item in items:
             key = item[0]
             if active.get(key) == self.nav_mode:
-                # 选中态用多层低透明度蓝色向外扩散形成柔光，不再画实心矩形底。
-                glow = [
-                    (12, "#062E7CF6"), (9, "#082E7CF6"),
-                    (6, "#0D2E7CF6"), (3, "#172E7CF6"),
-                ]
-                for spread, color in glow:
-                    p.fill_round_rect(item[1] - spread, item[2] - spread,
-                                      item[3] + spread * 2,
-                                      item[4] + spread * 2,
-                                      16 + spread, color)
-            if self.hover == key:
+                paint_nav_glow(p, item[1] + item[3] // 2,
+                               item[2] + item[4] // 2, 18, 46)
+            if self.hover == key and active.get(key) != self.nav_mode:
                 p.fill_round_rect(item[1] + 2, item[2] + 2, item[3] - 4,
                                   item[4] - 4, 10, HOVER_BG)
         if self.nav_mode == "model":
-            sx = 6
             sy = max(40, height - 56)
-            for spread, color in [
-                    (10, "#062E7CF6"), (7, "#082E7CF6"),
-                    (4, "#0D2E7CF6"), (2, "#172E7CF6")]:
-                p.fill_round_rect(sx - spread, sy - spread,
-                                  48 + spread * 2, 48 + spread * 2,
-                                  14 + spread, color)
+            paint_nav_glow(p, 30, sy + 24, 14, 36)
 
     def _paint_file_views(self, p, width):
         node = self.current_file

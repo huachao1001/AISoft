@@ -1684,8 +1684,10 @@ class AgentClientApp(AgentClientBase):
         self.chat_preview.selection = None
         chat_icon = "nav_chat_fill.svg" if chat_active else "nav_chat.svg"
         file_icon = "nav_file_fill.svg" if file_active else "icon_folder.svg"
+        git_icon = "nav_git_fill.svg" if git_active else "nav_git.svg"
         self.nav_chat.icon = self.icons[chat_icon]
         self.nav_file.icon = self.icons[file_icon]
+        self.nav_git.icon = self.icons[git_icon]
         self.nav_settings.foreground = NAV_ACTIVE if model_active else NAV_INACTIVE
         self.nav_settings.hover_foreground = (NAV_ACTIVE_HOVER if model_active
                                               else NAV_INACTIVE_HOVER)

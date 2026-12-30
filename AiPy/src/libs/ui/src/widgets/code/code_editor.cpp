@@ -2063,12 +2063,17 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
     }
   }
 
+  std::size_t selBegin = 0;
+  std::size_t selEnd = 0;
+  const bool hasSelection = selectionRange(&selBegin, &selEnd);
+
   const std::size_t activeLine =
       owner->focused ? lineForOffset(caretPos)
                      : static_cast<std::size_t>(totalLines);
 
-  // VS Code 风格：聚焦时以极浅底色标出当前行，失焦时不打扰阅读。
-  if (activeLine < static_cast<std::size_t>(totalLines)) {
+  // VS Code 风格：聚焦且没有文本选区时以极浅底色标出当前行。
+  // 拖选文字时整行底色会和选区叠在一起，反而显得脏，选区期间不画。
+  if (!hasSelection && activeLine < static_cast<std::size_t>(totalLines)) {
     const int lineY =
         top + displayRow(activeLine) * lineHeightPx - scrollValue;
     if (lineY + lineHeightPx > 0 && lineY < height) {
@@ -2077,9 +2082,6 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
     }
   }
 
-  std::size_t selBegin = 0;
-  std::size_t selEnd = 0;
-  const bool hasSelection = selectionRange(&selBegin, &selEnd);
   if (hasSelection && contentRight > textX) {
     canvas.pushClip(Rect{textX, 0, contentRight, height});
     for (int i = firstLine; i <= lastLine; ++i) {

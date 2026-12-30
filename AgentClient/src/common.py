@@ -45,6 +45,11 @@ class _ScaledPainter:
         sy, sh = self._span(y, h)
         self._p.fill_round_rect(sx, sy, sw, sh, _px(radius), color)
 
+    def ellipse(self, x, y, w, h, color):
+        sx, sw = self._span(x, w)
+        sy, sh = self._span(y, h)
+        self._p.ellipse(sx, sy, sw, sh, color)
+
     def stroke_round_rect(self, x, y, w, h, radius, width, color):
         sx, sw = self._span(x, w)
         sy, sh = self._span(y, h)
@@ -129,6 +134,8 @@ ICON_FILES = [
     "nav_model.svg",
     "nav_model_fill.svg",
     "nav_git.svg",
+    "nav_git_fill.svg",
+    "icon_refresh.svg",
     "view_source.svg",
     "view_preview.svg",
     "view_split.svg",

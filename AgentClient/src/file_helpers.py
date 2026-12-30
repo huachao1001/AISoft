@@ -289,6 +289,21 @@ def _file_views(node):
     deleted = node.get("deleted", False)
     if not deleted and node.get("media") == "audio":
         return ["audio"]
+    if ext == "svg" and not deleted and 0 < node.get("size", 0) <= 12 * 1024 * 1024:
+        if node.get("text") is None and node.get("supported", False):
+            return ["photo"]
+        views = []
+        if not deleted:
+            views.append("source")
+        if node.get("git_before") is not None:
+            is_new = (node.get("git_before", "") == "" and not deleted and
+                      node.get("git_kind", "") in ["A", "U", "R"])
+            if ("change" not in node or node["change"]["base"]) and not is_new:
+                views.append("head")
+            if not deleted or node["git_before"]:
+                views.append("diff")
+        views.append("photo")
+        return views
     if not node["supported"]:
         if not deleted and ext in IMAGE_EXTS and node["size"] > 0 and node["size"] <= 12 * 1024 * 1024:
             return ["photo"]
