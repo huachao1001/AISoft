@@ -384,6 +384,13 @@ class Canvas {
   // align: 0 左、1 居中、2 右；垂直方向恒居中。
   virtual void drawText(const std::string& utf8, const Rect& box, Color color,
                         int fontSize, bool bold, int align) = 0;
+  // 指定字体族；family 为空或后端不用时退回 drawText。
+  virtual void drawTextStyled(const std::string& utf8, const Rect& box,
+                              Color color, int fontSize, bool bold, int align,
+                              const std::string& family) {
+    (void)family;
+    drawText(utf8, box, color, fontSize, bold, align);
+  }
   virtual void fillEllipse(const Rect& area, Color color) = 0;
 
   // ── 编辑类文本：一次排版，按排版原点画 ──
@@ -888,6 +895,8 @@ class View : public std::enable_shared_from_this<View> {
   int borderRadius = 0;
   int fontSize = 14;
   bool bold = false;
+  // 未指定时跟随全局界面字体；指定后按族名绘制（失败自动回退）。
+  std::string fontFamily;
   // 文本水平对齐：0 左、1 中、2 右
   int textAlign = 0;
   // 省略号截断：文本比可用宽度长时画 "…" 而不是被硬裁一半。
@@ -2896,6 +2905,7 @@ class Input : public View {
   bool dispatchMouseUp(int windowX, int windowY) override;
   void dispatchMouseMove(int windowX, int windowY) override;
   bool dispatchDoubleClick(int windowX, int windowY) override;
+  bool dispatchWheel(int windowX, int windowY, int delta) override;
   // 指针离开窗口：拖选文字/拖滑块需要跨窗口持续，由 continuesGesture 判定。
   bool continuesGestureOutsideWindow() const override;
   void cancelGesture() override;

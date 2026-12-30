@@ -454,6 +454,73 @@ def delete_model(store, provider_id, model_id):
     return True
 
 
+def parse_models_payload(text):
+    """解析 OpenAI 风格的 /models 响应，返回规范化模型列表。"""
+    if not isinstance(text, str) or text.strip() == "":
+        return []
+    try:
+        data = json.loads(text)
+    except Exception:
+        return []
+    items = []
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        raw = data.get("data", None)
+        if not isinstance(raw, list):
+            raw = data.get("models", None)
+        if isinstance(raw, list):
+            items = raw
+    models = []
+    seen = {}
+    for item in items:
+        if isinstance(item, str):
+            mid = item.strip()
+            raw_model = {}
+        elif isinstance(item, dict):
+            mid = _as_text(item.get("id", item.get("name", "")), "").strip()
+            raw_model = item
+        else:
+            continue
+        if mid == "" or seen.get(mid, False):
+            continue
+        seen[mid] = True
+        models.append(normalize_model(raw_model, mid))
+        if len(models) >= 1000:
+            break
+    return models
+
+
+def models_url_candidates(base_url):
+    base = str(base_url).strip()
+    while base.endswith("/"):
+        base = base[:-1]
+    if base == "":
+        return []
+    for suffix in ["/chat/completions", "/responses"]:
+        if base.endswith(suffix):
+            base = base[:len(base) - len(suffix)]
+    if base.endswith("/models"):
+        return [base]
+    if base.endswith("/v1"):
+        return [base + "/models"]
+    return [base + "/v1/models", base + "/models"]
+
+
+def replace_models(store, provider_id, models):
+    index = find_provider(store, provider_id)
+    if index < 0:
+        return 0
+    provider = store["providers"][index]
+    provider["models"] = models
+    if store.get("current_provider", "") == "" and len(models) > 0:
+        store["current_provider"] = provider_id
+        store["current_model"] = models[0].get("id", "")
+    ensure_current(store)
+    save_store(store)
+    return len(models)
+
+
 def set_current(store, provider_id, model_id):
     index = find_provider(store, provider_id)
     if index < 0:

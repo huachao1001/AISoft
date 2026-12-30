@@ -1050,6 +1050,35 @@ class GdiplusCanvas : public Canvas {
     }
   }
 
+  void drawTextStyled(const std::string& utf8, const Rect& box, Color color,
+                      int fontSize, bool bold, int align,
+                      const std::string& family) override {
+    if (family.empty() || hasEmoji(toWide(utf8))) {
+      drawText(utf8, box, color, fontSize, bold, align);
+      return;
+    }
+    if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
+    const std::wstring wide = toWide(utf8);
+    if (wide.empty()) return;
+    Gdiplus::SolidBrush brush(toGdi(color));
+    Gdiplus::StringFormat format;
+    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    format.SetTrimming(Gdiplus::StringTrimmingNone);
+    format.SetAlignment(align == 1 ? Gdiplus::StringAlignmentCenter
+                                   : (align == 2 ? Gdiplus::StringAlignmentFar
+                                                 : Gdiplus::StringAlignmentNear));
+    Gdiplus::Font* font = cachedFont(fontSize, bold, false, false, false, family);
+    if (font == nullptr) return;
+    const Gdiplus::RectF layout(
+        static_cast<Gdiplus::REAL>(box.left),
+        static_cast<Gdiplus::REAL>(box.top),
+        static_cast<Gdiplus::REAL>(box.width()),
+        static_cast<Gdiplus::REAL>(box.height()));
+    graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
+                          layout, &format, &brush);
+  }
+
   void fillEllipse(const Rect& area, Color color) override {
     if (area.isEmpty() || alphaOf(color) == 0) return;
     Gdiplus::SolidBrush brush(toGdi(color));

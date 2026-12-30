@@ -205,7 +205,7 @@ def _editor_language(name):
 
 GIT_TREE_COLORS = {
     "A": "#00762E", "U": "#007453", "R": "#7322D0",
-    "M": "#B8860B", "D": "#D00023", "!": "#B80071", "I": "#8C8C8C",
+    "M": "#B45309", "D": "#D00023", "!": "#B80071", "I": "#8C8C8C",
 }
 
 def _file_tree_icon(name):

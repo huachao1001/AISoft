@@ -99,9 +99,11 @@ TEXT_MUTED = "#9F9FA6"
 
 DIVIDER = "#DDDDDF"
 
-SELECTED_TITLE = "#EAF3FF"
+SELECTED_BG = "#DCE9FF"
 
-SELECTED_SUB = "#C0DBFF"
+SELECTED_TITLE = "#173B66"
+
+SELECTED_SUB = "#567292"
 
 SELECTION_BG = "#662E7CF6"
 
@@ -188,7 +190,8 @@ def _in_rect(x, y, rx, ry, rw, rh):
     return x >= rx and x < rx + rw and y >= ry and y < ry + rh
 
 def _input_top(height):
-    return height - 164
+    # 输入框底部留出一行用于显示与切换当前模型。
+    return height - 192
 
 def _input_width(width, content_x=317):
     iw = width - content_x - 19
@@ -204,8 +207,7 @@ def _nav_items():
     return [
         ("nav_file", 6, 40, 48, 48),
         ("nav_chat", 6, 96, 48, 48),
-        ("nav_model", 6, 152, 48, 48),
-        ("nav_git", 6, 208, 48, 48),
+        ("nav_git", 6, 152, 48, 48),
     ]
 
 def _nav_hit(x, y):
@@ -219,11 +221,8 @@ def _tool_items(input_top, send_x, content_x=317):
     ix = content_x + 7
     iy = input_top
     return [
-        ("smile", ix + 5, iy + 113, 34, 34),
-        ("cube", ix + 42, iy + 113, 34, 34),
-        ("folder", ix + 77, iy + 114, 34, 34),
-        ("scissors", ix + 114, iy + 112, 46, 36),
-        ("mic", ix + 164, iy + 113, 32, 34),
+        ("folder", ix + 4, iy + 113, 34, 34),
+        ("mic", ix + 44, iy + 113, 32, 34),
         ("voice", send_x - 42, iy + 113, 36, 34),
     ]
 
@@ -233,6 +232,12 @@ def _tool_hit(x, y, input_top, send_x, content_x=317):
         if _in_rect(x, y, item[1], item[2], item[3], item[4]):
             return item[0]
     return ""
+
+def _reasoning_rect(input_top, box_x, box_width):
+    return [box_x + 90, input_top + 115, 112, 28]
+
+def _access_rect(input_top, box_x, box_width):
+    return [box_x + 208, input_top + 115, 132, 28]
 
 def _elapsed_text(ms):
     if ms < 1000:
@@ -287,7 +292,8 @@ class _AgentClientGeometry:
             return 256
 
     def _model_area_x(self):
-        return 60
+        # 模型配置现在是设置页的一项，左侧用于设置分类，内容从右侧面板开始。
+        return self._content_x()
 
     def _splitter_hit(self, x, y, width, height):
         if self.nav_mode == "model":

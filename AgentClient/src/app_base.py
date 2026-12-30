@@ -23,9 +23,10 @@ from src.model_geometry import *
 from src.model_geometry import _model_page_geometry, _model_modal_geometry
 from src.chat_render import *
 from src.chat_render import _has_activity, _activity_icon, _activity_header, _trace_literal, _group_type, _entry, _command_entry, _literal_block, _tool_name, _tool_entry, _thumbnail, _group_parts, _all_same_tool, _activity_parts, _entry_icons, _decode_file_url, _chat_file_path, _chat_picture, _chat_images, _user_attachments, _output_file_path, _assistant_parts, _chat_parts
+from src.extras import _AgentClientExtras
 
 
-class AgentClientBase(_AgentClientGeometry):
+class AgentClientBase(_AgentClientGeometry, _AgentClientExtras):
     def __init__(self):
         self.win = ui.window("AgentClient")
         self.win.width = _px(WINDOW_W)
@@ -84,16 +85,12 @@ class AgentClientBase(_AgentClientGeometry):
         self.sidebar_drag = self.root.find("sidebarDrag")
         self.nav_chat = self.root.find("navChat")
         self.nav_file = self.root.find("navFile")
-        self.nav_model = self.root.find("navModel")
         self.nav_git = self.root.find("navGit")
         self.nav_settings = self.root.find("navSettings")
         self.icon_search = self.root.find("iconSearch")
         self.icon_plus = self.root.find("iconPlus")
         self.icon_chat_menu = self.root.find("iconChatMenu")
-        self.tool_smile = self.root.find("toolSmile")
-        self.tool_cube = self.root.find("toolCube")
         self.tool_folder = self.root.find("toolFolder")
-        self.tool_scissors = self.root.find("toolScissors")
         self.tool_mic = self.root.find("toolMic")
         self.tool_voice = self.root.find("toolVoice")
         self.chat_preview = agentui.chat_preview()
@@ -155,6 +152,14 @@ class AgentClientBase(_AgentClientGeometry):
         self.tip_due = 0.0
         self.tip_pending = False
         self.root.add(self.file_tip)
+        # 模型切换浮层：需要盖在聊天预览之上，所以做成独立的最上层透明视图。
+        self.model_popup_view = ui.view()
+        self.model_popup_view.visible = False
+        self.model_popup_view.background = "transparent"
+        self.model_popup_view.border_width = 0
+        self.model_popup_view.on_paint = self.paint_model_selector_popup
+        self.model_popup_view.on_click = self.on_model_selector_popup_click
+        self.root.add(self.model_popup_view)
         self.project_menu = ui.load("layouts/project_menu")
         self.project_menu.on_click = self.close_project_menu
         self.project_popup = self.project_menu.find("projectPopup")
@@ -265,6 +270,28 @@ class AgentClientBase(_AgentClientGeometry):
         self.model_test_state = ""
         self.model_test_message = ""
         self.model_test_started = 0.0
+        self.model_refresh_state = ""
+        self.model_refresh_message = ""
+        self.model_refresh_proc = None
+        self.model_refresh_urls = []
+        self.model_refresh_index = 0
+        self.model_refresh_output = ""
+        self.model_refresh_error = ""
+        self.model_refresh_provider_id = ""
+        self.model_refresh_key = ""
+        self.model_selector_open = False
+        self.model_popup_provider = 0
+        self.reasoning_labels = ["低", "中", "高"]
+        self.reasoning_values = ["low", "medium", "high"]
+        self.reasoning_index = 1
+        self.access_labels = ["只读", "工作区", "完全访问"]
+        self.access_policies = ["never", "on-request", "never"]
+        self.access_sandboxes = ["read-only", "workspace-write", "danger-full-access"]
+        self.access_index = 1
+        self.unread_sessions = {}
+        self.running_session_id = ""
+        self.status_frame = 0
+        self.status_timer_on = False
         self._sync_model_selection()
 
         self.chat_list.row_factory = self.make_list_row
@@ -300,7 +327,6 @@ class AgentClientBase(_AgentClientGeometry):
         self.composer_input.cue = "输入消息，Enter 发送"
         self.nav_chat.on_click = self.on_nav_chat
         self.nav_file.on_click = self.on_nav_file
-        self.nav_model.on_click = self.on_nav_model
         self.nav_git.on_click = self.on_nav_git
         self.nav_settings.on_click = self.on_nav_settings
         self.project_switch.on_click = self.on_project_switch
@@ -540,8 +566,7 @@ class AgentClientBase(_AgentClientGeometry):
         nav = (
             (self.nav_file, 6, 40, 48, 48, 30),
             (self.nav_chat, 6, 96, 48, 48, 30),
-            (self.nav_model, 6, 152, 48, 48, 30),
-            (self.nav_git, 6, 208, 48, 48, 28),
+            (self.nav_git, 6, 152, 48, 48, 28),
         )
         for control, x, y, w, h, icon_size in nav:
             control.x = _px(x)
@@ -567,12 +592,9 @@ class AgentClientBase(_AgentClientGeometry):
         self.icon_plus.height = _px(22)
 
         for control, x, w, h in (
-                (self.tool_smile, 336, 20, 20),
-                (self.tool_cube, 373, 20, 20),
-                (self.tool_folder, 408, 20, 20),
-                (self.tool_scissors, 451, 20, 20),
-                (self.tool_mic, 495, 16, 20),
-                (self.tool_voice, 974, 20, 20)):
+                (self.tool_folder, self._content_x() + 11, 20, 20),
+                (self.tool_mic, self._content_x() + 52, 16, 20),
+                (self.tool_voice, WINDOW_W - 4 - 110, 20, 20)):
             control.x = _px(x)
             control.width = _px(w)
             control.height = _px(h)
@@ -786,24 +808,21 @@ class AgentClientBase(_AgentClientGeometry):
         self.composer_box_width = box_width
         self.composer_box_x = content_x + (input_area - box_width) // 2
         self.composer_input.x = _px(self.composer_box_x)
-        self.composer_input.y = _px(height - 164)
+        self.composer_input.y = _px(_input_top(height))
         self.composer_input.width = _px(max(120, box_width))
         self.composer_input.height = _px(113)
 
-        tool_y = height - 44
-        delta = self.composer_box_x - 324
-        self.tool_smile.x = _px(336 + delta)
-        self.tool_smile.y = _px(tool_y)
-        self.tool_cube.x = _px(373 + delta)
-        self.tool_cube.y = _px(tool_y)
-        self.tool_folder.x = _px(408 + delta)
+        tool_y = _input_top(height) + 120
+        self.tool_folder.x = _px(self.composer_box_x + 11)
         self.tool_folder.y = _px(tool_y)
-        self.tool_scissors.x = _px(451 + delta)
-        self.tool_scissors.y = _px(tool_y)
-        self.tool_mic.x = _px(495 + delta)
+        self.tool_mic.x = _px(self.composer_box_x + 52)
         self.tool_mic.y = _px(tool_y)
-        self.tool_voice.x = _px(self.composer_box_x + self.composer_box_width - 60 - 34)
+        self.tool_voice.x = _px(self.composer_box_x + self.composer_box_width - 86)
         self.tool_voice.y = _px(tool_y)
+        self.model_popup_view.x = 0
+        self.model_popup_view.y = 0
+        self.model_popup_view.width = _px(width)
+        self.model_popup_view.height = _px(height)
 
         self._sync_chat_preview(width, height, False)
         self.picture_panel.width = _px(width)
@@ -845,8 +864,7 @@ class AgentClientBase(_AgentClientGeometry):
         row = self.sessions[data_idx]
         selected = (data_idx == self.current and not self.new_session)
         if selected:
-            # VS Code 风格的活动会话行，使用深蓝选中底色和高对比文字。
-            view.background = "#094771"
+            view.background = SELECTED_BG
             title_color = SELECTED_TITLE
             sub_color = SELECTED_SUB
         else:
@@ -863,6 +881,28 @@ class AgentClientBase(_AgentClientGeometry):
             preview.visible = True
             preview.text = row.get("preview", "")
             preview.foreground = sub_color
+        spin = view.find("rowSpin")
+        dot = view.find("rowDot")
+        sid = str(row.get("id", ""))
+        running_here = (self.active_run is not None and
+                        not self.active_run.get("finished", False) and
+                        sid != "" and sid == self.running_session_id)
+        unread = (not running_here and
+                  self.unread_sessions.get(sid, False))
+        if spin is not None:
+            spin.visible = running_here
+            if running_here:
+                frames = ["◐", "◓", "◑", "◒"]
+                frame = 0
+                try:
+                    frame = self.status_frame
+                except Exception:
+                    frame = 0
+                if frame < 0 or frame > 3:
+                    frame = 0
+                spin.text = frames[frame]
+        if dot is not None:
+            dot.visible = unread
 
     def on_list_select(self, index):
         if index < 0 or index >= len(self.filtered):
@@ -877,6 +917,9 @@ class AgentClientBase(_AgentClientGeometry):
         self.chat_list.selected = -1
         self.current = data_idx
         self.current_session = self.sessions[data_idx]
+        sid = str(self.current_session.get("id", ""))
+        if sid != "" and self.unread_sessions.get(sid, False):
+            self.unread_sessions[sid] = False
         self.new_session = False
         self.pending_text = ""
         self.live_items = []
@@ -1133,10 +1176,22 @@ class AgentClientBase(_AgentClientGeometry):
         self.picture_panel.image = picture
 
     def on_window_key(self, ev):
-        if self.picture_panel.visible and ev[0] == "Escape":
+        if self.model_selector_open and ev[0] == "Escape":
+            self._close_model_selector()
+        elif self.picture_panel.visible and ev[0] == "Escape":
             self.picture_panel.image = None
         elif self.project_menu.visible and ev[0] == "Escape":
             self.close_project_menu(ev)
+        elif (ev[0] == "Ctrl+V" and self.nav_mode == "chat" and
+              self.composer_input.focused):
+            folder = os.path.join(self.temp_root, "pasted")
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            path = os.path.join(folder,
+                                "pasted-" + str(int(time.time() * 1000)) + ".bmp")
+            saved = agentui.save_clipboard_image(path)
+            if saved is not None and str(saved) != "":
+                self._append_composer_paths([str(saved)], "已粘贴图片")
 
     def _open_chat_target(self, url, folder=""):
         if not url or "\x00" in url or "\r" in url or "\n" in url:
@@ -1246,8 +1301,22 @@ class AgentClientBase(_AgentClientGeometry):
         # 按原生布局的实际物理宽度换算回设计值，避免 DPI 取整造成偏差。
         content_width = ((int(w * dpi / 96) - 2 * int(padding * dpi / 96)) *
                          96.0 / dpi)
+        status_text = self.run_status_text
+        if (self.active_run is not None and
+                not self.active_run.get("finished", False)):
+            frames = ["◐", "◓", "◑", "◒"]
+            if status_text == "":
+                status_text = "正在思考…"
+            frame = 0
+            try:
+                frame = self.status_frame
+            except Exception:
+                frame = 0
+            if frame < 0 or frame > 3:
+                frame = 0
+            status_text = frames[frame] + "  " + status_text
         document = _chat_parts(self.messages, self.pending_text,
-                               self.live_items, self.run_status_text,
+                               self.live_items, status_text,
                                self.run_status_detail, self.active_run,
                                self.activity_links, images, content_width, dpi)
         # 原生预览在替换文档时会重置选区和滚动位置。向上翻阅时保留阅读位置。
@@ -1306,7 +1375,7 @@ class AgentClientBase(_AgentClientGeometry):
         elif self.nav_mode in ["files", "git"]:
             self.paint_file_preview(p, width, height)
         else:
-            self.paint_model_page(p, width, height)
+            self.paint_settings_page(p, width, height)
         self.paint_toast(p, width, height)
 
     def paint_shell(self, p, width, height):
@@ -1321,49 +1390,54 @@ class AgentClientBase(_AgentClientGeometry):
         p.fill_round_rect(60, 32, panel_w, panel_h, 8, PANEL_BG)
 
         list_w = self._sidebar_value()
-        if self.nav_mode != "model":
-            p.fill_round_rect(60, 32, list_w, panel_h, 8, LIST_BG)
-            p.fill_rect(68, 32, list_w - 8, panel_h, LIST_BG)
+        p.fill_round_rect(60, 32, list_w, panel_h, 8, LIST_BG)
+        p.fill_rect(68, 32, list_w - 8, panel_h, LIST_BG)
 
         strip_top = bottom - 17
         if strip_top > 80:
             strip_start = strip_top - 8
             strip_h = bottom - strip_start
-            if self.nav_mode != "model":
-                p.fill_round_rect(60, strip_start, list_w, strip_h, 8, CARD_BG)
-                p.fill_rect(68, strip_start, list_w - 8, strip_h, CARD_BG)
-                p.fill_rect(60, strip_start, list_w, 8, LIST_BG)
+            p.fill_round_rect(60, strip_start, list_w, strip_h, 8, CARD_BG)
+            p.fill_rect(68, strip_start, list_w - 8, strip_h, CARD_BG)
+            p.fill_rect(60, strip_start, list_w, 8, LIST_BG)
 
-        if self.nav_mode != "model":
-            p.fill_rect(self._splitter_x(), 32, 1, panel_h, DIVIDER)
-            if self.hover == "splitter" or self.splitter_drag:
-                p.fill_rect(self._splitter_x() - 1, 32, 3, panel_h,
-                            "#2E7CF6")
+        p.fill_rect(self._splitter_x(), 32, 1, panel_h, DIVIDER)
+        if self.hover == "splitter" or self.splitter_drag:
+            p.fill_rect(self._splitter_x() - 1, 32, 3, panel_h,
+                        "#2E7CF6")
 
     def paint_nav(self, p, width, height):
         items = _nav_items()
         active = {
             "nav_file": "files",
             "nav_chat": "chat",
-            "nav_model": "model",
             "nav_git": "git",
         }
         for item in items:
             key = item[0]
             if active.get(key) == self.nav_mode:
-                # 选中区域加两层低透明度蓝色，保留中间的浅色底，形成
-                # 柔和的发光边缘而不会盖住左侧亚克力背景。
-                p.fill_round_rect(item[1] - 4, item[2] - 4,
-                                  item[3] + 8, item[4] + 8,
-                                  14, "#1A2E7CF6")
-                p.fill_round_rect(item[1] - 2, item[2] - 2,
-                                  item[3] + 4, item[4] + 4,
-                                  12, "#2A2E7CF6")
-                p.fill_round_rect(item[1], item[2], item[3], item[4],
-                                  10, "#E7F0FF")
+                # 选中态用多层低透明度蓝色向外扩散形成柔光，不再画实心矩形底。
+                glow = [
+                    (12, "#062E7CF6"), (9, "#082E7CF6"),
+                    (6, "#0D2E7CF6"), (3, "#172E7CF6"),
+                ]
+                for spread, color in glow:
+                    p.fill_round_rect(item[1] - spread, item[2] - spread,
+                                      item[3] + spread * 2,
+                                      item[4] + spread * 2,
+                                      16 + spread, color)
             if self.hover == key:
                 p.fill_round_rect(item[1] + 2, item[2] + 2, item[3] - 4,
                                   item[4] - 4, 10, HOVER_BG)
+        if self.nav_mode == "model":
+            sx = 6
+            sy = max(40, height - 56)
+            for spread, color in [
+                    (10, "#062E7CF6"), (7, "#082E7CF6"),
+                    (4, "#0D2E7CF6"), (2, "#172E7CF6")]:
+                p.fill_round_rect(sx - spread, sy - spread,
+                                  48 + spread * 2, 48 + spread * 2,
+                                  14 + spread, color)
 
     def _paint_file_views(self, p, width):
         node = self.current_file
@@ -1453,7 +1527,7 @@ class AgentClientBase(_AgentClientGeometry):
             if title_w < 120:
                 title_w = 120
         elif self.nav_mode == "model":
-            title = "模型配置"
+            title = "设置"
             title_w = right - 330 - 300
             if title_w < 120:
                 title_w = 120
@@ -1475,11 +1549,9 @@ class AgentClientBase(_AgentClientGeometry):
                 title_w = 160
         p.text(title, header_left, 44, title_w, 24, 14, TEXT_BODY, "left")
 
-        if self.nav_mode not in ["files", "git"] and right > 640:
+        if self.nav_mode not in ["files", "git", "model", "chat"] and right > 640:
             label = self._model_label()
             label_w = 232
-            if chat_active:
-                label_w = 220
             p.text(label, right - 80 - label_w, 48, label_w, 18, 11,
                    TEXT_MUTED, "right")
 

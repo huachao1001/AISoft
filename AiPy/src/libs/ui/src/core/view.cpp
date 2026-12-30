@@ -981,6 +981,8 @@ bool View::setProperty(const std::string& name, const Value& value) {
     fontSize = std::max(1, static_cast<int>(value.toInt()));
   } else if (name == "bold") {
     bold = value.toBool();
+  } else if (name == "font_family") {
+    fontFamily = value.toString();
   } else if (name == "text_align") {
     textAlign = alignValue(value);
   } else if (name == "visible") {
@@ -1123,6 +1125,7 @@ Value View::getProperty(const std::string& name) const {
   }
   if (name == "font_size") return Value(static_cast<long long>(fontSize));
   if (name == "bold") return Value(bold);
+  if (name == "font_family") return Value(fontFamily);
   if (name == "text_align") return Value(static_cast<long long>(textAlign));
   if (name == "visible") return Value(visible);
   if (name == "enabled") return Value(enabled);

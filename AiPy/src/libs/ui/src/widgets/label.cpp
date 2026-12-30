@@ -143,8 +143,8 @@ void Label::drawSelf(Canvas& canvas) {
     paintedText_ += line;
     // 有图标时 box 已经按最宽那行算好宽度，每行都要在**同一段**里对齐，
     // 否则短行会以「自己那么宽」居中，看起来各行起点不齐。
-    canvas.drawText(line, Rect{box.left, lineTop, box.right, lineTop + linePixels}, ink,
-                    pixelSize, bold, textAlign);
+    canvas.drawTextStyled(line, Rect{box.left, lineTop, box.right, lineTop + linePixels},
+                          ink, pixelSize, bold, textAlign, fontFamily);
     if (end == std::string::npos) break;
     lineTop += linePixels;
     start = end + 1;

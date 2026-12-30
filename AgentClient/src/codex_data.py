@@ -1668,7 +1668,7 @@ class CodexClient:
             self._begin_thread(pending)
 
     def start_run(self, cwd, prompt, session_id, model_choice, kind,
-                  session_provider):
+                  session_provider, options=None):
         if cwd is None or cwd == "" or not os.path.isdir(cwd):
             cwd = os.path.expanduser("~")
         self.run_seq = self.run_seq + 1
@@ -1740,14 +1740,27 @@ class CodexClient:
         overrides = []
         if provider is not None and model is not None and provider_id != "":
             overrides = _config_overrides(provider_id, provider, model)
+        reasoning = ""
+        approval = "on-request"
+        sandbox = "workspace-write"
+        if isinstance(options, dict):
+            reasoning = str(options.get("reasoning", "") or "")
+            policy = str(options.get("approval", "") or "")
+            if policy != "":
+                approval = policy
+            box = str(options.get("sandbox", "") or "")
+            if box != "":
+                sandbox = box
+        if reasoning != "":
+            overrides = overrides + ["-c", "model_reasoning_effort=" + json.dumps(reasoning)]
         cli_args = overrides + ["app-server", "--stdio"]
         run["args"] = cli_args
 
         thread_params = {
             "cwd": cwd,
-            "approvalPolicy": "on-request",
+            "approvalPolicy": approval,
             "approvalsReviewer": "auto_review",
-            "sandbox": "workspace-write",
+            "sandbox": sandbox,
         }
         if provider is not None and model is not None and provider_id != "":
             if model_id != "":

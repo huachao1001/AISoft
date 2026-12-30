@@ -401,7 +401,8 @@ void Button::drawSelf(Canvas& canvas) {
   if (icon == nullptr) {
     if (text.empty()) return;
     textBox_ = content;
-    canvas.drawText(text, content, ink, scale(fontSize), bold, textAlign);
+    canvas.drawTextStyled(text, content, ink, scale(fontSize), bold, textAlign,
+                          fontFamily);
     return;
   }
 
@@ -426,7 +427,8 @@ void Button::drawSelf(Canvas& canvas) {
   // `icon_placement == "none"`：只画图标，没有文字框。
   if (layout.text.isEmpty()) return;
   if (text.empty()) return;
-  canvas.drawText(text, layout.text, ink, scale(fontSize), bold, 0);
+  canvas.drawTextStyled(text, layout.text, ink, scale(fontSize), bold, 0,
+                        fontFamily);
 }
 
 }  // namespace ui

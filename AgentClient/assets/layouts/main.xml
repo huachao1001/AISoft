@@ -79,11 +79,7 @@
           min_width="0" style="ghost" icon="images/nav_chat_fill.svg" icon_size="30"
           icon_placement="none" foreground="#2E7CF6" hover_foreground="#4A8DF8"
           background="transparent" border_width="0" padding="0" border_radius="10"/>
-  <Button id="navModel" x="6" y="152" width="48" height="48"
-          min_width="0" style="ghost" icon="images/nav_model.svg" icon_size="30"
-          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
-          background="transparent" border_width="0" padding="0" border_radius="10"/>
-  <Button id="navGit" x="6" y="208" width="48" height="48"
+  <Button id="navGit" x="6" y="152" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_git.svg" icon_size="28"
           icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
           background="transparent" border_width="0" padding="0" border_radius="10"/>
@@ -95,14 +91,8 @@
   <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
              icon="images/icon_chat_menu.svg" fit="contain" foreground="#565658"/>
 
-  <ImageView id="toolSmile" x="336" y="716" width="20" height="20"
-             icon="images/icon_smile.svg" fit="contain" foreground="#565658"/>
-  <ImageView id="toolCube" x="373" y="716" width="20" height="20"
-             icon="images/nav_cube.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolFolder" x="408" y="716" width="20" height="20"
              icon="images/icon_folder.svg" fit="contain" foreground="#565658"/>
-  <ImageView id="toolScissors" x="451" y="716" width="20" height="20"
-             icon="images/icon_scissors.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolMic" x="495" y="716" width="16" height="20"
              icon="images/icon_mic.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolVoice" x="974" y="716" width="20" height="20"
@@ -119,29 +109,33 @@
     <ImageView id="titleLogo" x="14" y="6" width="20" height="20"
                icon="images/app_icon.png" fit="contain"/>
     <Button id="titleFileMenu" x="46" y="0" width="44" height="32"
-            min_width="0" style="flat" text="文件" font_size="12" bold="false"
-            foreground="#34363A" hover_foreground="#19191A"
-            background="transparent" hover_background="#33A6A6A6"
-            border_width="0" padding="0" border_radius="6"/>
+            min_width="0" style="flat" text="文件" font_family="Segoe UI"
+            font_size="13" bold="false" foreground="#3C3C3C"
+            hover_foreground="#19191A" background="transparent"
+            hover_background="#33A6A6A6" border_width="0" padding="0"
+            border_radius="6"/>
     <Button id="titleEditMenu" x="90" y="0" width="44" height="32"
-            min_width="0" style="flat" text="编辑" font_size="12" bold="false"
-            foreground="#34363A" hover_foreground="#19191A"
-            background="transparent" hover_background="#33A6A6A6"
-            border_width="0" padding="0" border_radius="6"/>
+            min_width="0" style="flat" text="编辑" font_family="Segoe UI"
+            font_size="13" bold="false" foreground="#3C3C3C"
+            hover_foreground="#19191A" background="transparent"
+            hover_background="#33A6A6A6" border_width="0" padding="0"
+            border_radius="6"/>
     <Button id="titleViewMenu" x="134" y="0" width="44" height="32"
-            min_width="0" style="flat" text="视图" font_size="12" bold="false"
-            foreground="#34363A" hover_foreground="#19191A"
-            background="transparent" hover_background="#33A6A6A6"
-            border_width="0" padding="0" border_radius="6"/>
+            min_width="0" style="flat" text="视图" font_family="Segoe UI"
+            font_size="13" bold="false" foreground="#3C3C3C"
+            hover_foreground="#19191A" background="transparent"
+            hover_background="#33A6A6A6" border_width="0" padding="0"
+            border_radius="6"/>
     <Button id="titleHelpMenu" x="178" y="0" width="44" height="32"
-            min_width="0" style="flat" text="帮助" font_size="12" bold="false"
-            foreground="#34363A" hover_foreground="#19191A"
-            background="transparent" hover_background="#33A6A6A6"
-            border_width="0" padding="0" border_radius="6"/>
+            min_width="0" style="flat" text="帮助" font_family="Segoe UI"
+            font_size="13" bold="false" foreground="#3C3C3C"
+            hover_foreground="#19191A" background="transparent"
+            hover_background="#33A6A6A6" border_width="0" padding="0"
+            border_radius="6"/>
     <Button id="titleMin" role="minimize" x="946" y="0" width="44" height="32"
-            hover_background="#B3A6A6A6"/>
+            hover_foreground="#F2F2F2" hover_background="#B3A6A6A6"/>
     <Button id="titleMax" role="maximize" x="990" y="0" width="44" height="32"
-            hover_background="#B3A6A6A6"/>
+            hover_foreground="#F2F2F2" hover_background="#B3A6A6A6"/>
     <Button id="titleClose" role="close" x="1034" y="0" width="46" height="32"
             hover_background="#CCC42B1C"/>
   </View>

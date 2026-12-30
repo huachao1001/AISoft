@@ -30,14 +30,14 @@ def _model_page_geometry(width, height, area_x=60):
     if list_h < 60:
         list_h = 60
     provider_buttons = [
-        {"key": "import", "text": "导入配置", "x": p_x, "y": btn1_y,
-         "w": 64, "h": 24},
-        {"key": "provider_add", "text": "+ Provider", "x": p_x + 70,
-         "y": btn1_y, "w": col_w - 70, "h": 24},
+        {"key": "provider_refresh", "text": "刷新模型", "x": p_x, "y": btn1_y,
+         "w": 68, "h": 24},
+        {"key": "provider_add", "text": "+ 服务", "x": p_x + 74, "y": btn1_y,
+         "w": col_w - 74, "h": 24},
         {"key": "provider_edit", "text": "编辑", "x": p_x, "y": btn2_y,
          "w": 56, "h": 24},
-        {"key": "provider_delete", "text": "删除", "x": p_x + 62,
-         "y": btn2_y, "w": 56, "h": 24},
+        {"key": "provider_delete", "text": "删除", "x": p_x + 62, "y": btn2_y,
+         "w": 56, "h": 24},
     ]
     model_buttons = [
         {"key": "model_add", "text": "+ 模型", "x": m_x, "y": btn1_y,
@@ -78,7 +78,7 @@ def _model_modal_geometry(width, height, kind, area_x=60):
     confirm = kind == "confirm_provider" or kind == "confirm_model"
     card_h = 166
     if not confirm:
-        card_h = 274 if kind == "provider" else 216
+        card_h = 216
     area_top = 80
     area_bottom = height - 4
     card_x = area_x + (area_w - card_w) // 2

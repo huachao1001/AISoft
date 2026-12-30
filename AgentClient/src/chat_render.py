@@ -608,9 +608,6 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
             if thinking or len(activity["steps"]) > 0:
                 pending["activity"] = activity
                 pending["running"] = thinking
-            if thinking:
-                status_text = ""
-                status_detail = ""
         items.append(pending)
     for item in live_items:
         text = str(item.get("text", ""))

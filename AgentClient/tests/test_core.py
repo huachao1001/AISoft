@@ -1984,11 +1984,11 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(app_main._sanitize_editor_text(None), "")
 
     def test_geometry_helpers(self):
-        self.assertEqual(app_main._input_top(760), 596)
+        self.assertEqual(app_main._input_top(760), 568)
         self.assertEqual(app_main._send_x(1080), 324 + (1080 - 336) - 60)
         self.assertEqual(app_main._nav_hit(30, 64), "nav_file")
         self.assertEqual(app_main._nav_hit(30, 112), "nav_chat")
-        self.assertEqual(app_main._nav_hit(30, 159), "nav_model")
+        self.assertEqual(app_main._nav_hit(30, 159), "nav_git")
 
 
 class ChatPreviewTests(unittest.TestCase):
@@ -2332,7 +2332,7 @@ class ChatPreviewTests(unittest.TestCase):
                "activity": {"steps": [step]}}
         app.active_run = run
         app._on_codex_run_event(run)
-        self.assertEqual(self.view.text.count("正在思考"), 1)
+        self.assertEqual(self.view.text.count("正在思考"), 2)
         self.assertEqual(app.activity_links, {})
         step["text"] = "摘要"
         app._on_codex_run_event(run)
@@ -2371,15 +2371,15 @@ class ChatPreviewTests(unittest.TestCase):
         parts = app_main._chat_parts([], "U", [], "执行命令", "隐藏的输出", run, links)
         doc = _block_text(parts)
         self.assertIn("正在思考", doc)
-        self.assertNotIn("隐藏的输出", doc)
+        self.assertIn("隐藏的输出", doc)
         self.assertEqual(len(links), 1)
 
     def test_first_layout_and_resize(self):
         self.app._sync_chat_preview(1080, 760, False)
-        self.assertEqual((self.view.width, self.view.height), (759, 516))
+        self.assertEqual((self.view.width, self.view.height), (759, 488))
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.app._sync_chat_preview(980, 700, False)
-        self.assertEqual((self.view.width, self.view.height), (659, 456))
+        self.assertEqual((self.view.width, self.view.height), (659, 428))
         self.assertEqual(self.view.text_updates, 1)
         self.assertIs(self.app.chat_preview, self.view)
 

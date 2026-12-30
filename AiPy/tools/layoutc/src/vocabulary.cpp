@@ -314,6 +314,8 @@ const Attribute kAttributes[] = {
     // 这一列就是早先运行期那张硬编码清单。区别是现在它是**唯一的**真相，
     // 而且类型跟着值一起进产物，运行期没有第二处要维护。
     {"bold", "bold", ValueType::kBool},
+    {"fontFamily", "font_family", ValueType::kString},
+    {"font_family", "font_family", ValueType::kString},
     {"readOnly", "read_only", ValueType::kBool},
     {"read_only", "read_only", ValueType::kBool},
     {"readonly", "read_only", ValueType::kBool},

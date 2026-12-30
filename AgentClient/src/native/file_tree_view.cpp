@@ -19,7 +19,7 @@ Color kindColor(const std::string& kind) {
   if (kind == "A") return 0xFF00762E;
   if (kind == "U") return 0xFF007453;
   if (kind == "R") return 0xFF7322D0;
-  if (kind == "M") return 0xFFB8860B;
+  if (kind == "M") return 0xFFB45309;
   if (kind == "D") return 0xFFD00023;
   if (kind == "!") return 0xFFB80071;
   if (kind == "I") return 0xFF8C8C8C;

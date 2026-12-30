@@ -3,6 +3,8 @@
 import os
 import os.path
 import os.filedialog
+import json
+import process
 import threading
 import time
 
@@ -25,6 +27,19 @@ from src.chat_render import *
 from src.chat_render import _has_activity, _activity_icon, _activity_header, _trace_literal, _group_type, _entry, _command_entry, _literal_block, _tool_name, _tool_entry, _thumbnail, _group_parts, _all_same_tool, _activity_parts, _entry_icons, _decode_file_url, _chat_file_path, _chat_picture, _chat_images, _user_attachments, _output_file_path, _assistant_parts, _chat_parts
 
 from src.app_base import AgentClientBase
+
+def _curl_executable():
+    for directory in os.getenv("PATH", "").split(";"):
+        directory = directory.replace('"', "")
+        if len(directory) > 2 and directory[1] == ":":
+            path = os.path.join(directory, "curl.exe")
+            if os.path.isfile(path):
+                return path
+    fallback = "C:\\Windows\\System32\\curl.exe"
+    if os.path.isfile(fallback):
+        return fallback
+    return ""
+
 
 class AgentClientApp(AgentClientBase):
     def paint_file_preview(self, p, width, height):
@@ -155,15 +170,15 @@ class AgentClientApp(AgentClientBase):
         providers = self.model_store.get("providers", [])
         p.push_clip(g["x"], 82, g["w"], height - 86)
 
-        p.text("Providers (" + str(len(providers)) + ")", g["p_x"],
+        p.text("模型服务 (" + str(len(providers)) + ")", g["p_x"],
                g["label_y"], g["col_w"], 18, 13, TEXT_DARK, "left")
         selected_provider = None
         if (self.model_selected_provider >= 0 and
                 self.model_selected_provider < len(providers)):
             selected_provider = providers[self.model_selected_provider]
-        model_heading = "Models"
+        model_heading = "模型"
         if selected_provider is not None:
-            model_heading = "Models · " + str(
+            model_heading = "模型 · " + str(
                 selected_provider.get("name", selected_provider.get("id", "")))
         p.text(_truncate_text(model_heading, 34), g["m_x"], g["label_y"],
                g["col_w"], 18, 13, TEXT_DARK, "left")
@@ -172,7 +187,7 @@ class AgentClientApp(AgentClientBase):
         for button in g["provider_buttons"]:
             key = button["key"]
             provider_keys[key] = True
-            primary = key == "import" or key == "provider_add"
+            primary = key == "provider_refresh" or key == "provider_add"
             danger = key == "provider_delete"
             self._paint_model_button(p, button, "mbtn_" + key,
                                      primary, danger)
@@ -263,9 +278,18 @@ class AgentClientApp(AgentClientBase):
         current_label = "当前模型：" + self._model_label()
         p.text(_truncate_text(current_label, 56), g["p_x"], g["status_y"],
                g["col_w"], 18, 11, TEXT_MUTED, "left")
-        if self.model_test_state == "running":
+        if self.model_refresh_state == "running":
+            p.text("正在刷新模型列表…", g["m_x"], g["status_y"],
+                   g["col_w"], 18, 11, "#8A5A00", "left")
+        elif self.model_test_state == "running":
             p.text("正在测试所选模型连接…", g["m_x"], g["status_y"],
                    g["col_w"], 18, 11, "#8A5A00", "left")
+        elif self.model_refresh_state == "error" and self.model_refresh_message != "":
+            p.text(_truncate_text(self.model_refresh_message, 64), g["m_x"],
+                   g["status_y"], g["col_w"], 18, 11, "#B42318", "left")
+        elif self.model_refresh_state == "ok" and self.model_refresh_message != "":
+            p.text(_truncate_text(self.model_refresh_message, 64), g["m_x"],
+                   g["status_y"], g["col_w"], 18, 11, "#1B7F4B", "left")
         elif self.model_test_message != "":
             color = "#1B7F4B"
             if self.model_test_state == "error":
@@ -287,9 +311,9 @@ class AgentClientApp(AgentClientBase):
         p.stroke_round_rect(mg["card_x"], mg["card_y"], mg["card_w"],
                             mg["card_h"], 10, 1, "#D5D9E2")
         if kind == "provider":
-            title = "新增 Provider"
+            title = "新增模型服务"
             if self.model_modal_action == "edit":
-                title = "编辑 Provider"
+                title = "编辑模型服务"
         elif kind == "model":
             title = "新增模型"
             if self.model_modal_action == "edit":
@@ -302,16 +326,14 @@ class AgentClientApp(AgentClientBase):
                mg["card_w"] - 48, 24, 15, TEXT_DARK, "left")
 
         if kind == "provider":
-            p.text("Provider 名称", mg["input_x"], mg["input1_y"] - 20,
-                   mg["input_w"], 16, 11, TEXT_MUTED, "left")
-            p.text("Base URL", mg["input_x"], mg["input2_y"] - 20,
+            p.text("API 路径", mg["input_x"], mg["input1_y"] - 20,
                    mg["input_w"], 16, 11, TEXT_MUTED, "left")
             key_label = "API Key"
             if self.model_modal_action == "edit":
                 key_label = "API Key（留空保留原值）"
-            p.text(key_label, mg["input_x"], mg["input3_y"] - 20,
+            p.text(key_label, mg["input_x"], mg["input2_y"] - 20,
                    mg["input_w"], 16, 11, TEXT_MUTED, "left")
-            for y in (mg["input1_y"], mg["input2_y"], mg["input3_y"]):
+            for y in (mg["input1_y"], mg["input2_y"]):
                 p.fill_round_rect(mg["input_x"], y, mg["input_w"], mg["input_h"],
                                   5, "#F4F6F9")
                 p.stroke_round_rect(mg["input_x"], y, mg["input_w"],
@@ -334,7 +356,7 @@ class AgentClientApp(AgentClientBase):
                         self.model_selected_provider < len(providers)):
                     target = str(providers[self.model_selected_provider].get(
                         "name", ""))
-                message = ("确认删除 Provider “" + _truncate_text(target, 24)
+                message = ("确认删除模型服务 “" + _truncate_text(target, 24)
                            + "” 及其下所有模型？")
             else:
                 providers = self.model_store.get("providers", [])
@@ -468,9 +490,8 @@ class AgentClientApp(AgentClientBase):
         positions = []
         if self.model_modal == "provider":
             positions = [
-                (self.model_name_input, mg["input1_y"]),
-                (self.model_base_input, mg["input2_y"]),
-                (self.model_key_input, mg["input3_y"]),
+                (self.model_base_input, mg["input1_y"]),
+                (self.model_key_input, mg["input2_y"]),
             ]
         else:
             positions = [
@@ -495,18 +516,15 @@ class AgentClientApp(AgentClientBase):
         for control in self.model_inputs:
             control.text = ""
         if kind == "provider":
-            self.model_name_input.cue = "例如：OpenAI"
-            self.model_base_input.cue = "https://api.openai.com/v1"
+            self.model_base_input.cue = "https://api.deepseek.com/v1"
             self.model_key_input.cue = "sk-..."
             if action == "edit":
                 provider = self._provider_at_selection()
                 if provider is None:
                     self._close_model_modal()
-                    self.show_toast("请先选择 Provider")
+                    self.show_toast("请先选择模型服务")
                     return
                 self.model_edit_provider_id = provider.get("id", "")
-                self.model_name_input.text = str(
-                    provider.get("name", provider.get("id", "")))
                 self.model_base_input.text = str(
                     provider.get("base_url", ""))
                 self.model_key_input.cue = "留空保留已保存的 Key"
@@ -541,23 +559,30 @@ class AgentClientApp(AgentClientBase):
     def _save_model_modal(self):
         kind = self.model_modal
         if kind == "provider":
-            name = str(self.model_name_input.text).strip()
             base = str(self.model_base_input.text).strip()
             key = str(self.model_key_input.text).strip()
-            if name == "":
-                self.model_modal_error = "请输入 Provider 名称"
-                self.win.invalidate()
-                return
             if base == "":
-                self.model_modal_error = "请输入 Base URL"
+                self.model_modal_error = "请输入 API 路径"
                 self.win.invalidate()
                 return
             if (not base.startswith("http://") and
                     not base.startswith("https://")):
-                self.model_modal_error = "Base URL 需以 http:// 或 https:// 开头"
+                self.model_modal_error = "API 路径需以 http:// 或 https:// 开头"
                 self.win.invalidate()
                 return
             pid = self.model_edit_provider_id
+            name = ""
+            if pid != "":
+                old = self._provider_at_selection()
+                if old is not None:
+                    name = str(old.get("name", old.get("id", "")))
+            if name == "":
+                host = base
+                if "://" in host:
+                    host = host.split("://", 1)[1]
+                if "/" in host:
+                    host = host.split("/", 1)[0]
+                name = host if host != "" else "自定义模型服务"
             if pid == "":
                 pid = model_store.make_unique_provider_id(
                     self.model_store, name)
@@ -566,7 +591,9 @@ class AgentClientApp(AgentClientBase):
             self._close_model_modal()
             self._select_provider_index(
                 model_store.find_provider(self.model_store, pid))
-            self.show_toast("Provider 已保存")
+            self.model_refresh_state = ""
+            self.model_refresh_message = ""
+            self.show_toast("模型服务已保存，可点击刷新模型")
             return
         if kind == "model":
             provider = self._provider_at_selection()
@@ -642,7 +669,7 @@ class AgentClientApp(AgentClientBase):
         cwd = self._current_project_cwd()
         try:
             run = self.codex.start_run(cwd, "Reply with exactly OK.", "",
-                                       choice, "test", "")
+                                       choice, "test", "", {})
         except Exception as exc:
             message = model_store.sanitize_text(str(exc), self.model_store)
             self.model_test_state = "error"
@@ -697,7 +724,143 @@ class AgentClientApp(AgentClientBase):
                         codex_data.collapse_text(answer, 64), 72))
         self.win.invalidate()
 
+    def _launch_model_refresh_url(self):
+        if self.model_refresh_index >= len(self.model_refresh_urls):
+            self.model_refresh_proc = None
+            self.model_refresh_state = "error"
+            self.model_refresh_message = self.model_refresh_error
+            if self.model_refresh_message == "":
+                self.model_refresh_message = "获取模型列表失败"
+            self.show_toast(self.model_refresh_message)
+            self.win.invalidate()
+            return
+        url = self.model_refresh_urls[self.model_refresh_index]
+        self.model_refresh_output = ""
+        self.model_refresh_error = ""
+        curl = _curl_executable()
+        if curl == "":
+            self.model_refresh_proc = None
+            if self.model_refresh_index + 1 < len(self.model_refresh_urls):
+                self.model_refresh_index = self.model_refresh_index + 1
+                self._launch_model_refresh_url()
+                return
+            self.model_refresh_state = "error"
+            self.model_refresh_message = "未找到 curl.exe，无法获取模型列表"
+            self.show_toast(self.model_refresh_message)
+            self.win.invalidate()
+            return
+        args = [
+            "-sS", "--max-time", "20", "-f",
+            "-H", "Authorization: Bearer " + self.model_refresh_key,
+            "-H", "Accept: application/json", url,
+        ]
+        proc = None
+        try:
+            proc = process.open(curl, args, "", {},
+                                self._on_model_refresh_event)
+        except Exception as exc:
+            proc = None
+            self.model_refresh_error = str(exc)
+        if proc is None or int(proc.pid()) <= 0:
+            reason = self.model_refresh_error
+            if proc is not None:
+                try:
+                    reason = str(proc.error())
+                except Exception:
+                    reason = self.model_refresh_error
+            self.model_refresh_proc = None
+            if self.model_refresh_index + 1 < len(self.model_refresh_urls):
+                self.model_refresh_index = self.model_refresh_index + 1
+                self._launch_model_refresh_url()
+                return
+            self.model_refresh_state = "error"
+            self.model_refresh_message = "无法启动 curl：" + _truncate_text(reason, 48)
+            self.show_toast(self.model_refresh_message)
+            self.win.invalidate()
+            return
+        self.model_refresh_proc = proc
+
+    def _start_model_refresh(self):
+        if self.model_refresh_state == "running":
+            self.show_toast("正在刷新模型列表")
+            return
+        provider = self._provider_at_selection()
+        if provider is None:
+            self.show_toast("请先选择或新增模型服务")
+            return
+        base = str(provider.get("base_url", "")).strip()
+        if base == "":
+            self.show_toast("请先填写 API 路径")
+            return
+        urls = model_store.models_url_candidates(base)
+        if len(urls) == 0:
+            self.show_toast("API 路径无效")
+            return
+        self.model_refresh_provider_id = str(provider.get("id", ""))
+        self.model_refresh_key = str(provider.get("api_key", ""))
+        self.model_refresh_urls = urls
+        self.model_refresh_index = 0
+        self.model_refresh_state = "running"
+        self.model_refresh_message = ""
+        self.model_refresh_error = ""
+        self.win.invalidate()
+        self._launch_model_refresh_url()
+
+    def _on_model_refresh_event(self, ev):
+        if not isinstance(ev, dict):
+            return
+        kind = str(ev.get("event", ""))
+        if kind == "stdout":
+            self.model_refresh_output = self.model_refresh_output + str(
+                ev.get("text", ""))
+            return
+        if kind == "stderr":
+            text = str(ev.get("text", "")).strip()
+            if text != "":
+                self.model_refresh_error = text
+            return
+        if kind != "exit":
+            return
+        self.model_refresh_proc = None
+        code = 0
+        try:
+            code = int(ev.get("code", 0))
+        except Exception:
+            code = 0
+        if code == 0:
+            models = model_store.parse_models_payload(
+                self.model_refresh_output)
+            if len(models) > 0:
+                pid = self.model_refresh_provider_id
+                count = model_store.replace_models(
+                    self.model_store, pid, models)
+                self._ensure_model_selection()
+                self._select_provider_index(
+                    model_store.find_provider(self.model_store, pid))
+                self.model_refresh_state = "ok"
+                self.model_refresh_message = "已刷新 " + str(count) + " 个模型"
+                self.show_toast(self.model_refresh_message)
+                self.win.invalidate()
+                return
+            if self.model_refresh_error == "":
+                self.model_refresh_error = "模型列表为空或响应无效"
+        else:
+            if self.model_refresh_error == "":
+                self.model_refresh_error = "请求失败（退出码 " + str(code) + "）"
+        if self.model_refresh_index + 1 < len(self.model_refresh_urls):
+            self.model_refresh_index = self.model_refresh_index + 1
+            self._launch_model_refresh_url()
+            return
+        self.model_refresh_state = "error"
+        self.model_refresh_message = "刷新失败：" + _truncate_text(
+            self.model_refresh_error, 60)
+        self.show_toast(self.model_refresh_message)
+        self.win.invalidate()
+
     def _on_model_page_button(self, key):
+        if key == "provider_refresh":
+            self._start_model_refresh()
+            return
         if key == "import":
             result = model_store.import_opencode(self.model_store)
             message = model_store.sanitize_text(
@@ -792,6 +955,27 @@ class AgentClientApp(AgentClientBase):
             if self.hover == "tool_" + item[0]:
                 p.fill_round_rect(item[1] + 4, item[2] + 4, item[3] - 8,
                                   item[4] - 8, 6, HOVER_BG)
+        rr = _reasoning_rect(iy, ix, iw)
+        ar = _access_rect(iy, ix, iw)
+        reason_text = "推理 · " + self.reasoning_labels[self.reasoning_index]
+        access_text = "权限 · " + self.access_labels[self.access_index]
+        p.fill_round_rect(rr[0], rr[1], rr[2], rr[3], 6,
+                          "#E8F0FF" if self.hover == "reasoning" else "#F1F3F7")
+        p.text(reason_text, rr[0], rr[1], rr[2], rr[3], 11, "#4B5563", "center")
+        p.fill_round_rect(ar[0], ar[1], ar[2], ar[3], 6,
+                          "#E8F0FF" if self.hover == "access" else "#F1F3F7")
+        p.text(access_text, ar[0], ar[1], ar[2], ar[3], 11, "#4B5563", "center")
+
+        # 输入框下方的当前模型选择条。
+        sel = self._model_selector_rect(height)
+        if self.hover == "model_selector" or self.model_selector_open:
+            p.fill_round_rect(sel[0] - 4, sel[1] - 2, sel[2] + 8,
+                              sel[3] + 4, 6, "#F1F5FB")
+        model_text = "模型  " + self._model_label()
+        p.text(_truncate_text(model_text, 52), sel[0], sel[1],
+               sel[2] - 18, sel[3], 12, "#666B73", "left")
+        p.text("▾", sel[0] + sel[2] - 18, sel[1], 16, sel[3], 11,
+               "#8A8F98", "center")
 
         by = iy + 116
         running = (self.active_run is not None and
@@ -879,6 +1063,18 @@ class AgentClientApp(AgentClientBase):
         sx = self.composer_box_x + self.composer_box_width - 60
         if _in_rect(x, y, sx, input_top + 116, 48, 27):
             return "send"
+
+        rr = _reasoning_rect(input_top, self.composer_box_x,
+                             self.composer_box_width)
+        if _in_rect(x, y, rr[0], rr[1], rr[2], rr[3]):
+            return "reasoning"
+        ar = _access_rect(input_top, self.composer_box_x,
+                          self.composer_box_width)
+        if _in_rect(x, y, ar[0], ar[1], ar[2], ar[3]):
+            return "access"
+        sel = self._model_selector_rect(height)
+        if _in_rect(x, y, sel[0], sel[1], sel[2], sel[3]):
+            return "model_selector"
 
         tool = _tool_hit(x, y, input_top, sx, self.composer_box_x - 7)
         if tool != "":
@@ -993,9 +1189,14 @@ class AgentClientApp(AgentClientBase):
             session_provider = str(
                 self.current_session.get("model_provider", ""))
         choice = model_store.current_choice(self.model_store)
+        options = {
+            "reasoning": self.reasoning_values[self.reasoning_index],
+            "approval": self.access_policies[self.access_index],
+            "sandbox": self.access_sandboxes[self.access_index],
+        }
         try:
             run = self.codex.start_run(cwd, msg, session_id, choice, "run",
-                                       session_provider)
+                                       session_provider, options)
         except Exception as exc:
             message = model_store.sanitize_text(str(exc), self.model_store)
             self.show_toast("启动失败：" + _truncate_text(message, 60))
@@ -1013,6 +1214,12 @@ class AgentClientApp(AgentClientBase):
         self.live_has_activity = False
         self.run_status_text = "正在启动 Codex…"
         self.run_status_detail = ""
+        self.status_frame = 0
+        self.running_session_id = session_id
+        if self.running_session_id == "":
+            self.running_session_id = str(run.get("thread_id", ""))
+        self._start_status_timer()
+        self.chat_list.notify()
         self._clear_composer()
         self.hover = ""
         size = self.design_client_size()
@@ -1046,6 +1253,15 @@ class AgentClientApp(AgentClientBase):
         if run.get("finished", False):
             self._finish_active_run(run)
             return
+        self.running_session_id = str(run.get("thread_id", "")) or str(
+            run.get("session_id", ""))
+        timer_on = False
+        try:
+            timer_on = self.status_timer_on
+        except Exception:
+            timer_on = False
+        if not timer_on:
+            self._start_status_timer()
         if run.get("cancelled", False):
             status_text = "正在停止…"
             status_detail = ""
@@ -1097,6 +1313,10 @@ class AgentClientApp(AgentClientBase):
         target_id = str(run.get("thread_id", ""))
         if target_id == "":
             target_id = old_session_id
+        if target_id != "" and not was_new and target_id != old_session_id:
+            self.unread_sessions[target_id] = True
+        self.running_session_id = ""
+        self.status_timer_on = False
         cwd = str(run.get("cwd", ""))
         self._refresh_sessions(target_id, cwd, was_new)
 
@@ -1189,9 +1409,6 @@ class AgentClientApp(AgentClientBase):
     def on_nav_git(self, ev):
         self._activate_nav("git")
 
-    def on_nav_model(self, ev):
-        self._activate_nav("model")
-
     def make_project_row(self, index):
         return ui.load("layouts/project_row")
 
@@ -1226,6 +1443,24 @@ class AgentClientApp(AgentClientBase):
         self.project_menu.visible = False
         self.win.invalidate()
 
+    def _append_composer_paths(self, paths, prefix=""):
+        text = self.composer_input.text
+        for path in paths:
+            token = str(path)
+            if token == "":
+                continue
+            if " " in token:
+                token = '"' + token + '"'
+            if text != "" and not text.endswith("\n"):
+                text = text + "\n"
+            text = text + token
+        self.composer_input.text = text
+        self.on_composer_input(text)
+        if prefix == "":
+            prefix = "已添加 " + str(len(paths)) + " 项"
+        self.show_toast(prefix)
+        self.win.invalidate()
+
     def on_project_add(self, ev):
         path = os.filedialog.folder("选择项目文件夹", self.project["path"])
         if path:
@@ -1233,6 +1468,9 @@ class AgentClientApp(AgentClientBase):
 
     def on_project_drop(self, paths):
         if self.project_dialog is not None or self.closing:
+            return
+        if self.nav_mode == "chat" and len(paths) > 0:
+            self._append_composer_paths(paths)
             return
         folders = _project_paths(paths, True)
         if not folders:
@@ -1413,6 +1651,7 @@ class AgentClientApp(AgentClientBase):
                 self.editor_key = ""
                 self.file_tree.selected = -1
             self.nav_mode = mode
+            self._close_model_selector()
             if self.search_text != "":
                 self.search_input.text = ""
                 self.search_text = ""
@@ -1439,28 +1678,23 @@ class AgentClientApp(AgentClientBase):
         self.icon_search.visible = chat_active
         self.icon_plus.visible = chat_active
         self.icon_chat_menu.visible = chat_active
-        self.tool_smile.visible = chat_active
-        self.tool_cube.visible = chat_active
         self.tool_folder.visible = chat_active
-        self.tool_scissors.visible = chat_active
         self.tool_mic.visible = chat_active
         self.tool_voice.visible = chat_active
         self.chat_preview.selection = None
         chat_icon = "nav_chat_fill.svg" if chat_active else "nav_chat.svg"
         file_icon = "nav_file_fill.svg" if file_active else "icon_folder.svg"
-        model_icon = "nav_model_fill.svg" if model_active else "nav_model.svg"
         self.nav_chat.icon = self.icons[chat_icon]
         self.nav_file.icon = self.icons[file_icon]
-        self.nav_model.icon = self.icons[model_icon]
+        self.nav_settings.foreground = NAV_ACTIVE if model_active else NAV_INACTIVE
+        self.nav_settings.hover_foreground = (NAV_ACTIVE_HOVER if model_active
+                                              else NAV_INACTIVE_HOVER)
         self.nav_chat.foreground = NAV_ACTIVE if chat_active else NAV_INACTIVE
         self.nav_chat.hover_foreground = (NAV_ACTIVE_HOVER if chat_active
                                           else NAV_INACTIVE_HOVER)
         self.nav_file.foreground = NAV_ACTIVE if file_active else NAV_INACTIVE
         self.nav_file.hover_foreground = (NAV_ACTIVE_HOVER if file_active
                                           else NAV_INACTIVE_HOVER)
-        self.nav_model.foreground = NAV_ACTIVE if model_active else NAV_INACTIVE
-        self.nav_model.hover_foreground = (NAV_ACTIVE_HOVER if model_active
-                                           else NAV_INACTIVE_HOVER)
         size = self.design_client_size()
         self._sync_chat_preview(size[0], size[1], False)
         self._sync_code_editor(size[0], size[1])
@@ -1469,7 +1703,7 @@ class AgentClientApp(AgentClientBase):
         self.win.invalidate()
 
     def on_nav_settings(self, ev):
-        self.show_toast("设置")
+        self._activate_nav("model")
 
     def on_surface_click(self, ev):
         self.hide_file_tip()
@@ -1490,8 +1724,6 @@ class AgentClientApp(AgentClientBase):
                 self._activate_nav("chat")
             elif nav == "nav_git":
                 self._activate_nav("git")
-            elif nav == "nav_model":
-                self._activate_nav("model")
             return
 
         if self.nav_mode == "chat":
@@ -1590,22 +1822,47 @@ class AgentClientApp(AgentClientBase):
                 self.on_composer_submit(self.composer_input.text)
             return
 
-        tool = _tool_hit(x, y, input_top, sx, self.composer_box_x - 7)
-        if tool == "smile":
-            self.composer_input.text = self.composer_input.text + "[微笑]"
-            self.composer_text = self.composer_input.text
-            self.composer_active = self.composer_text.strip() != ""
+        sel = self._model_selector_rect(height)
+        if _in_rect(x, y, sel[0], sel[1], sel[2], sel[3]):
+            pi = model_store.find_provider(
+                self.model_store, self.model_store.get("current_provider", ""))
+            if pi < 0:
+                pi = 0
+            self.model_popup_provider = pi
+            self.model_selector_open = True
+            self.model_popup_view.visible = True
+            self.model_popup_view.x = 0
+            self.model_popup_view.y = 0
+            self.model_popup_view.width = _px(width)
+            self.model_popup_view.height = _px(height)
+            self.win.layout()
             self.win.invalidate()
-        elif tool == "cube":
-            self.show_toast("小程序面板")
-        elif tool == "folder":
-            self.show_toast("发送文件")
-        elif tool == "scissors":
-            if self.composer_input.text != "":
-                self._clear_composer()
-                self.show_toast("已剪切输入内容")
-            else:
-                self.show_toast("截图 (Ctrl+Alt+A)")
+            return
+
+        rr = _reasoning_rect(input_top, self.composer_box_x,
+                             self.composer_box_width)
+        if _in_rect(x, y, rr[0], rr[1], rr[2], rr[3]):
+            nxt = self.reasoning_index + 1
+            if nxt >= len(self.reasoning_labels):
+                nxt = 0
+            self.reasoning_index = nxt
+            self.show_toast("推理难度：" + self.reasoning_labels[self.reasoning_index])
+            self.win.invalidate()
+            return
+        ar = _access_rect(input_top, self.composer_box_x,
+                          self.composer_box_width)
+        if _in_rect(x, y, ar[0], ar[1], ar[2], ar[3]):
+            nxt = self.access_index + 1
+            if nxt >= len(self.access_labels):
+                nxt = 0
+            self.access_index = nxt
+            self.show_toast("访问权限：" + self.access_labels[self.access_index])
+            self.win.invalidate()
+            return
+
+        tool = _tool_hit(x, y, input_top, sx, self.composer_box_x - 7)
+        if tool == "folder":
+            self.show_toast("拖拽文件或文件夹到输入框即可添加")
         elif tool == "mic":
             self.show_toast("按住说话")
         elif tool == "voice":
@@ -1637,6 +1894,13 @@ class AgentClientApp(AgentClientBase):
             except Exception:
                 pass
             self.model_test_run = None
+        refresh_proc = self.model_refresh_proc
+        if refresh_proc is not None:
+            try:
+                refresh_proc.terminate()
+            except Exception:
+                pass
+            self.model_refresh_proc = None
         try:
             self.codex.shutdown()
         except Exception:

@@ -683,6 +683,24 @@ void Input::clearFocus() {
   if (hadSelection) invalidate();
 }
 
+bool Input::dispatchWheel(int windowX, int windowY, int delta) {
+  if (!visible || !enabled || !multiline) return false;
+  const Rect abs = absoluteBounds();
+  if (!abs.contains(windowX, windowY)) return false;
+  const Rect area = textRect();
+  const int lineH = native::lineHeight(scale(fontSize), bold);
+  const int step = lineAdvance();
+  const std::vector<VisualLine> lines = layoutLines();
+  const int total = static_cast<int>(lines.size() - 1) * step + lineH;
+  const int maxScroll = std::max(0, total - area.height());
+  if (maxScroll <= 0) return false;
+  int next = scrollY_ - (delta * step) / 120;
+  if (next == scrollY_ && delta != 0) next = scrollY_ + (delta > 0 ? -1 : 1);
+  scrollY_ = std::min(std::max(0, next), maxScroll);
+  invalidate();
+  return true;
+}
+
 bool Input::dispatchDoubleClick(int windowX, int windowY) {
   if (!visible || !enabled) return false;
   const Rect abs = absoluteBounds();
@@ -865,6 +883,27 @@ void Input::drawSelf(Canvas& canvas) {
     }
   }
   canvas.popClip();
+
+  // 多行内容超出可视区时，在右侧画一条细滚动条。
+  if (multiline) {
+    const int lineH = native::lineHeight(pixelSize, bold);
+    const int total = static_cast<int>(lines.size() - 1) * step + lineH;
+    const int room = area.height();
+    const int maxScroll = std::max(0, total - room);
+    if (maxScroll > 0 && room > 0) {
+      const int barW = std::max(scale(4), 3);
+      const int bx = all.right - scale(8);
+      const Rect track{bx, area.top, bx + barW, area.top + room};
+      canvas.fillRoundRect(track, std::max(1, barW / 2), 0x22000000);
+      int thumbH = room * room / total;
+      if (thumbH < scale(20)) thumbH = scale(20);
+      if (thumbH > room) thumbH = room;
+      const int thumbTop =
+          area.top + (room - thumbH) * scrollY_ / maxScroll;
+      const Rect thumb{bx, thumbTop, bx + barW, thumbTop + thumbH};
+      canvas.fillRoundRect(thumb, std::max(1, barW / 2), 0x66000000);
+    }
+  }
 
   // 尾部图标画在裁剪区之外：它不在文本流里，不该被文字裁剪影响。
   if (tailIconVisible && tailIcon != nullptr) {

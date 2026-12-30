@@ -2279,7 +2279,7 @@ def check_file_views(hwnd):
         key_combo(hwnd, VK_CONTROL, VK_C)
         return read_clipboard() or ""
 
-    modified = (184, 134, 11)
+    modified = (180, 83, 9)
     wait_for(lambda: count_color(capture_client(hwnd)[0], rect(75, 80, 300, 100),
                                  modified, 12) > 6, "目录 Git 修改颜色")
     check(count_color(capture_client(hwnd)[0], rect(75, 132, 300, 158),

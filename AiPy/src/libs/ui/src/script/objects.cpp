@@ -359,6 +359,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("border_radius"),
     AIPY_UI_PROP("font_size"),
     AIPY_UI_PROP("bold"),
+    AIPY_UI_PROP("font_family"),
     // 这一帧真的画出去的文本（已按 `ellipsis` 截断）。只读：`ellipsis` 本身
     // 读回来永远是设的那个布尔值，判不出「有没有真的截」——而截断退化成硬裁
     // 时画面上只是「右边少半个字」，很难注意到。
