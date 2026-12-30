@@ -61,6 +61,11 @@ class AgentClientBase(_AgentClientGeometry):
         self.search_input = self.root.find("searchInput")
         self.composer_input = self.root.find("composerInput")
         self.title_bar = self.root.find("titleBar")
+        self.title_logo = self.root.find("titleLogo")
+        self.title_file_menu = self.root.find("titleFileMenu")
+        self.title_edit_menu = self.root.find("titleEditMenu")
+        self.title_view_menu = self.root.find("titleViewMenu")
+        self.title_help_menu = self.root.find("titleHelpMenu")
         self.title_min = self.root.find("titleMin")
         self.title_max = self.root.find("titleMax")
         self.title_close = self.root.find("titleClose")
@@ -561,6 +566,20 @@ class AgentClientBase(_AgentClientGeometry):
             control.height = _px(h)
 
         self.title_bar.height = _px(32)
+        if self.title_logo is not None:
+            self.title_logo.x = _px(14)
+            self.title_logo.y = _px(6)
+            self.title_logo.width = _px(20)
+            self.title_logo.height = _px(20)
+        for control, x, w in (
+                (self.title_file_menu, 46, 44), (self.title_edit_menu, 90, 44),
+                (self.title_view_menu, 134, 44), (self.title_help_menu, 178, 44)):
+            if control is None:
+                continue
+            control.x = _px(x)
+            control.y = 0
+            control.width = _px(w)
+            control.height = _px(32)
         for control, w in ((self.title_min, 44), (self.title_max, 44),
                            (self.title_close, 46)):
             control.y = 0
@@ -916,6 +935,9 @@ class AgentClientBase(_AgentClientGeometry):
             snapshot = [{}, {}, {}]
         if self.file_model.apply_git(snapshot, include_missing=False):
             self.file_tree.items = self.file_model.items
+            # TreeView 的 items 更新不会保证回收池中的可见行立即重新绑定。
+            # Git 状态变更后主动通知，确保文件和目录颜色马上刷新。
+            self.file_tree.notify()
             self.win.layout()
             self.win.invalidate()
         if result[2] is not None and not self.tree_timer:
@@ -929,13 +951,15 @@ class AgentClientBase(_AgentClientGeometry):
             size = os.path.getsize(path)
         except Exception:
             size = 0
+        kind = self.file_model.git_kind(path)
         return {
             "name": node.get("label", ""),
             "path": path,
             "dir": False,
             "size": size,
             "generation": self.file_generation,
-            "deleted": self.file_model.git_kind(path) == "D" and not os.path.isfile(path),
+            "git_kind": kind,
+            "deleted": kind == "D" and not os.path.isfile(path),
             "supported": _is_text_name(node.get("label", "")),
             "media": ("audio" if _file_ext(node.get("label", "")) in AUDIO_EXTS
                       else ("image" if _file_ext(node.get("label", "")) in IMAGE_EXTS
@@ -1014,6 +1038,13 @@ class AgentClientBase(_AgentClientGeometry):
         mode = self.file_mode
         if mode == "auto" or mode in node or node.get(mode + "_loading", False):
             return
+        # 小文件直接读取，避免线程池在原生窗口刚切换时出现首个结果延迟。
+        # 大文件仍走后台任务，保持界面不卡顿。
+        if "change" not in node and node.get("size", 0) <= 256 * 1024:
+            self._apply_file_read_result(
+                _read_file_tree_worker(node["path"], node["generation"], mode,
+                                       node["supported"], node["size"]))
+            return
         node[mode + "_loading"] = True
         if "change" in node:
             change = node["change"]
@@ -1021,7 +1052,7 @@ class AgentClientBase(_AgentClientGeometry):
                                    change["base"], change["target"], node["size"])
         else:
             task = threading.start(
-                "_read_file_worker", node["path"], node["generation"], mode,
+                "_read_file_tree_worker", node["path"], node["generation"], mode,
                 node["supported"], node["size"])
         if not task:
             node[mode + "_loading"] = False
@@ -1313,6 +1344,14 @@ class AgentClientBase(_AgentClientGeometry):
         for item in items:
             key = item[0]
             if active.get(key) == self.nav_mode:
+                # 选中区域加两层低透明度蓝色，保留中间的浅色底，形成
+                # 柔和的发光边缘而不会盖住左侧亚克力背景。
+                p.fill_round_rect(item[1] - 4, item[2] - 4,
+                                  item[3] + 8, item[4] + 8,
+                                  14, "#1A2E7CF6")
+                p.fill_round_rect(item[1] - 2, item[2] - 2,
+                                  item[3] + 4, item[4] + 4,
+                                  12, "#2A2E7CF6")
                 p.fill_round_rect(item[1], item[2], item[3], item[4],
                                   10, "#E7F0FF")
             if self.hover == key:

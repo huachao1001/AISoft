@@ -83,6 +83,7 @@ struct MarkdownStyle {
   Color muted = kMuted;
   Color inlineCode = kInlineCode;
   Color link = kLink;
+  Color linkHover = kNoColor;
   Color codeText = kCodeText;
   Color codeBg = kCodeBg;
   Color codeBorder = kCodeBorder;
@@ -1350,6 +1351,8 @@ bool applyStyleDict(const Value& rules, MarkdownStyle* style) {
       assignStyleColor(v, &style->inlineCode);
     } else if (key == "link") {
       assignStyleColor(v, &style->link);
+    } else if (key == "link_hover") {
+      assignOptionalColor(v, &style->linkHover);
     } else if (key == "code_text") {
       assignStyleColor(v, &style->codeText);
     } else if (key == "code_bg") {
@@ -1660,6 +1663,7 @@ Value styleToValue(const MarkdownStyle& style) {
   putColor("muted", style.muted);
   putColor("inline_code", style.inlineCode);
   putColor("link", style.link);
+  putOptionalColor("link_hover", style.linkHover);
   putColor("code_text", style.codeText);
   putColor("code_bg", style.codeBg);
   putColor("code_border", style.codeBorder);
@@ -1819,6 +1823,11 @@ struct MarkdownPreview::Impl {
   };
 
   enum class Drag { none, select, action, vThumb };
+
+  // 当前鼠标下的链接。聊天预览用它把操作行从灰色提升为黑色，
+  // 同时显示同一链接上的折叠箭头。普通 Markdown 未设置 link_hover 时
+  // 不改变原有渲染。
+  std::string hoveredLink;
 
   struct TableBox {
     Rect rect;
@@ -2610,8 +2619,7 @@ struct MarkdownPreview::Impl {
       if (rule.trailingLink && count >= 2) {
         auto link = parseInline(inlineContext, content.back(), bColor, false,
                                 style, false, bFamily);
-        if (link.spans.size() == 1 && !link.spans[0].url.empty() &&
-            !link.spans[0].image) {
+        if (link.spans.size() == 1 && !link.spans[0].url.empty()) {
           link.spans[0].color = bColor;
           action = buildLine(link, 0, link.text.size(), 0, 0, bFont,
                              std::max(bLine, bFont + px(14)), bColor, false,
@@ -3806,8 +3814,12 @@ struct MarkdownPreview::Impl {
             const Rect area{left, y, left + w, y + h};
             const int radius = std::min(px(span.borderRadius), std::min(w, h) / 2);
             if (radius > 0) canvas.pushClipRound(area, radius);
-            span.image->drawInto(canvas, area,
-                                 span.imageTint == kNoColor ? span.color : span.imageTint);
+            Color imageTint = span.imageTint == kNoColor ? span.color : span.imageTint;
+            if (!span.url.empty() && span.url == hoveredLink &&
+                style.linkHover != kNoColor && colorAlpha(imageTint) == 0) {
+              imageTint = style.linkHover;
+            }
+            span.image->drawInto(canvas, area, imageTint);
             if (radius > 0) canvas.popClip();
             if (span.borderColor != kNoColor) {
               canvas.strokeRoundRect(area, radius, std::max(1, px(1)), span.borderColor);
@@ -3857,16 +3869,21 @@ struct MarkdownPreview::Impl {
       auto drawPiece = [&](const Span& span, std::size_t a, std::size_t b,
                            int left) {
         if (span.image) return spanWidth(line.text, span, line.fontPx);
+        const Color paintColor =
+            !span.url.empty() && span.url == hoveredLink &&
+                    style.linkHover != kNoColor
+                ? style.linkHover
+                : span.color;
         const int pad = inlinePadX(span);
         left += pad;
-        drawSpan(a, b, span.color, span.bold, span.mono, span.italic,
+        drawSpan(a, b, paintColor, span.bold, span.mono, span.italic,
                  span.family, left);
         const int w = advanceCached(line.text.substr(a, b - a), line.fontPx,
                                     span.bold, span.mono, span.italic, span.family);
         const int thickness = std::max(1, px(1));
         if (style.linkUnderline && !span.url.empty() && w > 0) {
           const int y = top + (line.height + line.fontPx) / 2 + px(1);
-          canvas.drawLine(left, y, left + w, y, thickness, span.color);
+          canvas.drawLine(left, y, left + w, y, thickness, paintColor);
         }
         if ((span.kind & kSpanStrike) && w > 0) {
           const int y = top + line.height / 2;
@@ -3962,6 +3979,7 @@ void MarkdownPreview::setFormattedBlocks(std::vector<FormattedBlock> blocks) {
 
 void MarkdownPreview::resetDocument() {
   impl_->inlineContext.images.clear();
+  impl_->hoveredLink.clear();
   impl_->selAnchor = impl_->selCaret = 0;
   impl_->hasSelection = impl_->selecting = false;
   impl_->drag = Impl::Drag::none;
@@ -4279,9 +4297,17 @@ void MarkdownPreview::dispatchMouseMove(int windowX, int windowY) {
     std::string nextCursor = "text";
     if (barDrag || (inside && onBar)) {
       nextCursor = "arrow";
+      if (!impl_->hoveredLink.empty()) {
+        impl_->hoveredLink.clear();
+        invalidateSelf();
+      }
     } else if (inside) {
       const std::string link = impl_->linkAt(lx, ly);
       if (!link.empty()) nextCursor = "hand";
+      if (link != impl_->hoveredLink) {
+        impl_->hoveredLink = link;
+        invalidateSelf();
+      }
     }
     if (cursor != nextCursor) cursor = nextCursor;
   }
@@ -4305,6 +4331,10 @@ void MarkdownPreview::dispatchMouseMove(int windowX, int windowY) {
 void MarkdownPreview::dispatchMouseLeave() {
   View::dispatchMouseLeave();
   cursor = "text";
+  if (!impl_->hoveredLink.empty()) {
+    impl_->hoveredLink.clear();
+    invalidateSelf();
+  }
   impl_->scrollBar.updateHot(false);
 }
 

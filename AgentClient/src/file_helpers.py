@@ -51,7 +51,7 @@ def _read_change_worker(path, generation, base, target, size):
     return ["file", generation, "text", None, None, ""]
 
 def _read_file_worker(path, generation, mode, supported, size):
-    """在后台完成读取、解码和 Git 区段提取，一次发布同一版本的左右文本。"""
+    """读取单个文件并保留旧调用者需要的 Git 差异语义。"""
     try:
         limit = MAX_HEX_PREVIEW
         if supported:
@@ -65,6 +65,21 @@ def _read_file_worker(path, generation, mode, supported, size):
                     if diff[2] != "" or (len(diff[1]) == 0 and (len(diff[0]) > 0 or not os.path.isfile(path))):
                         before = _preview_text(diff[0], False)
                     return ["file", generation, mode, text, before, diff[2]]
+        raw = fs.read_range(path, 0, limit)
+        if raw is not None:
+            if mode == "hex":
+                text = _hex_dump_model(raw)["text"]
+            else:
+                text = _preview_text(raw, size > limit)
+            return ["file", generation, mode, text, None, ""]
+    except Exception:
+        pass
+    return ["file", generation, mode, None, None, ""]
+
+def _read_file_tree_worker(path, generation, mode, supported, size):
+    """文件树预览的快速读取任务，只访问工作区文件，不调用 Git。"""
+    try:
+        limit = MAX_HEX_PREVIEW if not supported else MAX_TEXT_PREVIEW
         raw = fs.read_range(path, 0, limit)
         if raw is not None:
             if mode == "hex":

@@ -1399,7 +1399,7 @@ def _tool_status_text(item):
     if itype == "imageGeneration":
         return "正在生成图片…"
     if itype == "contextCompaction":
-        return "正在压缩上下文…"
+        return "上下文压缩中"
     if itype == "sleep":
         return "正在等待…"
     if itype == "subAgentActivity":
@@ -2039,9 +2039,18 @@ class CodexClient:
         return step
 
     def _apply_item_started(self, run, item):
+        compacting = _activity_kind(item) == "compact"
         self._track_activity(run, item)
         itype = str(item.get("type", ""))
         iid = str(item.get("id", ""))
+        if compacting:
+            step = run.get("activity_index", {}).get(iid, None)
+            if step is None:
+                steps = run.get("activity", {}).get("steps", [])
+                if steps and steps[-1].get("kind") == "compact":
+                    step = steps[-1]
+            if step is not None:
+                step["active"] = True
         if itype == "agentMessage":
             iid = self._ensure_live_item(run, iid)
             if run["live_items"][run["live_index"][iid]].get("kind") == "progress":
@@ -2066,9 +2075,18 @@ class CodexClient:
                 run["status_detail"] = str(tool.get("detail", ""))
 
     def _apply_item_completed(self, run, item):
+        compacting = _activity_kind(item) == "compact"
         self._track_activity(run, item)
         itype = str(item.get("type", ""))
         iid = str(item.get("id", ""))
+        if compacting:
+            step = run.get("activity_index", {}).get(iid, None)
+            if step is None:
+                steps = run.get("activity", {}).get("steps", [])
+                if steps and steps[-1].get("kind") == "compact":
+                    step = steps[-1]
+            if step is not None:
+                step["active"] = False
         if itype == "agentMessage":
             iid = self._ensure_live_item(run, iid)
             live = run["live_items"][run["live_index"][iid]]

@@ -30,7 +30,7 @@ import src.source_control as source_control
 from src.common import *
 from src.common import _px, _ScaledPainter, _truncate_text, _clamp, _char_width, _text_width, _in_rect, _input_top, _input_width, _send_x, _nav_items, _nav_hit, _tool_items, _tool_hit, _elapsed_text, _AgentClientGeometry
 from src.file_helpers import *
-from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons
+from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _read_file_tree_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons
 from src.theme import *
 from src.theme import _highlight_config_path, _project_settings_path, _project_paths, _load_project_settings, _theme_data_dir, _theme_config_path, _themes_dir, _normalize_theme_colors, _clone_languages, _merge_theme, _read_json_file, _find_theme, _builtin_theme_copy, _build_theme, _load_theme_config, _regex_escape, _as_text_list, _theme_language_config
 from src.model_geometry import *

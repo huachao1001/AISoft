@@ -19,7 +19,9 @@ def _activity_icon(kind):
     return "![ ](icon:" + kind + ")"
 
 def _activity_arrow(expanded):
-    return "⌄" if expanded else "›"
+    # 折叠箭头使用同一套 SVG 资源。alt 文本保留可复制的尖括号，
+    # 预览组件会把图片作为最后一个操作链接贴到行尾。
+    return "![⌄](icon:down)" if expanded else "![›](icon:right)"
 
 def _activity_header(title, icon, target, url, links):
     if target is None:
@@ -131,8 +133,8 @@ def _group_parts(parts, steps, url, links, images, width):
     counts = {}
     files = []
     details = []
-    expanded_details = []
     thumbnails = []
+    detail_index = 0
     expanded = steps[0].get("expanded", False)
     for step in steps:
         kind = step["kind"]
@@ -165,17 +167,21 @@ def _group_parts(parts, steps, url, links, images, width):
             if step.get("failed"):
                 prefix = "执行失败 "
             if kind == "command":
-                target = url + "/command/" + str(len(details))
+                target = url + "/command/" + str(detail_index)
+                detail_index += 1
                 details.append(_command_entry(step, prefix, width, target, links,
                                               False))
                 if step.get("command_expanded", False):
-                    expanded_details.append(_literal_block(step.get("label", "")))
+                    # 展开内容紧跟对应的命令行，不能等所有操作行收集完后
+                    # 再统一追加到操作组末尾。
+                    details.append(_literal_block(step.get("label", "")))
             elif kind == "tool":
-                target = url + "/tool/" + str(len(details))
+                target = url + "/tool/" + str(detail_index)
+                detail_index += 1
                 details.append(_tool_entry(step, prefix, width, target, links,
                                            False))
                 if step.get("tool_expanded", False):
-                    expanded_details.append(_tool_body(step, target, links))
+                    details.append(_tool_body(step, target, links))
             else:
                 details.append(_entry(kind, prefix + label, width))
 
@@ -216,8 +222,6 @@ def _group_parts(parts, steps, url, links, images, width):
     if len(details) > 0:
         for detail in details:
             parts.append(["entry", detail])
-    for detail in expanded_details:
-        parts.append(["entries", detail])
 
 def _all_same_tool(steps, name):
     for step in steps:
@@ -258,8 +262,8 @@ def _activity_parts(parts, activity, links, running, url, images, width):
         # 整块折叠按钮。操作组会在下面独立显示。
         parts.append(_activity_header(title, "", None, "", links))
 
-    # 思考内容只受外层“思考过程”按钮控制。compact 是内部上下文维护事件，
-    # 不向聊天正文暴露，避免把上下文压缩细节误当成助手消息。
+    # 思考内容只受外层“思考过程”按钮控制。上下文压缩单独显示为状态胶囊，
+    # 不把压缩摘要或内部内容混入助手正文。
     if has_thinking and activity.get("expanded", False):
         for step in steps:
             kind = step.get("kind", "")
@@ -269,6 +273,14 @@ def _activity_parts(parts, activity, links, running, url, images, width):
                     parts.append(["trace", text])
             elif kind == "choice":
                 parts.append(["trace", "已选择 " + _trace_literal(step.get("text", ""))])
+
+    # 上下文压缩是会话中的可见状态。实时 item/started 会标记 active，历史
+    # compact 事件则显示完成态，和 ChatGPT 的灰色状态胶囊保持一致。
+    for step in steps:
+        if step.get("kind") != "compact":
+            continue
+        label = "上下文压缩中" if step.get("active", False) else "上下文已自动压缩"
+        parts.append(["compact", "![ ](icon:compact)  " + label])
 
     # 同一回合的查看记录合成一个图库，放在首次查看的位置。操作组不再受
     # 外层思考块的 expanded 状态影响，组标题始终可见，详情由组自身控制。
@@ -313,7 +325,12 @@ def _entry_icons():
     icons = {}
     for name in resources:
         picture = ui.icon(resources[name])
-        icons["icon:" + name] = {"image": picture, "tint": CHAT_HINT}
+        icon_value = {"image": picture, "tint": "#00000000" if name in ["down", "right"] else CHAT_HINT}
+        if name in ["down", "right", "compact"]:
+            icon_value["width"] = 14
+            icon_value["height"] = 14
+            icon_value["margin_y"] = 3 if name == "compact" else 4
+        icons["icon:" + name] = icon_value
         if name in ["command", "files", "tool", "search"]:
             icons["entry:" + name] = {"image": picture, "width": 14, "height": 14,
                                      "margin_y": 10, "tint": CHAT_HINT}

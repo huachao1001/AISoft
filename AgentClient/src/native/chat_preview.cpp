@@ -47,6 +47,12 @@ Value blockStyle(const std::string& role) {
                  {"font_size", 13}, {"color", kHint},
                  {"pad_x", 0}, {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 14}});
   }
+  if (role == "compact") {
+    return dict({{"markdown", true}, {"width", "fit"}, {"font_size", 12},
+                 {"color", kHint}, {"bg", "#F1F2F3"}, {"border_radius", 16},
+                 {"pad_x", 12}, {"pad_y", 6}, {"margin_top", 2},
+                 {"margin_bottom", 14}});
+  }
   if (role == "status" || role == "detail") {
     return dict({{"markdown", false}, {"font_size", role == "status" ? 12 : 11},
                  {"color", role == "status" ? "#2E7CF6" : kHint}, {"pad_x", 0},
@@ -67,13 +73,13 @@ std::string foldTitle(const Value::List& row) {
   const auto leading = icon.empty() ? std::string() : "![ ](icon:" + icon + ")  ";
   const auto title = row[1].toString();
   if (url.empty()) return leading + title;
-  // trailing_link 需要一个独立的文本链接。图片链接会被 MarkdownPreview
-  // 当作图片 span，无法触发右对齐布局，因此这里使用同样轻量的尖括号字符。
-  const char* arrow = row[4].toBool() ? "⌄" : "›";
   // 标题保持整行可点击，箭头单独占最后一行。MarkdownPreview 的
   // trailing_link 会把最后一个链接贴到块的右边，而不是接在截断文本后面。
+  // 右、下方向使用同一套 Chevron SVG，展开时切换为旋转后的资源。
+  const char* arrow = row[4].toBool() ? "down" : "right";
+  const char* alt = row[4].toBool() ? "⌄" : "›";
   return "[" + leading + "⟦" + title + "⟧](" + url + ")\n"
-         "[" + std::string(arrow) + "](" + url + ")";
+         "[![" + std::string(alt) + "](" + "icon:" + arrow + ")](" + url + ")";
 }
 
 }  // namespace
@@ -81,7 +87,8 @@ std::string foldTitle(const Value::List& row) {
 ChatPreview::ChatPreview() {
   setStyle(dict({
       {"link_underline", false}, {"font_family", "Microsoft YaHei UI"},
-      {"body", kText}, {"strong", kText}, {"inline_code", kText},
+      {"body", kText}, {"strong", kText}, {"link", kHint},
+      {"link_hover", kText}, {"inline_code", kText},
       {"code_text", kText}, {"code_bg", "#E9EAEB"}, {"code_border", "#D5D9DE"},
       {"inline_code_font", "Consolas"}, {"inline_code_bg", "#E9EAEB"},
       {"inline_code_border", "#D5D9DE"}, {"inline_code_border_width", 1},
