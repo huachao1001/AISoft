@@ -813,7 +813,8 @@ class AgentClientBase(_AgentClientGeometry):
         row = self.sessions[data_idx]
         selected = (data_idx == self.current and not self.new_session)
         if selected:
-            view.background = PRIMARY
+            # VS Code 风格的活动会话行，使用深蓝选中底色和高对比文字。
+            view.background = "#094771"
             title_color = SELECTED_TITLE
             sub_color = SELECTED_SUB
         else:

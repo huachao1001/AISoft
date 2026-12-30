@@ -22,13 +22,13 @@ Value lookup(const Value& object, const std::string& key) {
   return index < 0 ? Value() : object.dictValues()[static_cast<std::size_t>(index)];
 }
 
-constexpr auto kText = "#E8EAED";
-constexpr auto kHint = "#9AA4AF";
+constexpr auto kText = "#D4D4D4";
+constexpr auto kHint = "#9D9D9D";
 
 Value blockStyle(const std::string& role) {
   if (role == "user") {
     return dict({{"markdown", "block"}, {"align", "right"}, {"width", "fit"},
-                 {"max_width_percent", 70}, {"bg", "#2A3038"}, {"border_radius", 20},
+                 {"max_width_percent", 70}, {"bg", "#2D2D30"}, {"border_radius", 20},
                  {"pad_x", 16}, {"pad_y", 9}, {"margin_top", 0}, {"margin_bottom", 24}});
   }
   if (role == "attachments") {
@@ -38,7 +38,7 @@ Value blockStyle(const std::string& role) {
   }
   if (role == "output") {
     return dict({{"markdown", false}, {"trailing_link", true}, {"font_size", 14},
-                 {"bold", true}, {"color", kText}, {"border_color", "#3A414A"},
+                 {"bold", true}, {"color", kText}, {"border_color", "#3C3C3C"},
                  {"border_width", 1}, {"border_radius", 16}, {"pad_x", 16},
                  {"pad_y", 14}, {"margin_top", 0}, {"margin_bottom", 17}});
   }
@@ -49,7 +49,7 @@ Value blockStyle(const std::string& role) {
   }
   if (role == "status" || role == "detail") {
     return dict({{"markdown", false}, {"font_size", role == "status" ? 12 : 11},
-                 {"color", role == "status" ? "#2E7CF6" : "#9F9FA6"}, {"pad_x", 0},
+                 {"color", role == "status" ? "#3794FF" : kHint}, {"pad_x", 0},
                  {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 2}});
   }
   if (role == "entry") {
@@ -81,11 +81,11 @@ std::string foldTitle(const Value::List& row) {
 ChatPreview::ChatPreview() {
   setStyle(dict({
       {"link_underline", false}, {"font_family", "Microsoft YaHei UI"},
-      {"body", kText}, {"strong", "#FFFFFF"}, {"inline_code", "#F28B82"},
-      {"code_text", kText}, {"code_bg", "#252A30"}, {"code_border", "#3A414A"},
-      {"inline_code_font", "Consolas"}, {"inline_code_bg", "#252A30"},
-      {"inline_code_border", "#3A414A"}, {"inline_code_border_width", 1},
-      {"inline_code_radius", 5}, {"quote_bar", "#3A414A"}, {"quote_bar_width", 1},
+      {"body", kText}, {"strong", "#FFFFFF"}, {"inline_code", kText},
+      {"code_text", kText}, {"code_bg", "#252526"}, {"code_border", "#3C3C3C"},
+      {"inline_code_font", "Consolas"}, {"inline_code_bg", "#252526"},
+      {"inline_code_border", "#3C3C3C"}, {"inline_code_border_width", 1},
+      {"inline_code_radius", 5}, {"quote_bar", "#3C3C3C"}, {"quote_bar_width", 1},
       {"quote_indent", 17}, {"quote_text", kHint}, {"quote_bottom_gap", 0},
       {"custom_formats", Value::list({
           dict({{"scope", "inline"}, {"regex", "⟦(.+?)⟧"}, {"group", 1}, {"color", kHint}}),
@@ -103,7 +103,7 @@ void ChatPreview::present(const Value& parts, const Value& actions,
     for (std::size_t i = 0; i < names.size(); ++i) {
       if (images.dictIndex(names[i]) < 0) continue;
       resources[i] = dict({{"image", resources[i]}, {"width", 109}, {"height", 80},
-                           {"margin_y", 3}, {"border_radius", 10}, {"border_color", "#3A414A"}});
+                           {"margin_y", 3}, {"border_radius", 10}, {"border_color", "#3C3C3C"}});
     }
     setProperty("image_sources", Value::dict(names, resources));
   }
