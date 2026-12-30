@@ -82,7 +82,7 @@ class AgentClientBase(_AgentClientGeometry):
         self.chat_preview = agentui.chat_preview()
         self.chat_preview.x = _px(317)
         self.chat_preview.y = _px(80)
-        self.chat_preview.background = CHAT_BG
+        self.chat_preview.background = "#FFFFFF"
         self.chat_preview.border_width = 0
         self.chat_preview.font_size = _px(14)
         self.chat_preview.line_height = _px(23)
@@ -114,7 +114,7 @@ class AgentClientBase(_AgentClientGeometry):
         self.md_view = ui.code_view("", "markdown", "preview")
         self.md_view.visible = False
         self.md_view.read_only = True
-        self.md_view.background = CHAT_BG
+        self.md_view.background = "#FFFFFF"
         self.md_view.border_width = 0
         self.md_view.on_link = self.on_file_link
         self.root.add(self.md_view)
@@ -223,7 +223,7 @@ class AgentClientBase(_AgentClientGeometry):
         self.composer_box_width = 0
         self.file_scroll = 0
         self.editor_key = ""
-        self.editor_background = "#1E1E1E"
+        self.editor_background = "#FFFFFF"
         self.editor_theme = {}
         self.tree_generation = 0
         self.tree_busy = False
@@ -577,7 +577,7 @@ class AgentClientBase(_AgentClientGeometry):
     def _load_highlight_config(self):
         theme = _load_theme_config()
         self.editor_theme = theme
-        self.editor_background = "#1E1E1E"
+        self.editor_background = "#FFFFFF"
         colors = {}
         theme_colors = theme.get("colors", None)
         if isinstance(theme_colors, dict):
@@ -866,7 +866,13 @@ class AgentClientBase(_AgentClientGeometry):
         if node is None:
             return
         kind = self.file_model.git_kind(node["path"])
+        selected = index == self.file_tree.selected
         color = GIT_TREE_COLORS.get(kind, "#19191A")
+        if selected:
+            view.background = "#DCEBFF"
+            color = "#19191A" if kind == "" else GIT_TREE_COLORS.get(kind, "#19191A")
+        else:
+            view.background = "transparent"
         label = view.find("treeLabel")
         if label is not None:
             label.text = node.get("label", "")
@@ -885,7 +891,7 @@ class AgentClientBase(_AgentClientGeometry):
             if not node["dir"]:
                 icon_name = _file_tree_icon(node.get("label", ""))
             icon.icon = self.icons[icon_name]
-            icon.foreground = GIT_TREE_COLORS.get(kind, "#4B4F58")
+            icon.foreground = color if selected else GIT_TREE_COLORS.get(kind, "#4B4F58")
 
     def _refresh_tree_status(self):
         if self.closing or self.nav_mode != "files" or self.tree_busy or not self.file_model.root:
@@ -937,6 +943,9 @@ class AgentClientBase(_AgentClientGeometry):
         }
 
     def on_file_tree_select(self, index):
+        # 选中状态由 TreeView 自己维护，通知回收行重新绑定后才能立即更新
+        # 自定义的深色选中底色和文字颜色。
+        self.file_tree.notify()
         node = self.file_model.row(index)
         if node is None:
             return
@@ -1305,7 +1314,7 @@ class AgentClientBase(_AgentClientGeometry):
             key = item[0]
             if active.get(key) == self.nav_mode:
                 p.fill_round_rect(item[1], item[2], item[3], item[4],
-                                  10, "#263D5C")
+                                  10, "#E7F0FF")
             if self.hover == key:
                 p.fill_round_rect(item[1] + 2, item[2] + 2, item[3] - 4,
                                   item[4] - 4, 10, HOVER_BG)
@@ -1319,10 +1328,10 @@ class AgentClientBase(_AgentClientGeometry):
         for mode, x in buttons:
             hovered = self.hover == "file_view_" + mode
             if mode == selected:
-                p.fill_round_rect(x, 41, 30, 30, 6, "#263D5C")
+                p.fill_round_rect(x, 41, 30, 30, 6, "#DCEBFF")
                 p.fill_round_rect(x + 7, 68, 16, 2, 1, PRIMARY)
             elif hovered:
-                p.fill_round_rect(x, 41, 30, 30, 6, "#222830")
+                p.fill_round_rect(x, 41, 30, 30, 6, "#EDF0F5")
             p.draw_image(self.icons["view_" + mode + ".svg"], x + 5, 46, 20, 20, 0)
         return buttons[0][1] - 10
 
@@ -1381,8 +1390,8 @@ class AgentClientBase(_AgentClientGeometry):
         content_x = self._model_area_x() if self.nav_mode == "model" else self._content_x()
         header_left = content_x + 13
         if chat_active:
-            p.fill_round_rect(73, 43, 194, 26, 5, "#1E2329")
-            p.stroke_round_rect(73, 43, 194, 26, 5, 1, "#343B44")
+            p.fill_round_rect(73, 43, 194, 26, 5, "#F7F7F8")
+            p.stroke_round_rect(73, 43, 194, 26, 5, 1, "#DFDFE2")
             if self.hover == "plus":
                 p.fill_round_rect(276, 43, 29, 29, 14, HOVER_BG)
 

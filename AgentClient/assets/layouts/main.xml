@@ -27,23 +27,23 @@
   <FrameLayout id="projectInfo" x="74" y="38" width="100" height="36"
                background="transparent" visible="false">
     <TextView width="match" height="15" text="当前项目" textSize="10"
-              foreground="#98A2AD"/>
+              foreground="#696C73"/>
     <TextView id="projectName" y="15" width="match" height="21"
-              textSize="13" bold="true" foreground="#F0F2F5" ellipsis="true"/>
+              textSize="13" bold="true" foreground="#19191A" ellipsis="true"/>
   </FrameLayout>
   <Button id="projectSwitch" x="182" y="40" width="88" height="32"
           min_width="0" style="flat" text="切换项目"
           icon="chevron-down" icon_placement="right" icon_size="10"
           icon_gap="6" font_size="12"
-          foreground="#D8DEE7" hover_foreground="#FFFFFF"
-          background="#2A3038" hover_background="#39434F"
+          foreground="#34363A" hover_foreground="#19191A"
+          background="#D8D9DE" hover_background="#C9CBD2"
           border_width="0" border_radius="6"
           padding_left="10" padding_right="10" padding_top="0" padding_bottom="0"
           visible="false"/>
   <Button id="projectAdd" x="276" y="40" width="32" height="32"
           min_width="0" style="flat" icon="images/icon_plus.svg"
-          icon_placement="none" icon_size="20" foreground="#D8DEE7"
-          hover_foreground="#FFFFFF" background="#2A3038" hover_background="#39434F"
+          icon_placement="none" icon_size="20" foreground="#34363A"
+          hover_foreground="#19191A" background="#D8D9DE" hover_background="#C9CBD2"
           border_width="0" border_radius="6" padding="6" visible="false"/>
 
   <!-- 搜索框：外框由 surface 自绘，提示文字由原生 cue 提供。 -->
@@ -79,7 +79,7 @@
   <!-- 四个导航项连续排列，每个命中区为 48×48 的近正方形。 -->
   <Button id="navFile" x="6" y="40" width="48" height="48"
           min_width="0" style="ghost" icon="images/icon_folder.svg" icon_size="30"
-          icon_placement="none" foreground="#B8C1CC" hover_foreground="#E0E7F0"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
           background="transparent" border_width="0" padding="0" border_radius="10"/>
   <Button id="navChat" x="6" y="96" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_chat_fill.svg" icon_size="30"
@@ -87,32 +87,32 @@
           background="transparent" border_width="0" padding="0" border_radius="10"/>
   <Button id="navModel" x="6" y="152" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_model.svg" icon_size="30"
-          icon_placement="none" foreground="#B8C1CC" hover_foreground="#E0E7F0"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
           background="transparent" border_width="0" padding="0" border_radius="10"/>
   <Button id="navGit" x="6" y="208" width="48" height="48"
           min_width="0" style="ghost" icon="images/nav_git.svg" icon_size="28"
-          icon_placement="none" foreground="#B8C1CC" hover_foreground="#E0E7F0"
+          icon_placement="none" foreground="#34363A" hover_foreground="#282A2E"
           background="transparent" border_width="0" padding="0" border_radius="10"/>
   <!-- 矢量功能图标：无交互回调，点击、拖动和滚轮都穿透到下层。 -->
   <ImageView id="iconSearch" x="82" y="47" width="18" height="18"
-             icon="images/icon_search.svg" fit="contain" foreground="#98A2AD"/>
+             icon="images/icon_search.svg" fit="contain" foreground="#9F9FA6"/>
   <ImageView id="iconPlus" x="280" y="46" width="22" height="22"
-             icon="images/icon_plus.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_plus.svg" fit="contain" foreground="#565658"/>
   <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
-             icon="images/icon_chat_menu.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_chat_menu.svg" fit="contain" foreground="#565658"/>
 
   <ImageView id="toolSmile" x="336" y="716" width="20" height="20"
-             icon="images/icon_smile.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_smile.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolCube" x="373" y="716" width="20" height="20"
-             icon="images/nav_cube.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/nav_cube.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolFolder" x="408" y="716" width="20" height="20"
-             icon="images/icon_folder.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_folder.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolScissors" x="451" y="716" width="20" height="20"
-             icon="images/icon_scissors.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_scissors.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolMic" x="495" y="716" width="16" height="20"
-             icon="images/icon_mic.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_mic.svg" fit="contain" foreground="#565658"/>
   <ImageView id="toolVoice" x="974" y="716" width="20" height="20"
-             icon="images/icon_voice.svg" fit="contain" foreground="#B7C0CB"/>
+             icon="images/icon_voice.svg" fit="contain" foreground="#565658"/>
 
   <!-- 文件预览正文：AiPy 原生 CodeEditor，自带行号、语法高亮与滚动。 -->
   <CodeEditor id="codeEditor" x="317" y="80" width="759" height="676"
@@ -133,7 +133,7 @@
   <!-- 设置放在左侧栏左下角，和导航菜单保持同一列。 -->
   <Button id="navSettings" x="6" y="864" width="48" height="48"
           min_width="0" style="ghost" icon="settings" icon_size="20"
-          icon_placement="none" foreground="#B8C1CC" hover_foreground="#83B5FF"
-          background="transparent" hover_background="#263D5C" border_width="0"
+          icon_placement="none" foreground="#34363A" hover_foreground="#2E7CF6"
+          background="transparent" hover_background="#E7F0FF" border_width="0"
           padding="0" border_radius="10"/>
 </FrameLayout>

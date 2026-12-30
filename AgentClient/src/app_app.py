@@ -54,7 +54,7 @@ class AgentClientApp(AgentClientBase):
         # 不支持格式的提示页固定浅色底，保证深色主题下提示文字可读。
         edit_bg = self.editor_background
         if view == "prompt":
-            edit_bg = CHAT_BG
+            edit_bg = "#FFFFFF"
         p.fill_rect(x, body_y, w, body_h - 8, edit_bg)
         corner = [5, 3, 2, 2, 1, 1, 1, 0]
         for i in range(8):
@@ -65,9 +65,9 @@ class AgentClientApp(AgentClientBase):
         content_bottom = body_y + body_h
 
         if not state["supported"] and view != "audio":
-            p.fill_rect(x, content_y, w, geo["notice_h"] - 1, "#3A3020")
+            p.fill_rect(x, content_y, w, geo["notice_h"] - 1, "#FFF7E8")
             p.fill_rect(x, content_y + geo["notice_h"] - 1, w, 1,
-                        "#66522D")
+                        "#F0E0C0")
 
         if not state["supported"] and view != "audio":
             ext = _file_ext(node["name"]).upper()
@@ -92,17 +92,17 @@ class AgentClientApp(AgentClientBase):
             for b in buttons:
                 active = b["key"] == view
                 hovered = self.hover == "file_btn_" + b["key"]
-                fill = "#22272E"
-                ink = TEXT_BODY
+                fill = "#FFFFFF"
+                ink = "#34363A"
                 if active:
                     fill = PRIMARY_HOVER if hovered else PRIMARY
                     ink = "#FFFFFF"
                 elif hovered:
-                    fill = "#2A3038"
+                    fill = "#F0F3F8"
                 p.fill_round_rect(b["x"], b["y"], b["w"], b["h"], 5, fill)
                 if not active:
                     p.stroke_round_rect(b["x"], b["y"], b["w"], b["h"], 5, 1,
-                                        "#3A414A")
+                                        "#D8DCE3")
                 p.text(b["text"], b["x"], b["y"], b["w"], b["h"], 12, ink,
                        "center")
             if view == "prompt":
@@ -128,20 +128,20 @@ class AgentClientApp(AgentClientBase):
 
     def _paint_model_button(self, p, button, hover_key, primary, danger):
         hovered = self.hover == hover_key
-        ink = TEXT_BODY
-        fill = "#22272E"
-        border = "#343B44"
+        ink = "#34363A"
+        fill = "#FFFFFF"
+        border = "#D5D9E2"
         if primary:
             fill = PRIMARY_HOVER if hovered else PRIMARY
             ink = "#FFFFFF"
             border = ""
         elif danger:
-            fill = "#4A2829" if hovered else "#382225"
-            ink = "#FF8A86"
-            border = "#704044"
+            fill = "#F4D6D3" if hovered else "#FAE8E6"
+            ink = "#B42318"
+            border = "#E9C1BD"
         elif hovered:
-            fill = "#263D5C"
-            border = "#416A9E"
+            fill = "#EAF2FF"
+            border = "#B8CFF5"
         p.fill_round_rect(button["x"], button["y"], button["w"],
                           button["h"], 5, fill)
         if border != "":
@@ -201,12 +201,12 @@ class AgentClientApp(AgentClientBase):
             selected = (i - 1) == self.model_selected_provider
             if selected:
                 p.fill_round_rect(g["p_x"], row_y + 2, g["col_w"], 44, 6,
-                                  "#263D5C")
+                                  "#E2EDFF")
                 p.fill_round_rect(g["p_x"] + 1, row_y + 8, 3, 32, 2,
                                   PRIMARY)
             elif provider.get("id", "") == current_pid:
                 p.fill_round_rect(g["p_x"], row_y + 2, g["col_w"], 44, 6,
-                                  "#22272E")
+                                  "#F0F3F7")
             name = str(provider.get("name", provider.get("id", "")))
             p.text(_truncate_text(name, 30), g["p_x"] + 10, row_y + 5,
                    g["col_w"] - 52, 18, 13, TEXT_DARK, "left")
@@ -243,12 +243,12 @@ class AgentClientApp(AgentClientBase):
                           model.get("id", "") == current_mid)
             if selected:
                 p.fill_round_rect(g["m_x"], row_y + 2, g["col_w"], 38, 6,
-                                  "#263D5C")
+                                  "#E2EDFF")
                 p.fill_round_rect(g["m_x"] + 1, row_y + 8, 3, 26, 2,
                                   PRIMARY)
             elif is_current:
                 p.fill_round_rect(g["m_x"], row_y + 2, g["col_w"], 38, 6,
-                                  "#22272E")
+                                  "#F0F3F7")
             name = str(model.get("name", model.get("id", "")))
             p.text(_truncate_text(name, 30), g["m_x"] + 10, row_y + 4,
                    g["col_w"] - 54, 18, 13, TEXT_DARK, "left")
@@ -283,9 +283,9 @@ class AgentClientApp(AgentClientBase):
         p.fill_rect(mg["area_x"], mg["area_top"], mg["area_w"],
                     mg["area_h"], "#55000000")
         p.fill_round_rect(mg["card_x"], mg["card_y"], mg["card_w"],
-                          mg["card_h"], 10, "#20252B")
+                          mg["card_h"], 10, "#FFFFFF")
         p.stroke_round_rect(mg["card_x"], mg["card_y"], mg["card_w"],
-                            mg["card_h"], 10, 1, "#343B44")
+                            mg["card_h"], 10, 1, "#D5D9E2")
         if kind == "provider":
             title = "新增 Provider"
             if self.model_modal_action == "edit":
@@ -313,9 +313,9 @@ class AgentClientApp(AgentClientBase):
                    mg["input_w"], 16, 11, TEXT_MUTED, "left")
             for y in (mg["input1_y"], mg["input2_y"], mg["input3_y"]):
                 p.fill_round_rect(mg["input_x"], y, mg["input_w"], mg["input_h"],
-                                  5, "#171A1E")
+                                  5, "#F4F6F9")
                 p.stroke_round_rect(mg["input_x"], y, mg["input_w"],
-                                    mg["input_h"], 5, 1, "#343B44")
+                                    mg["input_h"], 5, 1, "#D5D9E2")
         elif kind == "model":
             p.text("Model ID", mg["input_x"], mg["input1_y"] - 20,
                    mg["input_w"], 16, 11, TEXT_MUTED, "left")
@@ -323,9 +323,9 @@ class AgentClientApp(AgentClientBase):
                    mg["input_w"], 16, 11, TEXT_MUTED, "left")
             for y in (mg["input1_y"], mg["input2_y"]):
                 p.fill_round_rect(mg["input_x"], y, mg["input_w"], mg["input_h"],
-                                  5, "#171A1E")
+                                  5, "#F4F6F9")
                 p.stroke_round_rect(mg["input_x"], y, mg["input_w"],
-                                    mg["input_h"], 5, 1, "#343B44")
+                                    mg["input_h"], 5, 1, "#D5D9E2")
         else:
             target = ""
             if kind == "confirm_provider":
@@ -784,7 +784,7 @@ class AgentClientApp(AgentClientBase):
                               10 + i, "#01000000")
 
         p.fill_round_rect(ix, iy, iw, ih, 10, CHAT_BG)
-        p.stroke_round_rect(ix, iy, iw, ih, 10, 1, "#343B44")
+        p.stroke_round_rect(ix, iy, iw, ih, 10, 1, "#E0E0E0")
 
         sx = ix + iw - 60
         tools = _tool_items(iy, sx, ix - 7)
@@ -797,9 +797,9 @@ class AgentClientApp(AgentClientBase):
         running = (self.active_run is not None and
                    not self.active_run.get("finished", False))
         if running:
-            bg = "#B94A48"
+            bg = "#D9534F"
             if self.hover == "send":
-                bg = "#D45A56"
+                bg = "#C64541"
             fg = "#FFFFFF"
             label = "停止"
         elif self.composer_active:
@@ -809,10 +809,10 @@ class AgentClientApp(AgentClientBase):
             fg = "#FFFFFF"
             label = "发送"
         else:
-            bg = "#2A3038"
+            bg = "#EDEDED"
             if self.hover == "send":
-                bg = "#343B44"
-            fg = "#98A2AD"
+                bg = "#E6E6E6"
+            fg = "#A5A5A5"
             label = "发送"
         p.fill_round_rect(sx, by, 48, 27, 4, bg)
         p.text(label, sx + 1, by + 2, 48, 27, 12, fg, "center")
