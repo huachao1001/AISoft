@@ -335,7 +335,7 @@ def _find_theme(name):
 def _builtin_theme_copy(key):
     source = BUILTIN_THEMES.get(key, None)
     if not isinstance(source, dict):
-        source = BUILTIN_THEMES["vscode-light"]
+        source = BUILTIN_THEMES["vscode-dark"]
     return {
         "name": source.get("name", key),
         "type": source.get("type", "light"),
@@ -349,7 +349,7 @@ def _build_theme(data, depth):
         if isinstance(legacy, dict):
             data = dict(data)
             data["colors"] = legacy
-    base = _builtin_theme_copy("vscode-light")
+    base = _builtin_theme_copy("vscode-dark")
     if depth < 8 and isinstance(data, dict):
         parent_name = data.get("extends", None)
         if isinstance(parent_name, str) and parent_name.strip() != "":
@@ -363,12 +363,12 @@ def _load_theme_config():
     if data is None:
         data = _read_json_file(_highlight_config_path())
     if data is None:
-        return _builtin_theme_copy("vscode-light")
+        return _builtin_theme_copy("vscode-dark")
     ref = data.get("theme", None)
     if isinstance(ref, str) and ref.strip() != "":
         target = _find_theme(ref)
         if target is None:
-            return _builtin_theme_copy("vscode-light")
+            return _builtin_theme_copy("vscode-dark")
         base = _build_theme(target, 0)
         inline = {}
         for key in ("name", "type", "colors", "languages"):

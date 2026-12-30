@@ -1767,15 +1767,15 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(len(app._collect_projects()), 2)
 
     def test_acrylic_color_contract(self):
-        self.assertEqual(app_main.CHROME_BG, "#8CFBF8F8")
+        self.assertEqual(app_main.CHROME_BG, "#8C101214")
         self.assertEqual(int(app_main.CHROME_BG[1:3], 16), 0x8C)
-        self.assertEqual(app_main.CHROME_BG[3:].upper(), "FBF8F8")
+        self.assertEqual(app_main.CHROME_BG[3:].upper(), "101214")
 
     def test_default_theme(self):
         theme = app_main._load_theme_config()
-        self.assertEqual(theme["name"], "VS Code Light+")
-        self.assertEqual(theme["colors"]["keyword"], "#0000FF")
-        self.assertEqual(theme["colors"]["editor_background"], "#FFFFFF")
+        self.assertEqual(theme["name"], "VS Code Dark+")
+        self.assertEqual(theme["colors"]["keyword"], "#569CD6")
+        self.assertEqual(theme["colors"]["editor_background"], "#1E1E1E")
         self.assertIn("vscode-dark", app_main.BUILTIN_THEMES)
         self.assertIn("monokai", app_main.BUILTIN_THEMES)
         self.assertIn("solarized-light", app_main.BUILTIN_THEMES)
@@ -1836,7 +1836,7 @@ class MainLogicTests(unittest.TestCase):
         theme = app_main._load_theme_config()
         self.assertEqual(theme["colors"]["keyword"], "#123456")
         self.assertEqual(theme["languages"]["demo"]["keywords"], ["xx"])
-        self.assertEqual(theme["colors"]["plain"], "#1F2328")
+        self.assertEqual(theme["colors"]["plain"], "#D4D4D4")
 
     def test_language_detection(self):
         cases = {
@@ -2194,7 +2194,7 @@ class ChatPreviewTests(unittest.TestCase):
             "expanded": True, "steps": [step, {"kind": "command", "label": "git diff"}]}}]
         self.app._sync_chat_preview(1080, 760, True)
         before = self.view.text
-        self.assertIn("icon:right", before)
+        self.assertIn("[›]", before)
         self.assertNotIn("展开", before)
         self.assertNotIn("# END", before)
         link = next(url for url in self.app.activity_links if "/command/" in url)
@@ -2315,7 +2315,7 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertIn("two.png", self.view.text)
         self.assertNotIn("Get-Content", self.view.text)
         _click(app, parent)
-        self.assertEqual(app.chat_image_paths, {})
+        self.assertEqual(len(app.chat_image_paths), 2)
         self.assertIn("结论", self.view.text)
 
     def test_first_summary_makes_live_title_clickable(self):

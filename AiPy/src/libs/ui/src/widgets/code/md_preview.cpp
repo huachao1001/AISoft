@@ -2323,6 +2323,9 @@ struct MarkdownPreview::Impl {
   int addCodeLine(const StyledText& styled, int x, int top, int maxW,
                   int fontPx, int lineH) const {
     if (maxW < 20) maxW = 20;
+    // 代码字体的 GDI 测量和最终绘制在部分 DPI 下会有少量舍入差异。
+    // 预留一个很小的安全边距，避免最后几个字符越过代码卡片右边界。
+    const int safeW = std::max(20, maxW - px(8));
     const std::size_t total = styled.text.size();
     int y = top;
     std::size_t lineStart = 0;
@@ -2335,7 +2338,7 @@ struct MarkdownPreview::Impl {
       const int cw = advanceCached(styled.text.substr(i, len), fontPx,
                                    style.codeBold, style.codeMono,
                                    style.codeItalic, style.codeFamily);
-      if (i > lineStart && width + cw > maxW) {
+      if (i > lineStart && width + cw > safeW) {
         emitLine(styled, lineStart, i, x, y, fontPx, lineH, maxW,
                  style.codeText, style.codeBold, style.codeItalic,
                  style.codeFamily);
@@ -2654,7 +2657,10 @@ struct MarkdownPreview::Impl {
         Block frame;
         frame.rect = linkBox(action, action.spans.front());
         frame.radius = px(10);
-        frame.stroke = rule.borderColor != kNoColor ? rule.borderColor : style.rule;
+        // trailing_link 的默认形态是右侧操作文本，不应凭空套一圈边框。
+        // 只有调用方明确提供 border_color 时才绘制按钮边框，避免聊天区
+        // 的折叠尖括号变成一列圆形胶囊。
+        frame.stroke = rule.hasBorderColor ? rule.borderColor : kNoColor;
         blocks.push_back(frame);
         lines.push_back(std::move(action));
         y = startY + rowHeight;

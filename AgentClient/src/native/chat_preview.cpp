@@ -22,13 +22,13 @@ Value lookup(const Value& object, const std::string& key) {
   return index < 0 ? Value() : object.dictValues()[static_cast<std::size_t>(index)];
 }
 
-constexpr auto kText = "#202124";
-constexpr auto kHint = "#898F94";
+constexpr auto kText = "#E8EAED";
+constexpr auto kHint = "#9AA4AF";
 
 Value blockStyle(const std::string& role) {
   if (role == "user") {
     return dict({{"markdown", "block"}, {"align", "right"}, {"width", "fit"},
-                 {"max_width_percent", 70}, {"bg", "#F1F2F3"}, {"border_radius", 20},
+                 {"max_width_percent", 70}, {"bg", "#2A3038"}, {"border_radius", 20},
                  {"pad_x", 16}, {"pad_y", 9}, {"margin_top", 0}, {"margin_bottom", 24}});
   }
   if (role == "attachments") {
@@ -38,18 +38,24 @@ Value blockStyle(const std::string& role) {
   }
   if (role == "output") {
     return dict({{"markdown", false}, {"trailing_link", true}, {"font_size", 14},
-                 {"bold", true}, {"color", kText}, {"border_color", "#E6E9ED"},
+                 {"bold", true}, {"color", kText}, {"border_color", "#3A414A"},
                  {"border_width", 1}, {"border_radius", 16}, {"pad_x", 16},
                  {"pad_y", 14}, {"margin_top", 0}, {"margin_bottom", 17}});
   }
   if (role == "fold" || role == "trace") {
-    return dict({{"markdown", true}, {"font_size", 13}, {"color", kHint},
+    return dict({{"markdown", true}, {"trailing_link", role == "fold"},
+                 {"font_size", 13}, {"color", kHint},
                  {"pad_x", 0}, {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 14}});
   }
   if (role == "status" || role == "detail") {
     return dict({{"markdown", false}, {"font_size", role == "status" ? 12 : 11},
                  {"color", role == "status" ? "#2E7CF6" : "#9F9FA6"}, {"pad_x", 0},
                  {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", 2}});
+  }
+  if (role == "entry") {
+    return dict({{"markdown", true}, {"trailing_link", true}, {"font_size", 13},
+                 {"color", kHint}, {"pad_x", 7}, {"pad_y", 0},
+                 {"margin_top", 0}, {"margin_bottom", 3}});
   }
   return dict({{"markdown", "block"}, {"pad_x", role == "entries" ? 7 : 0},
                {"pad_y", 0}, {"margin_top", 0}, {"margin_bottom", role == "entries" ? 16 : 17}});
@@ -61,8 +67,13 @@ std::string foldTitle(const Value::List& row) {
   const auto leading = icon.empty() ? std::string() : "![ ](icon:" + icon + ")  ";
   const auto title = row[1].toString();
   if (url.empty()) return leading + title;
-  const char* arrow = row[4].toBool() ? "down" : "right";
-  return "[" + leading + "⟦" + title + "⟧ ![ ](icon:" + arrow + ")](" + url + ")";
+  // trailing_link 需要一个独立的文本链接。图片链接会被 MarkdownPreview
+  // 当作图片 span，无法触发右对齐布局，因此这里使用同样轻量的尖括号字符。
+  const char* arrow = row[4].toBool() ? "⌄" : "›";
+  // 标题保持整行可点击，箭头单独占最后一行。MarkdownPreview 的
+  // trailing_link 会把最后一个链接贴到块的右边，而不是接在截断文本后面。
+  return "[" + leading + "⟦" + title + "⟧](" + url + ")\n"
+         "[" + std::string(arrow) + "](" + url + ")";
 }
 
 }  // namespace
@@ -70,10 +81,11 @@ std::string foldTitle(const Value::List& row) {
 ChatPreview::ChatPreview() {
   setStyle(dict({
       {"link_underline", false}, {"font_family", "Microsoft YaHei UI"},
-      {"body", kText}, {"strong", kText}, {"inline_code", kText},
-      {"inline_code_font", "Consolas"}, {"inline_code_bg", "#E9EAEB"},
-      {"inline_code_border", ""}, {"inline_code_border_width", 0},
-      {"inline_code_radius", 5}, {"quote_bar", "#E7E9EB"}, {"quote_bar_width", 1},
+      {"body", kText}, {"strong", "#FFFFFF"}, {"inline_code", "#F28B82"},
+      {"code_text", kText}, {"code_bg", "#252A30"}, {"code_border", "#3A414A"},
+      {"inline_code_font", "Consolas"}, {"inline_code_bg", "#252A30"},
+      {"inline_code_border", "#3A414A"}, {"inline_code_border_width", 1},
+      {"inline_code_radius", 5}, {"quote_bar", "#3A414A"}, {"quote_bar_width", 1},
       {"quote_indent", 17}, {"quote_text", kHint}, {"quote_bottom_gap", 0},
       {"custom_formats", Value::list({
           dict({{"scope", "inline"}, {"regex", "⟦(.+?)⟧"}, {"group", 1}, {"color", kHint}}),
@@ -91,7 +103,7 @@ void ChatPreview::present(const Value& parts, const Value& actions,
     for (std::size_t i = 0; i < names.size(); ++i) {
       if (images.dictIndex(names[i]) < 0) continue;
       resources[i] = dict({{"image", resources[i]}, {"width", 109}, {"height", 80},
-                           {"margin_y", 3}, {"border_radius", 10}, {"border_color", "#DDE0E3"}});
+                           {"margin_y", 3}, {"border_radius", 10}, {"border_color", "#3A414A"}});
     }
     setProperty("image_sources", Value::dict(names, resources));
   }

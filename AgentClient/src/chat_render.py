@@ -18,6 +18,9 @@ def _has_activity(steps):
 def _activity_icon(kind):
     return "![ ](icon:" + kind + ")"
 
+def _activity_arrow(expanded):
+    return "⌄" if expanded else "›"
+
 def _activity_header(title, icon, target, url, links):
     if target is None:
         return ["fold", title, icon, "", False]
@@ -60,7 +63,7 @@ def _entry(kind, text, width, target=""):
         value = "[" + value + "](" + target + ")"
     return "![ ](entry:" + kind + ")  " + value
 
-def _command_entry(step, prefix, width, url, links):
+def _command_entry(step, prefix, width, url, links, include_body=True):
     command = step["label"]
     # 折叠标题把多行脚本压成单行并尽量填满可用宽度。展开后仍使用原始脚本。
     preview = codex_data.collapse_text(command, 0)
@@ -69,13 +72,13 @@ def _command_entry(step, prefix, width, url, links):
         return compact_entry
     entry = _entry("command", prefix + preview, width - 24, url)
     links[url] = step
-    arrow = "down" if step.get("command_expanded", False) else "right"
+    arrow = _activity_arrow(step.get("command_expanded", False))
     # 命令行与工具行使用同一个箭头交互。整行文字和右侧箭头都指向同一
     # 个活动链接，避免出现“展开/折叠”文字挤在命令预览后面。
-    entry += "  [" + _activity_icon(arrow) + "](" + url + ")"
+    entry += "\n[" + arrow + "](" + url + ")"
     if not step.get("command_expanded", False):
         return entry
-    return entry + _literal_block(command)
+    return entry + (_literal_block(command) if include_body else "")
 
 def _literal_block(value):
     fence = "```"
@@ -90,16 +93,8 @@ def _tool_name(step):
         name = name[len(server) + 1:]
     return (server + " " + name).strip() or "工具"
 
-def _tool_entry(step, prefix, width, url, links):
-    label = prefix + _tool_name(step)
-    if not (step.get("script") or step.get("query") or step.get("output")):
-        return _entry("tool", label, width)
-    links[url] = step
-    opened = step.get("tool_expanded", False)
-    arrow = "down" if opened else "right"
-    entry = _entry("tool", label, width - 24, url) + "  [" + _activity_icon(arrow) + "](" + url + ")"
-    if not opened:
-        return entry
+def _tool_body(step, url, links):
+    body = ""
     for key in ["query", "script", "output"]:
         value = step.get(key, "")
         if not value:
@@ -112,8 +107,20 @@ def _tool_entry(step, prefix, width, url, links):
             title += "  [" + ("收起全文" if full else "显示全文") + "](" + target + ")"
             if not full:
                 value = "\n".join(value[:1600].split("\n")[:16]) + "\n…"
-        entry += "\n\n> " + title + _literal_block(value)
-    return entry
+        body += "\n\n> " + title + _literal_block(value)
+    return body
+
+def _tool_entry(step, prefix, width, url, links, include_body=True):
+    label = prefix + _tool_name(step)
+    if not (step.get("script") or step.get("query") or step.get("output")):
+        return _entry("tool", label, width)
+    links[url] = step
+    opened = step.get("tool_expanded", False)
+    arrow = _activity_arrow(opened)
+    entry = _entry("tool", label, width - 24, url) + "\n[" + arrow + "](" + url + ")"
+    if not opened:
+        return entry
+    return entry + (_tool_body(step, url, links) if include_body else "")
 
 def _thumbnail(images, kind, name, source):
     alias = kind + ":" + str(len(images))
@@ -124,6 +131,7 @@ def _group_parts(parts, steps, url, links, images, width):
     counts = {}
     files = []
     details = []
+    expanded_details = []
     thumbnails = []
     expanded = steps[0].get("expanded", False)
     for step in steps:
@@ -158,10 +166,16 @@ def _group_parts(parts, steps, url, links, images, width):
                 prefix = "执行失败 "
             if kind == "command":
                 target = url + "/command/" + str(len(details))
-                details.append(_command_entry(step, prefix, width, target, links))
+                details.append(_command_entry(step, prefix, width, target, links,
+                                              False))
+                if step.get("command_expanded", False):
+                    expanded_details.append(_literal_block(step.get("label", "")))
             elif kind == "tool":
                 target = url + "/tool/" + str(len(details))
-                details.append(_tool_entry(step, prefix, width, target, links))
+                details.append(_tool_entry(step, prefix, width, target, links,
+                                           False))
+                if step.get("tool_expanded", False):
+                    expanded_details.append(_tool_body(step, target, links))
             else:
                 details.append(_entry(kind, prefix + label, width))
 
@@ -200,7 +214,10 @@ def _group_parts(parts, steps, url, links, images, width):
     if len(thumbnails) > 0:
         details.append("  ".join(thumbnails))
     if len(details) > 0:
-        parts.append(["entries", "> " + "\n> ".join(details)])
+        for detail in details:
+            parts.append(["entry", detail])
+    for detail in expanded_details:
+        parts.append(["entries", detail])
 
 def _all_same_tool(steps, name):
     for step in steps:
@@ -214,45 +231,73 @@ def _activity_parts(parts, activity, links, running, url, images, width):
     title = "正在思考" if running else "思考过程"
     if ms is not None:
         title = "用时 " + _elapsed_text(ms)
-    if not _has_activity(steps):
-        if ms is not None or running:
-            parts.append(_activity_header(title, "", None, "", links))
-        return
-    parts.append(_activity_header(title, "", activity, url, links))
-    if not activity.get("expanded", False):
-        return
+    # ChatGPT 把思考摘要和工具活动当成两种不同的消息块。思考摘要默认
+    # 收起，命令、工具、文件和图片则保留各自的灰色活动卡片，让用户能
+    # 看到这一回合确实做了什么，并按需展开某一组详情。
+    thinking_kinds = ["progress", "summary", "choice"]
+    operation_kinds = ["files", "command", "tool", "image", "search"]
+    has_thinking = False
+    has_operations = False
+    for step in steps:
+        kind = step.get("kind", "")
+        if kind in thinking_kinds:
+            if kind == "choice" or str(step.get("text", "")).strip() != "":
+                has_thinking = True
+        elif kind in operation_kinds:
+            has_operations = True
 
-    # 同一回合的查看记录合成一个图库，放在首次查看的位置。其他操作按相邻分组。
+    if has_thinking:
+        parts.append(_activity_header(title, "", activity, url, links))
+    elif running:
+        # 实时回合始终显示状态。只有已经有操作或非空摘要时才让它成为
+        # 外层折叠入口，空摘要阶段保持纯状态行，避免产生无效链接。
+        target = activity if has_operations or _has_activity(steps) else None
+        parts.append(_activity_header(title, "", target, url if target is not None else "", links))
+    elif ms is not None and not has_operations:
+        # 没有可展开的思考内容时，耗时只是状态行，不要伪装成可点击的
+        # 整块折叠按钮。操作组会在下面独立显示。
+        parts.append(_activity_header(title, "", None, "", links))
+
+    # 思考内容只受外层“思考过程”按钮控制。compact 是内部上下文维护事件，
+    # 不向聊天正文暴露，避免把上下文压缩细节误当成助手消息。
+    if has_thinking and activity.get("expanded", False):
+        for step in steps:
+            kind = step.get("kind", "")
+            if kind in ["progress", "summary"]:
+                text = str(step.get("text", ""))
+                if text.strip() != "":
+                    parts.append(["trace", text])
+            elif kind == "choice":
+                parts.append(["trace", "已选择 " + _trace_literal(step.get("text", ""))])
+
+    # 同一回合的查看记录合成一个图库，放在首次查看的位置。操作组不再受
+    # 外层思考块的 expanded 状态影响，组标题始终可见，详情由组自身控制。
     gallery = []
     for step in steps:
-        if step["kind"] == "image":
+        if step.get("kind") == "image":
             gallery.append(step)
+    gallery_rendered = False
     i = 0
     while i < len(steps):
         step = steps[i]
-        kind = step["kind"]
-        if kind in ["progress", "summary"]:
-            if step["text"].strip() != "":
-                role = "assistant" if kind == "progress" else "trace"
-                parts.append([role, step["text"]])
-            i += 1
-        elif kind == "choice":
-            parts.append(["trace", "已选择 " + _trace_literal(step["text"])])
+        kind = step.get("kind", "")
+        if kind in thinking_kinds or kind == "compact":
             i += 1
         elif kind == "image":
-            if len(gallery) > 0:
+            if not gallery_rendered and gallery:
                 _group_parts(parts, gallery, url + "/images", links, images, width)
-                gallery = []
+                gallery_rendered = True
             i += 1
-        elif kind == "compact":
-            parts.append(_activity_header("上下文已自动压缩", kind, None, "", links))
-            i += 1
-        else:
+        elif kind in operation_kinds:
             j = i + 1
-            while j < len(steps) and _group_type(steps[j]["kind"]) == _group_type(kind):
+            while (j < len(steps) and
+                   steps[j].get("kind", "") in operation_kinds and
+                   _group_type(steps[j].get("kind", "")) == _group_type(kind)):
                 j += 1
             _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width)
             i = j
+        else:
+            i += 1
 
 def _entry_icons():
     resources = {
