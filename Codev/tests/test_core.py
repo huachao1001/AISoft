@@ -1,4 +1,4 @@
-"""AgentClient 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
+"""Codev 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
 
 覆盖 codex_data / model_store / main 中不依赖窗口的真实逻辑：
 rollout 会话扫描、超长 session_meta、文件树压缩、Codex CLI 执行与停止、

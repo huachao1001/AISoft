@@ -776,7 +776,7 @@ class View : public std::enable_shared_from_this<View> {
   // 指针离开窗口时是否要打断进行中的手势，由控件按当前场景决定：
   // 拖选文字、拖滚动条/滑块等需要跨窗口持续；按钮按下、页签按下等默认打断。
   // 返回 true 表示当前有跨窗口持续的手势，窗口层继续投递 move/up 而不取消。
-  // 脚本自绘控件（如 AgentClient 聊天表面）可设置 `hold_gesture = true`
+  // 脚本自绘控件（如 Codev 聊天表面）可设置 `hold_gesture = true`
   // 在按下/拖拽期间声明同样的跨窗口手势。
   virtual bool continuesGestureOutsideWindow() const { return holdGesture; }
   bool treeContinuesGestureOutsideWindow() const;
