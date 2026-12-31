@@ -410,7 +410,8 @@ class PathOverrideTests(unittest.TestCase):
                          os.path.join("C:/Users/x/AppData/Local", "Temp",
                                       "AgentClient"))
         self.assertEqual(model_store.data_dir(),
-                         os.path.join("C:/Users/x/AppData/Roaming", "AgentClient"))
+                         os.path.join(os.path.expanduser("~"), ".config",
+                                      "agentclient"))
 
 
 class SessionScanTests(unittest.TestCase):

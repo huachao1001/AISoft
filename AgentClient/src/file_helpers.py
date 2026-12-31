@@ -208,6 +208,14 @@ GIT_TREE_COLORS = {
     "M": "#B45309", "D": "#D00023", "!": "#B80071", "I": "#8C8C8C",
 }
 
+def _file_view_key(name):
+    """文件视图偏好键：有扩展名按扩展名，无扩展名按文件名。"""
+    base = str(name).replace("\\", "/").split("/")[-1].lower()
+    ext = _file_ext(base)
+    if ext != "":
+        return ext
+    return base
+
 def _file_tree_icon(name):
     lower = name.lower()
     if (lower.endswith(".html") or lower.endswith(".htm") or
@@ -328,6 +336,9 @@ def _file_views(node):
 def _file_display(node):
     if "display" in node:
         return node["display"]
+    pref = node.get("display_pref", "")
+    if pref != "" and pref in _file_views(node):
+        return pref
     if node.get("git_before") is not None:
         if node.get("deleted", False) and not node["git_before"]:
             return "head"

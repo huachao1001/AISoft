@@ -16,9 +16,9 @@ import src.source_control as source_control
 from src.common import *
 from src.common import _px, _ScaledPainter, _truncate_text, _clamp, _char_width, _text_width, _in_rect, _input_top, _input_width, _send_x, _nav_items, _nav_hit, _tool_items, _tool_hit, _elapsed_text, _AgentClientGeometry
 from src.file_helpers import *
-from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons
+from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons, _file_view_key
 from src.theme import *
-from src.theme import _highlight_config_path, _project_settings_path, _project_paths, _load_project_settings, _theme_data_dir, _theme_config_path, _themes_dir, _normalize_theme_colors, _clone_languages, _merge_theme, _read_json_file, _find_theme, _builtin_theme_copy, _build_theme, _load_theme_config, _regex_escape, _as_text_list, _theme_language_config
+from src.theme import _highlight_config_path, _project_settings_path, _project_paths, _load_project_settings, _theme_data_dir, _theme_config_path, _themes_dir, _normalize_theme_colors, _clone_languages, _merge_theme, _read_json_file, _find_theme, _builtin_theme_copy, _build_theme, _load_theme_config, _regex_escape, _as_text_list, _theme_language_config, _load_view_modes, _save_view_modes
 from src.model_geometry import *
 from src.model_geometry import _model_page_geometry, _model_modal_geometry
 from src.chat_render import *
@@ -202,6 +202,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.codex = codex_data.CodexClient(self.codex_home, self.temp_root)
         self.codex.set_listener(self._on_codex_run_event)
         self.codex.cleanup_stale()
+        try:
+            model_store.migrate_legacy_config()
+        except Exception:
+            pass
         self.model_store = model_store.load_store()
 
         try:
@@ -257,6 +261,7 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.composer_box_x = 324
         self.composer_box_width = 0
         self.file_scroll = 0
+        self.file_view_modes = _load_view_modes()
         self.editor_key = ""
         self.editor_background = "#FFFFFF"
         self.editor_theme = {}
@@ -776,6 +781,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         node = self.current_file
         if mode not in _file_views(node):
             return
+        key = _file_view_key(node.get("name", ""))
+        try:
+            changed = key != "" and self.file_view_modes.get(key, "") != mode
+            if changed:
+                self.file_view_modes[key] = mode
+                _save_view_modes(self.file_view_modes)
+        except Exception:
+            pass
         if mode == "photo":
             if _file_ext(node.get("name", "")).lower() == "svg":
                 node["display"] = "photo"
@@ -1018,17 +1031,24 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         except Exception:
             size = 0
         kind = self.file_model.git_kind(path)
+        label = node.get("label", "")
+        display_pref = ""
+        try:
+            display_pref = self.file_view_modes.get(_file_view_key(label), "")
+        except Exception:
+            display_pref = ""
         return {
-            "name": node.get("label", ""),
+            "name": label,
             "path": path,
             "dir": False,
             "size": size,
             "generation": self.file_generation,
             "git_kind": kind,
             "deleted": kind == "D" and not os.path.isfile(path),
-            "supported": _is_text_name(node.get("label", "")),
-            "media": ("audio" if _file_ext(node.get("label", "")) in AUDIO_EXTS
-                      else ("image" if _file_ext(node.get("label", "")) in IMAGE_EXTS
+            "supported": _is_text_name(label),
+            "display_pref": display_pref,
+            "media": ("audio" if _file_ext(label) in AUDIO_EXTS
+                      else ("image" if _file_ext(label) in IMAGE_EXTS
                             else "")),
         }
 
@@ -1057,9 +1077,21 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.current_file = node
         if self.current_file.get("media") == "audio":
             self.file_mode = "audio"
-        else:
-            self.file_mode = "text" if self.current_file["supported"] else "auto"
+        elif self.current_file["supported"]:
+            self.file_mode = "text"
             self._start_async_file_read(self.current_file)
+        else:
+            key = _file_view_key(self.current_file.get("name", ""))
+            pref = ""
+            try:
+                pref = self.file_view_modes.get(key, "")
+            except Exception:
+                pref = ""
+            if pref in ["text", "hex"]:
+                self.file_mode = pref
+                self._start_async_file_read(self.current_file)
+            else:
+                self.file_mode = "auto"
         self.editor_key = ""
         self.hover = ""
         size = self.design_client_size()

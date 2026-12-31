@@ -1,6 +1,6 @@
 """LLM Provider / Model 配置存储与 opencode 导入。
 
-配置保存在 ``%APPDATA%\\AgentClient\\models.json``。首次没有配置文件时，
+配置保存在 ``~/.config/agentclient/models.json``。首次没有配置文件时，
 会自动尝试导入本机 opencode 配置，方便直接用现有供应商测试 Codex CLI。
 API Key 只写入本地配置文件和 Codex 临时 profile，界面只显示掩码，不写日志。
 """
@@ -20,10 +20,49 @@ def data_dir():
     override = os.getenv("AGENTCLIENT_DATA_DIR", "")
     if override.strip() != "":
         return os.path.abspath(os.path.expanduser(override.strip()))
+    home = os.path.expanduser("~")
+    return os.path.join(home, ".config", "agentclient")
+
+
+def _legacy_data_dir():
     roaming = os.getenv("APPDATA", "")
     if roaming.strip() == "":
         roaming = os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
     return os.path.join(roaming, "AgentClient")
+
+
+def _copy_missing_tree(source, target):
+    if not os.path.isdir(target):
+        os.makedirs(target)
+    entries = os.listdir(source)
+    if entries is None:
+        return
+    for name in entries:
+        src = os.path.join(source, name)
+        dst = os.path.join(target, name)
+        if os.path.isdir(src):
+            _copy_missing_tree(src, dst)
+        elif os.path.isfile(src) and not os.path.exists(dst):
+            try:
+                with fs.open(src, "rb") as reader:
+                    data = reader.read()
+                if data is not None:
+                    with fs.open(dst, "wb") as writer:
+                        writer.write(data)
+            except Exception:
+                pass
+
+
+def migrate_legacy_config():
+    """把旧版 %APPDATA%\\AgentClient 配置复制到 ~/.config/agentclient。"""
+    if os.getenv("AGENTCLIENT_DATA_DIR", "").strip() != "":
+        return False
+    legacy = os.path.abspath(_legacy_data_dir())
+    target = os.path.abspath(data_dir())
+    if legacy == target or not os.path.isdir(legacy):
+        return False
+    _copy_missing_tree(legacy, target)
+    return True
 
 
 def models_path():

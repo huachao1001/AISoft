@@ -1,10 +1,8 @@
 """图片与 SVG 预览的轻量混入类。"""
 
 import agentui
-import ui
 
 from src.common import _px, _ScaledPainter
-from src.file_helpers import _file_preview_geometry, _file_preview_state
 
 
 class _PreviewExtras:
@@ -28,8 +26,11 @@ class _PreviewExtras:
         self.svg_preview_view.visible = True
 
     def _hide_svg_preview(self):
-        if self.svg_preview_view.visible:
-            self.svg_preview_view.visible = False
+        try:
+            if self.svg_preview_view.visible:
+                self.svg_preview_view.visible = False
+        except Exception:
+            pass
 
     def paint_svg_preview(self, painter):
         if self.svg_preview_icon is None:

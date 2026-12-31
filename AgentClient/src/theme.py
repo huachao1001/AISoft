@@ -15,6 +15,29 @@ def _highlight_config_path():
 def _project_settings_path():
     return os.path.join(model_store.data_dir(), "projects.json")
 
+def _view_modes_path():
+    return os.path.join(model_store.data_dir(), "view_modes.json")
+
+def _load_view_modes():
+    data = model_store.read_json_file(_view_modes_path()) or {}
+    raw = data.get("modes", data)
+    result = {}
+    if isinstance(raw, dict):
+        for key in raw:
+            value = raw[key]
+            if isinstance(value, str) and value != "":
+                result[str(key).lower()] = value
+    return result
+
+def _save_view_modes(modes):
+    data = {}
+    if isinstance(modes, dict):
+        for key in modes:
+            value = modes[key]
+            if isinstance(value, str) and value != "":
+                data[str(key).lower()] = value
+    return model_store.write_json_file(_view_modes_path(), {"modes": data})
+
 def _project_paths(paths, require_existing):
     unique = []
     seen = {}
