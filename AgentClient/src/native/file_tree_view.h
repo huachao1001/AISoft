@@ -2,12 +2,13 @@
 
 #include "aipy/ui/ui.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
 namespace agentclient {
 
-// AgentClient 文件树：复用 AiPy TreeView 的折叠、滚动与选中，只定制行内容。
+// Codev 文件树：复用 AiPy TreeView 的折叠、滚动与选中，只定制行内容。
 class FileTreeView final : public aipy::ui::TreeView {
  public:
   FileTreeView();
@@ -26,8 +27,7 @@ class FileTreeView final : public aipy::ui::TreeView {
 
   std::vector<std::string> statuses_;
   aipy::ui::IconPtr iconFile_;
-  aipy::ui::IconPtr iconHtml_;
-  aipy::ui::IconPtr iconVoice_;
+  mutable std::map<std::string, aipy::ui::IconPtr> typeIcons_;
 };
 
 }  // namespace agentclient

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +23,7 @@ Color kindColor(const std::string& kind) {
   if (kind == "M") return 0xFFB45309;
   if (kind == "D") return 0xFFD00023;
   if (kind == "!") return 0xFFB80071;
+  if (kind == "MIX") return 0xFFB45309;
   if (kind == "I") return 0xFF8C8C8C;
   return 0xFF19191A;
 }
@@ -37,6 +39,163 @@ std::string extensionOf(const std::string& label) {
   const std::size_t dot = label.find_last_of('.');
   if (dot == std::string::npos || dot + 1 >= label.size()) return std::string();
   return lowerAscii(label.substr(dot + 1));
+}
+
+struct TypeIcon {
+  const char* icon;
+  unsigned int color;
+};
+
+// 与 Python 端 _file_type_icon 保持一致：VS Code 现代文件图标与配色。
+TypeIcon typeIconFor(const std::string& label) {
+  const std::string base = lowerAscii(label);
+  if (base == "readme" || base == "readme.md" || base == "readme.txt" ||
+      base == "readme.rst") {
+    return TypeIcon{"fileicon_info", 0xFF498BA7};
+  }
+  if (base == "license" || base == "licence" || base == "license.txt" ||
+      base == "licence.txt" || base == "license.md" ||
+      base == "licence.md" || base == "copying") {
+    return TypeIcon{"fileicon_license", 0xFFB7B73B};
+  }
+  if (base == "todo" || base == "todo.txt" || base == "todo.md") {
+    return TypeIcon{"fileicon_todo", 0xFF7FAE42};
+  }
+  if (base == "cmakelists.txt") {
+    return TypeIcon{"fileicon_makefile", 0xFF498BA7};
+  }
+  if (base == "makefile" || base == "gnumakefile") {
+    return TypeIcon{"fileicon_makefile", 0xFFCC6D2E};
+  }
+  if (base == "dockerfile" || base.compare(0, 11, "dockerfile.") == 0) {
+    return TypeIcon{"fileicon_file", 0xFF1D63ED};
+  }
+  if (base == ".gitignore" || base == ".gitattributes" ||
+      base == ".gitmodules" || base == ".gitkeep") {
+    return TypeIcon{"fileicon_git", 0xFF3B4B52};
+  }
+  static const std::map<std::string, TypeIcon> kTypes = {
+      {"py", {"fileicon_python", 0xFF498BA7}},
+      {"pyw", {"fileicon_python", 0xFF498BA7}},
+      {"cpp", {"fileicon_cpp", 0xFF498BA7}},
+      {"cc", {"fileicon_cpp", 0xFF498BA7}},
+      {"cxx", {"fileicon_cpp", 0xFF498BA7}},
+      {"h", {"fileicon_c", 0xFF9068B0}},
+      {"hh", {"fileicon_cpp", 0xFF9068B0}},
+      {"hpp", {"fileicon_cpp", 0xFF9068B0}},
+      {"hxx", {"fileicon_cpp", 0xFF9068B0}},
+      {"c", {"fileicon_c", 0xFF498BA7}},
+      {"cs", {"fileicon_c-sharp", 0xFF498BA7}},
+      {"java", {"fileicon_java", 0xFFB8383D}},
+      {"js", {"fileicon_file", 0xFFB7B73B}},
+      {"mjs", {"fileicon_file", 0xFFB7B73B}},
+      {"cjs", {"fileicon_file", 0xFFB7B73B}},
+      {"jsx", {"fileicon_react", 0xFF498BA7}},
+      {"tsx", {"fileicon_react", 0xFF498BA7}},
+      {"ts", {"fileicon_file", 0xFF498BA7}},
+      {"mts", {"fileicon_file", 0xFF498BA7}},
+      {"cts", {"fileicon_file", 0xFF498BA7}},
+      {"vue", {"fileicon_vue", 0xFF7FAE42}},
+      {"svelte", {"fileicon_svelte", 0xFFB8383D}},
+      {"go", {"fileicon_go2", 0xFF498BA7}},
+      {"rs", {"fileicon_rust", 0xFF627379}},
+      {"php", {"fileicon_php", 0xFF9068B0}},
+      {"phtml", {"fileicon_php", 0xFF9068B0}},
+      {"rb", {"fileicon_ruby", 0xFFB8383D}},
+      {"rake", {"fileicon_ruby", 0xFFB8383D}},
+      {"gemspec", {"fileicon_ruby", 0xFFB8383D}},
+      {"swift", {"fileicon_swift", 0xFFCC6D2E}},
+      {"kt", {"fileicon_kotlin", 0xFFCC6D2E}},
+      {"kts", {"fileicon_kotlin", 0xFFCC6D2E}},
+      {"scala", {"fileicon_scala", 0xFFB8383D}},
+      {"sc", {"fileicon_scala", 0xFFB8383D}},
+      {"lua", {"fileicon_lua", 0xFF498BA7}},
+      {"sh", {"fileicon_shell", 0xFF7FAE42}},
+      {"bash", {"fileicon_shell", 0xFF7FAE42}},
+      {"zsh", {"fileicon_shell", 0xFF7FAE42}},
+      {"fish", {"fileicon_shell", 0xFF7FAE42}},
+      {"ps1", {"fileicon_powershell", 0xFF498BA7}},
+      {"psm1", {"fileicon_powershell", 0xFF498BA7}},
+      {"psd1", {"fileicon_powershell", 0xFF498BA7}},
+      {"html", {"fileicon_html", 0xFF498BA7}},
+      {"htm", {"fileicon_html", 0xFF498BA7}},
+      {"xhtml", {"fileicon_html", 0xFF498BA7}},
+      {"css", {"fileicon_file", 0xFF498BA7}},
+      {"scss", {"fileicon_sass", 0xFFDD4B78}},
+      {"sass", {"fileicon_sass", 0xFFDD4B78}},
+      {"less", {"fileicon_less", 0xFF498BA7}},
+      {"json", {"fileicon_json", 0xFFB7B73B}},
+      {"jsonc", {"fileicon_json", 0xFFB7B73B}},
+      {"md", {"fileicon_markdown", 0xFF498BA7}},
+      {"markdown", {"fileicon_markdown", 0xFF498BA7}},
+      {"rst", {"fileicon_markdown", 0xFF498BA7}},
+      {"adoc", {"fileicon_markdown", 0xFF498BA7}},
+      {"xml", {"fileicon_xml", 0xFFCC6D2E}},
+      {"xaml", {"fileicon_xml", 0xFFCC6D2E}},
+      {"xsl", {"fileicon_xml", 0xFFCC6D2E}},
+      {"xslt", {"fileicon_xml", 0xFFCC6D2E}},
+      {"plist", {"fileicon_xml", 0xFFCC6D2E}},
+      {"csproj", {"fileicon_xml", 0xFFCC6D2E}},
+      {"props", {"fileicon_xml", 0xFFCC6D2E}},
+      {"targets", {"fileicon_xml", 0xFFCC6D2E}},
+      {"svg", {"fileicon_svg", 0xFF9068B0}},
+      {"yml", {"fileicon_file", 0xFF9068B0}},
+      {"yaml", {"fileicon_file", 0xFF9068B0}},
+      {"ini", {"fileicon_config", 0xFF627379}},
+      {"cfg", {"fileicon_config", 0xFF627379}},
+      {"conf", {"fileicon_config", 0xFF627379}},
+      {"properties", {"fileicon_config", 0xFF627379}},
+      {"env", {"fileicon_config", 0xFF627379}},
+      {"editorconfig", {"fileicon_config", 0xFF627379}},
+      {"toml", {"fileicon_config", 0xFF627379}},
+      {"mk", {"fileicon_makefile", 0xFFCC6D2E}},
+      {"cmake", {"fileicon_makefile", 0xFFCC6D2E}},
+      {"png", {"fileicon_image", 0xFF9068B0}},
+      {"jpg", {"fileicon_image", 0xFF9068B0}},
+      {"jpeg", {"fileicon_image", 0xFF9068B0}},
+      {"gif", {"fileicon_image", 0xFF9068B0}},
+      {"bmp", {"fileicon_image", 0xFF9068B0}},
+      {"webp", {"fileicon_image", 0xFF9068B0}},
+      {"ico", {"fileicon_image", 0xFF9068B0}},
+      {"mp3", {"fileicon_audio", 0xFF9068B0}},
+      {"wav", {"fileicon_audio", 0xFF9068B0}},
+      {"pcm", {"fileicon_audio", 0xFF9068B0}},
+      {"ogg", {"fileicon_audio", 0xFF9068B0}},
+      {"flac", {"fileicon_audio", 0xFF9068B0}},
+      {"m4a", {"fileicon_audio", 0xFF9068B0}},
+      {"aac", {"fileicon_audio", 0xFF9068B0}},
+      {"wma", {"fileicon_audio", 0xFF9068B0}},
+      {"mp4", {"fileicon_video", 0xFFDD4B78}},
+      {"webm", {"fileicon_video", 0xFFDD4B78}},
+      {"mov", {"fileicon_video", 0xFFDD4B78}},
+      {"avi", {"fileicon_video", 0xFFDD4B78}},
+      {"mkv", {"fileicon_video", 0xFFDD4B78}},
+      {"m4v", {"fileicon_video", 0xFFDD4B78}},
+      {"wmv", {"fileicon_video", 0xFFDD4B78}},
+      {"flv", {"fileicon_video", 0xFFDD4B78}},
+      {"mpeg", {"fileicon_video", 0xFFDD4B78}},
+      {"mpg", {"fileicon_video", 0xFFDD4B78}},
+      {"3gp", {"fileicon_video", 0xFFDD4B78}},
+      {"pdf", {"fileicon_pdf", 0xFFB8383D}},
+      {"zip", {"fileicon_zip", 0xFFB8383D}},
+      {"jar", {"fileicon_zip", 0xFFB8383D}},
+      {"7z", {"fileicon_zip", 0xFFB8383D}},
+      {"rar", {"fileicon_zip", 0xFFB8383D}},
+      {"tar", {"fileicon_zip", 0xFFB8383D}},
+      {"gz", {"fileicon_zip", 0xFFB8383D}},
+      {"ipynb", {"fileicon_notebook", 0xFF498BA7}},
+      {"txt", {"fileicon_file", 0xFF6D8086}},
+      {"log", {"fileicon_file", 0xFF6D8086}},
+      {"lock", {"fileicon_lock", 0xFF7FAE42}},
+      {"r", {"fileicon_r", 0xFF498BA7}},
+      {"rmd", {"fileicon_r", 0xFF498BA7}},
+      {"tex", {"fileicon_tex", 0xFF498BA7}},
+      {"latex", {"fileicon_tex", 0xFF498BA7}},
+  };
+  const std::string ext = extensionOf(label);
+  auto it = kTypes.find(ext);
+  if (it != kTypes.end()) return it->second;
+  return TypeIcon{"fileicon_file", 0xFF6D8086};
 }
 
 class FileTreeRow final : public View {
@@ -86,10 +245,19 @@ class FileTreeRow final : public View {
       }
     }
     if (showStatus) {
-      const int textW = native::measureText(status_, statusFont, false).width;
-      const int sx = box.width() - textW - scale(2);
-      canvas.drawRun(status_, Rect{sx, 0, box.width(), box.height()},
-                     statusColor_, statusFont, false);
+      if (status_ == "MIX") {
+        const int radius = std::max(3, scale(4));
+        const int cx = box.width() - scale(10);
+        const int cy = box.height() / 2;
+        canvas.fillEllipse(
+            Rect{cx - radius, cy - radius, cx + radius, cy + radius},
+            statusColor_);
+      } else {
+        const int textW = native::measureText(status_, statusFont, false).width;
+        const int sx = box.width() - textW - scale(2);
+        canvas.drawRun(status_, Rect{sx, 0, box.width(), box.height()},
+                       statusColor_, statusFont, false);
+      }
     }
   }
 
@@ -119,9 +287,7 @@ FileTreeView::FileTreeView() {
   minHeight = 0;
   dirSuffix = "/";
   toggleOnPress = true;
-  iconFile_ = loadIcon("images/icon_file");
-  iconHtml_ = loadIcon("images/icon_html");
-  iconVoice_ = loadIcon("images/icon_voice");
+  iconFile_ = loadIcon("images/fileicon_file");
 }
 
 void FileTreeView::setStatuses(const Value& value) {
@@ -154,15 +320,14 @@ Value FileTreeView::getProperty(const std::string& name) const {
 
 IconPtr FileTreeView::iconFor(const std::string& label, bool dir) const {
   if (dir) return IconPtr();
-  const std::string ext = extensionOf(label);
-  if (ext == "html" || ext == "htm" || ext == "vue" || ext == "svelte") {
-    return iconHtml_;
-  }
-  if (ext == "mp3" || ext == "wav" || ext == "ogg" || ext == "flac" ||
-      ext == "m4a" || ext == "aac" || ext == "wma") {
-    return iconVoice_;
-  }
-  return iconFile_;
+  const std::string stem = typeIconFor(label).icon;
+  auto it = typeIcons_.find(stem);
+  if (it != typeIcons_.end()) return it->second;
+  const std::string resource = "images/" + stem;
+  IconPtr icon = loadIcon(resource.c_str());
+  if (!icon) icon = iconFile_;
+  typeIcons_[stem] = icon;
+  return icon;
 }
 
 ViewPtr FileTreeView::createRowView(int index) {
@@ -192,9 +357,11 @@ void FileTreeView::bindRowView(const ViewPtr& view, int index, const Value& item
   const Color ink = kindColor(kind);
   const Color labelColor = kind.empty() ? 0xFF19191A : ink;
   const Color iconColor =
-      isSelected ? labelColor : (kind.empty() ? 0xFF4B4F58 : ink);
+      dir ? (isSelected ? labelColor : 0xFF4B4F58) : typeIconFor(label).color;
   const std::string status = (kind.empty() || kind == "I") ? std::string() : kind;
-  row->configure(dir, label, status, labelColor, iconColor, ink,
+  // 混合状态圆点沿用 M 的色相，但降低不透明度避免过于抢眼。
+  const Color statusColor = kind == "MIX" ? 0x99B45309 : ink;
+  row->configure(dir, label, status, labelColor, iconColor, statusColor,
                  iconFor(label, dir), fontSize);
 }
 

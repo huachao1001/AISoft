@@ -5,7 +5,7 @@ import fs
 import ui
 import src.codex_data as codex_data
 from src.common import *
-from src.common import _in_rect
+from src.common import _in_rect, _file_type_icon
 
 
 def _history_worker(path, before, generation):
@@ -192,6 +192,25 @@ def _is_text_name(name):
         return True
     return TEXT_FILE_EXTS.get(_file_ext(base), False)
 
+def _looks_like_text(raw):
+    """未知后缀内容探测：无 NUL 且控制字符占比极低时按文本处理。"""
+    if raw is None:
+        return False
+    total = len(raw)
+    if total == 0:
+        return True
+    limit = total
+    if limit > 4096:
+        limit = 4096
+    controls = 0
+    for index in range(limit):
+        value = raw[index]
+        if value == 0:
+            return False
+        if value == 127 or (value < 32 and value not in (9, 10, 12, 13)):
+            controls = controls + 1
+    return controls * 50 <= limit
+
 def _editor_language(name):
     base = name.replace("\\", "/").split("/")[-1].lower()
     special = _SPECIAL_LANGUAGE_BY_NAME.get(base, None)
@@ -206,6 +225,7 @@ def _editor_language(name):
 GIT_TREE_COLORS = {
     "A": "#00762E", "U": "#007453", "R": "#7322D0",
     "M": "#B45309", "D": "#D00023", "!": "#B80071", "I": "#8C8C8C",
+    "MIX": "#B45309",
 }
 
 def _file_view_key(name):
@@ -217,15 +237,7 @@ def _file_view_key(name):
     return base
 
 def _file_tree_icon(name):
-    lower = name.lower()
-    if (lower.endswith(".html") or lower.endswith(".htm") or
-            lower.endswith(".vue") or lower.endswith(".svelte")):
-        return "icon_html.svg"
-    if (lower.endswith(".mp3") or lower.endswith(".wav") or
-            lower.endswith(".ogg") or lower.endswith(".flac") or
-            lower.endswith(".m4a")):
-        return "icon_voice.svg"
-    return "icon_file.svg"
+    return _file_type_icon(name)[0]
 
 def _file_preview_geometry(width, height, sidebar_width=256):
     right = width - 4
@@ -281,6 +293,7 @@ def _hex_dump_model(content):
 FILE_VIEW_LABELS = {
     "source": "当前源码", "preview": "Markdown 预览", "split": "源码与预览",
     "head": "原始版本 (HEAD)", "diff": "差异视图", "photo": "查看图片",
+    "audio": "音频预览", "video": "视频预览",
 }
 
 def _has_long_line(body):
@@ -297,6 +310,8 @@ def _file_views(node):
     deleted = node.get("deleted", False)
     if not deleted and node.get("media") == "audio":
         return ["audio"]
+    if not deleted and node.get("media") == "video":
+        return ["video"]
     if ext == "svg" and not deleted and 0 < node.get("size", 0) <= 12 * 1024 * 1024:
         if node.get("text") is None and node.get("supported", False):
             return ["photo"]
@@ -339,6 +354,15 @@ def _file_display(node):
     pref = node.get("display_pref", "")
     if pref != "" and pref in _file_views(node):
         return pref
+    if not node.get("deleted", False):
+        media = node.get("media", "")
+        if media == "audio":
+            return "audio"
+        if media == "video":
+            return "video"
+        if (media == "image" and
+                _file_ext(node.get("name", "")).lower() != "svg"):
+            return "photo"
     if node.get("git_before") is not None:
         if node.get("deleted", False) and not node["git_before"]:
             return "head"
@@ -365,9 +389,21 @@ def _file_view_at(node, x, y, width):
     return ""
 
 def _file_preview_state(node, mode, geo):
-    if node.get("media") == "audio" and mode == "audio":
-        return {"supported": False, "view": "audio", "view_top": geo["body_y"],
-                "view_h": geo["body_h"]}
+    media = node.get("media", "")
+    if not node.get("deleted", False):
+        if media == "audio" and mode == "audio":
+            return {"supported": False, "view": "audio",
+                    "notice_h": 0, "view_top": geo["body_y"],
+                    "view_h": geo["body_h"]}
+        if media == "video":
+            return {"supported": False, "view": "video",
+                    "notice_h": 0, "view_top": geo["body_y"],
+                    "view_h": geo["body_h"]}
+        if (media == "image" and
+                _file_ext(node.get("name", "")).lower() != "svg"):
+            return {"supported": False, "view": "image",
+                    "notice_h": 0, "view_top": geo["body_y"],
+                    "view_h": geo["body_h"]}
     supported = node.get("supported", _is_text_name(node["name"]))
     if supported:
         view = "text"

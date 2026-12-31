@@ -678,9 +678,13 @@ std::string resourceList() {
 IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
                      std::string* error) {
   std::vector<Path> paths;
+  std::vector<Path> fillPaths;
   float gridWidth = 24.0f;
   float gridHeight = 24.0f;
   bool sawSvg = false;
+  // 是否出现不带显式 currentColor 填充的路径；用于区分旧式描边图标与
+  // 根节点 fill="none"、路径显式 fill="currentColor" 的填充图标。
+  bool anyImplicitPath = false;
   // 描边还是填充：SVG 的默认是填充（`fill` 省略时填充黑），而图标作者
   // 通常写 `fill="none" stroke="currentColor"`。这里记「是否出现过
   // fill="none"」，出现就按描边画。
@@ -747,11 +751,36 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
       }
       PathScanner scanner(d, origin + " <path>");
       if (!scanner.run(&path, error)) return IconPtr();
-      if (attributeOf(tag, "fill") == "none") sawFillNone = true;
+      const std::string elementFill = attributeOf(tag, "fill");
+      if (elementFill == "none") {
+        sawFillNone = true;
+      } else if (!elementFill.empty() && elementFill != "currentColor") {
+        *error = origin + ": <path> 的 fill 不支持（颜色由控件前景色决定）";
+        return IconPtr();
+      }
+      if (elementFill == "currentColor") {
+        fillPaths.push_back(path);
+      } else {
+        anyImplicitPath = true;
+      }
     } else if (!shapePath(tag, &path, error, origin)) {
       // 不认识的标签（text / image / use / 滤镜…）明确报错。
       *error = origin + ": 不支持的 SVG 元素 <" + tag.name + ">";
       return IconPtr();
+    } else {
+      const std::string elementFill = attributeOf(tag, "fill");
+      if (elementFill == "none") {
+        sawFillNone = true;
+      } else if (!elementFill.empty() && elementFill != "currentColor") {
+        *error = origin + ": <" + tag.name +
+                 "> 的 fill 不支持（颜色由控件前景色决定）";
+        return IconPtr();
+      }
+      if (elementFill == "currentColor") {
+        fillPaths.push_back(path);
+      } else {
+        anyImplicitPath = true;
+      }
     }
     if (!inspectStroke(tag)) return IconPtr();
     if (!path.empty()) paths.push_back(std::move(path));
@@ -765,10 +794,10 @@ IconPtr parseSvgIcon(const std::string& text, const std::string& origin,
     *error = origin + ": SVG 里没有任何可画的路径";
     return IconPtr();
   }
-  const bool paintStroke = sawFillNone || sawStroke;
+  const bool paintStroke = sawStroke || (sawFillNone && anyImplicitPath);
   const bool paintFill = !sawFillNone;
   return Icon::fromVector(std::move(paths), gridWidth, gridHeight,
-                          paintStroke, paintFill);
+                          paintStroke, paintFill, std::move(fillPaths));
 }
 
 IconPtr loadIconResource(const std::string& name, std::string* error) {

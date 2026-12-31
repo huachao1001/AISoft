@@ -1,4 +1,4 @@
-# AgentClient
+# Codev
 
 基于 AiPy 的微信风格桌面客户端。默认客户区为 1360×920 个逻辑像素，在较小的
 屏幕上按工作区大小缩小并居中。字号、侧栏宽度和聊天正文宽度上限保持不变。
@@ -27,7 +27,7 @@
   点击菜单外部、按 Esc 或重选当前项目会保留文件树和预览
 - 点击“切换项目”右侧的“＋”选择文件夹，或将文件夹拖入主窗口并确认。
   同时拖入多个文件夹时会一起添加并打开第一个。手动添加的目录和上次选择保存在
-  `%APPDATA%\AgentClient\projects.json`，没有会话的新项目也能在重启后继续使用
+  `%APPDATA%\Codev\projects.json`，没有会话的新项目也能在重启后继续使用
 - 会话列表和搜索按项目根目录筛选。第一次打开项目会选中最近的会话，没有历史时显示新会话。
   在同一窗口中切回项目时恢复之前的会话和未发送的草稿。运行中的会话需完成或停止后再切换
 - 点击目录只折叠/展开，不在右侧展示预览
@@ -49,7 +49,7 @@
 - 代码编辑器按可视区虚拟化渲染：只为视口附近的行建立对象并缓存，滚出视口的行
   会被回收复用，超大文件也不会因逐行建模而 OOM
 - 内置 25 种常见语言的默认高亮方案，支持通过 `set_highlight` / `reset_highlight`
-  自定义，或读取 `%APPDATA%\AgentClient\highlight.json` 覆盖全局配色与语言规则
+  自定义，或读取 `%APPDATA%\Codev\highlight.json` 覆盖全局配色与语言规则
 - 按后缀识别文本文件（txt/md/py/html/css/js/json/xml/csv 等）直接预览；不支持的
   格式先提示，并提供“以文本形式打开”和“以十六进制形式打开”两个按钮，打开后在
   预览区顶部持续说明当前为不支持的格式及打开方式。选定方式后才在后台读取前 64 KB。
@@ -57,7 +57,7 @@
   当 HEAD 和工作区都是预览范围内的完整文本且有差异时，两侧按 Git 区段对齐并标出增删行。
   切换文件或项目后，迟到的结果不会覆盖当前文件。超过 4096 字节的单行按纯文本分段绘制，
   保留原文的换行、制表符和复制内容。
-- 会话共用一个 AgentClient C++ 组件 `ChatPreview`，继承 AiPy 的 `MarkdownPreview`。
+- 会话共用一个 Codev C++ 组件 `ChatPreview`，继承 AiPy 的 `MarkdownPreview`。
   组件接收分段的会话数据，复用 Markdown 排版、选择、复制和滚动。正文居中，最大宽度为 736 个逻辑像素，
   两侧各保留至少 18 个逻辑像素，滚动条贴右边缘。用户消息用自定义块包裹，浅灰色圆角背景
   靠右显示，最大宽度为正文区的 70%，无头像和尖角。AI 回复靠左显示。双方均支持
@@ -90,7 +90,7 @@
   运行状态和流式回复内容。
 - 模型配置页支持从本机 `opencode.json` 自动导入 Provider/模型、手动增删改
   LLM Provider 与模型、设为当前模型、测试连接，并持久化到
-  `%APPDATA%\AgentClient\models.json`
+  `%APPDATA%\Codev\models.json`
 - 聊天输入接入真实 Codex `app-server --stdio`（JSON-RPC 协议）：应用启动即建立
   常驻连接，连续消息复用同一个子进程；模型/Provider 或项目目录变化时自动重连；
   已有会话走 `thread/resume` 并继承该 thread 原有 `modelProvider`，新会话走
@@ -98,7 +98,7 @@
   Base URL/Token，不修改本机 `config.toml`、不生成临时 profile；停止回合发送
   `turn/interrupt` 而不结束常驻进程，模型连接测试仍使用一次性临时进程；退出时
   终止常驻连接并清理 `runs`
-- 应用 logo 与 `agentclient.ico` 统一为主题蓝 `#2E7CF6`，界面不显示用户头像
+- 应用 logo 与 `codev.ico` 统一为主题蓝 `#2E7CF6`，界面不显示用户头像
 - 所有功能图标使用 SVG 矢量图；右上角最小化/最大化/关闭与设置按钮使用
   AiPy 系统图标和窗口 `role`
 - 聊天区支持跨消息拖选和复制，`Ctrl+A` 选取当前显示的整段会话。流式回复在底部自动跟随，
@@ -106,12 +106,12 @@
 - 自绘输入面板与工具栏，使用真实 `ui.Input` 接收搜索和消息输入
 - 会话切换、搜索过滤、发送消息（回车 / 点击按钮）、窗口缩放与自绘标题栏
 - 资源已精简，只保留当前图标与布局，全部打包进单文件
-  `AgentClient.exe`，运行时不依赖 Python 或外部图片
+  `Codev.exe`，运行时不依赖 Python 或外部图片
 
 ## 目录
 
 ```
-agentclient.py              入口（与 assets/ 同级，供 pcc 收集资源）
+codev.py              入口（与 assets/ 同级，供 pcc 收集资源）
 assets/                     SVG 图标、应用图标与 layouts/*.xml
 src/main.py                 兼容入口与启动函数
 src/common.py               通用常量、坐标换算、自绘适配与基础几何
@@ -128,7 +128,7 @@ src/model_store.py          LLM Provider/模型存储与 opencode 配置导入
 tools/make_assets.py        生成主题蓝应用图标（仅开发期使用）
 tests/test_core.py          核心逻辑单元测试（标准 Python + AiPy 运行时桩）
 tests/check_agentclient.py  真实 exe 端到端验收（隔离夹具，不污染本机配置）
-build_dist.py               打包 dist/AgentClient.exe
+build_dist.py               打包 dist/Codev.exe
 ```
 
 ## 构建与运行
@@ -142,7 +142,7 @@ Windows 构建需要 CMake 3.20 及以上、VS 2022 x64 C++ 工具链，以及�
 D:\Software\miniconda3\python.exe build_dist.py
 
 # 运行
-.\dist\AgentClient.exe
+.\dist\Codev.exe
 
 # 核心逻辑单元测试
 D:\Software\miniconda3\python.exe -m unittest tests.test_core -v
@@ -150,7 +150,7 @@ D:\Software\miniconda3\python.exe -m unittest tests.test_core -v
 # 完整验收：先重新打包，再启动真实 exe 执行全部交互与 Codex CLI 链路测试
 D:\Software\miniconda3\python.exe tests\check_agentclient.py
 
-# 跳过打包，直接验收已有 dist/AgentClient.exe
+# 跳过打包，直接验收已有 dist/Codev.exe
 D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 ```
 
@@ -175,7 +175,7 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 ## 验收
 
 验收脚本会先做资源/源码契约与打包资源清单检查，再使用仓库根目录 `.tmp/` 下的
-隔离夹具启动真实 `dist/AgentClient.exe`，覆盖系统边框与贴顶命中、透明参数、
+隔离夹具启动真实 `dist/Codev.exe`，覆盖系统边框与贴顶命中、透明参数、
 会话列表/搜索/新建/复制/滚动、模型导入与 CRUD、测试连接、Codex app-server
 流式回复与状态展示/`thread/resume` 继承 provider/停止与强制停止链路、文件树项目切换与自动折叠、代码编辑器多语言高亮/
 虚拟化滚动/行距/复制/窗口拉伸重绘、不支持格式的文本与十六进制打开，以及退出后
@@ -189,7 +189,7 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 - 选择当前模型后，聊天运行通过 `codex -c ... app-server --stdio` 的 `-c` 覆盖
   注入 Provider 名称、Base URL、wire API、Bearer Token 与模型；不改本机配置、
   不写临时 profile，`runs/` 目录在运行结束/停止/退出后清理
-- 聊天连接在 AgentClient 启动时建立并保持常驻：连续消息复用同一子进程，只按
+- 聊天连接在 Codev 启动时建立并保持常驻：连续消息复用同一子进程，只按
   会话切换 `thread/resume` / `thread/start`；模型、Provider、Base URL/Token 或
   项目目录变化时重建连接；停止当前回合通过 `turn/interrupt` 中断而不杀死进程；
   模型连接测试使用独立的短生命周期进程，避免打断聊天连接；退出时终止常驻连接
@@ -219,9 +219,9 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 
 ## 代码高亮配置
 
-主题优先读取 `%APPDATA%\AgentClient\theme.json`，不存在时兼容读取旧版
+主题优先读取 `%APPDATA%\Codev\theme.json`，不存在时兼容读取旧版
 `highlight.json`。可用 `extends` 继承内置主题（如 `vscode-light`）或
-`%APPDATA%\AgentClient\themes/<name>.json` 中的自定义主题；`languages` 里的
+`%APPDATA%\Codev\themes/<name>.json` 中的自定义主题；`languages` 里的
 `base` 表示继承某个内置语言的关键字、符号与配色：
 
 ```json
@@ -250,5 +250,5 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 
 - 调试截图、探针脚本、补丁草稿与测试夹具统一放在仓库根目录 `.tmp/`（或
   `.tmp_*`），根目录 `.gitignore` 已忽略这些路径，避免误提交
-- 验收脚本的夹具目录为 `.tmp/agentclient_check_<pid>`，在 `finally` 中自动删除；
+- 验收脚本的夹具目录为 `.tmp/codev_check_<pid>`，在 `finally` 中自动删除；
   截图与探针使用后应及时清理

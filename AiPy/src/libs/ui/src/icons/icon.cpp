@@ -857,11 +857,13 @@ void Icon::drawVector(Canvas& canvas, const Rect& area, Color tint,
 
 // 从几何直接造。SVG 解析与测试走这里。
 IconPtr Icon::fromVector(std::vector<Path> paths, float gridWidth,
-                         float gridHeight, bool stroke, bool fill) {
+                         float gridHeight, bool stroke, bool fill,
+                         std::vector<Path> fillPaths) {
   if (paths.empty()) return IconPtr();
   std::shared_ptr<Icon> icon(new Icon());
   icon->source_ = Source::kVector;
   icon->paths_ = std::move(paths);
+  icon->fillPaths_ = std::move(fillPaths);
   icon->stroke_ = stroke;
   icon->fill_ = fill || !stroke;
   icon->gridWidth_ = gridWidth > 0.0f ? gridWidth : 24.0f;
@@ -926,6 +928,9 @@ void Icon::drawInto(Canvas& canvas, const Rect& area, Color tint) const {
     }
 
     case Source::kVector:
+      if (!fillPaths_.empty()) {
+        drawVector(canvas, area, tint, fillPaths_, false, true);
+      }
       drawVector(canvas, area, tint, paths_, stroke_, fill_);
       return;
 

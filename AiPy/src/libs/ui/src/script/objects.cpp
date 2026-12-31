@@ -204,6 +204,8 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
       slider->onChange = handler;
     } else if (auto* combo = dynamic_cast<ComboBox*>(view.get())) {
       combo->onChange = handler;
+    } else if (auto* audio = dynamic_cast<AudioPlayer*>(view.get())) {
+      audio->onChange = handler;
     } else if (auto* card = dynamic_cast<ChoiceCard*>(view.get())) {
       card->onChange = handler;
     } else if (auto* tabs = dynamic_cast<TabView*>(view.get())) {
@@ -694,6 +696,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("selectable"),
     AIPY_UI_PROP("selection_color"),
     AIPY_UI_PROP("auto_height"),
+    AIPY_UI_PROP("max_width"),
     AIPY_UI_PROP("render_style"),
     AIPY_UI_PROP("image_sources"),
     {"plain_text",
@@ -716,9 +719,20 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_PROP("placeholder"),
     // ── 音频播放器 ──
     AIPY_UI_PROP("source"),
+    AIPY_UI_PROP("title"),
     AIPY_UI_PROP("playing"),
     AIPY_UI_PROP("position"),
     AIPY_UI_PROP("duration"),
+    AIPY_UI_PROP("peaks"),
+    AIPY_UI_PROP("channels"),
+    AIPY_UI_PROP("sample_rate"),
+    AIPY_UI_PROP("wave_failed"),
+    AIPY_UI_PROP("normalized"),
+    AIPY_UI_PROP("pcm_mode"),
+    AIPY_UI_PROP("pcm_channels"),
+    AIPY_UI_PROP("pcm_sample_rate"),
+    AIPY_UI_PROP("play_icon"),
+    AIPY_UI_PROP("pause_icon"),
     // 行数 / 选中项（只读）——脚本遍历时常拿它，免得自己数列表。
     {"count", [](const Value& self) { return readViewProp(self, "count"); },
      nullptr},

@@ -5,6 +5,8 @@ import os.path
 import process
 import ui
 
+from src.common import _text_width, _file_type_icon
+
 
 def git_executable():
     # 只使用 PATH 中的 Git 程序，避免从项目工作目录加载同名命令脚本。
@@ -101,12 +103,11 @@ class SourceControl:
         self.message = self.panel.find("message")
         self.note = self.panel.find("note")
         self.panel.find("refresh").on_click = self.refresh
+        self.panel.find("work_header").on_click = self.toggle_work
         self.panel.find("commit").on_click = self.commit
         self.panel.find("merge").on_click = self.merge
-        self.panel.find("work").on_click = self.show_work
-        self.panel.find("staged").on_click = self.show_staged
+        self.panel.find("stage_all").on_click = self.stage_all
         self.panel.find("stage").on_click = self.stage
-        self.panel.find("all").on_click = self.stage_all
         self.cwd = ""
         self.repo = ""
         self.drafts = {}
@@ -114,9 +115,14 @@ class SourceControl:
         self.job = ""
         self.dialog = None
         self.rows = []
+        self.display_rows = []
         self.work = []
         self.staged = []
         self.index = -1
+        self.selected_row = None
+        self.selected_cached = False
+        self.staged_open = True
+        self.work_open = True
         self.cached = False
         self.branch = ""
         self.head = ""
@@ -128,24 +134,117 @@ class SourceControl:
 
     def layout(self, height):
         self.panel.height = height - 106
-        self.files.height = max(50, height - 350)
-        self.note.y = height - 132
+        self.files.height = max(60, height - 106 - 120 - 32)
+        self.note.y = self.panel.height - 28
+        self.panel.find("stage").y = self.panel.height - 28
 
     def make_row(self, index):
         return ui.load("layouts/git_row")
 
+    def _row_icon(self, name):
+        return _file_type_icon(name)
+
     def bind_row(self, view, index, text):
-        if index < 0 or index >= len(self.rows):
+        if index < 0 or index >= len(self.display_rows):
             return
-        row = self.rows[index]
+        entry = self.display_rows[index]
+        title = view.find("title")
+        count = view.find("count")
+        action = view.find("section_action")
+        icon_view = view.find("icon")
+        name_view = view.find("name")
+        path_view = view.find("path")
+        kind_view = view.find("kind")
+        if entry["type"] == "section":
+            icon_view.visible = False
+            name_view.visible = False
+            path_view.visible = False
+            kind_view.visible = False
+            title.visible = True
+            count.visible = True
+            arrow = "▾ " if entry["open"] else "▸ "
+            title.text = arrow + entry["title"]
+            count.text = str(entry["count"])
+            count_w = 22
+            if entry["count"] >= 100:
+                count_w = 30
+            count.x = 250 - count_w
+            count.width = count_w
+            show_action = entry["section"] == "staged" and entry["count"] > 0
+            action.visible = show_action
+            if show_action:
+                action.x = count.x - 28
+                action.width = 24
+                action.on_click = self.unstage_all
+                title.width = action.x - 14
+            else:
+                title.width = count.x - 14
+            return
+        title.visible = False
+        action.visible = False
+        count.visible = False
+        icon_view.visible = True
+        name_view.visible = True
+        kind_view.visible = True
+        row = entry["row"]
         path = row["path"]
         kind = row["kind"]
         color = self.colors.get(kind, "#34363A")
-        view.find("name").text = os.path.basename(path)
-        view.find("name").foreground = color
-        view.find("path").text = os.path.dirname(path) or "根目录"
-        view.find("kind").text = kind
-        view.find("kind").foreground = color
+        name = os.path.basename(path)
+        dirname = os.path.dirname(path) or "根目录"
+        icon_key, icon_color = self._row_icon(name)
+        icon_view.icon = self.host.icons.get(icon_key, self.host.icons.get("icon_file.svg"))
+        icon_view.foreground = icon_color
+        name_view.x = 32
+        name_view.text = name
+        name_view.foreground = "#1F2937"
+        name_w = int(_text_width(name, 12) * 1.25) + 8
+        if name_w > 152:
+            name_w = 152
+        if name_w < 16:
+            name_w = 16
+        path_x = 32 + name_w + 6
+        path_w = 228 - path_x
+        if path_w < 26:
+            name_view.width = 196
+            path_view.visible = False
+        else:
+            name_view.width = name_w
+            path_view.visible = True
+            path_view.x = path_x
+            path_view.width = path_w
+            path_view.text = dirname
+        kind_view.x = 234
+        kind_view.text = kind
+        kind_view.foreground = color
+
+    def _sync_controls(self):
+        self.panel.find("work_header").text = "▾ 更改" if self.work_open else "▸ 更改"
+        if self.branch:
+            self.message.cue = "消息(Ctrl+Enter 在“" + self.branch + "”提交)"
+        else:
+            self.message.cue = "输入提交说明"
+        self.panel.find("commit").text = "✓ 提交"
+        stage_btn = self.panel.find("stage")
+        if self.selected_row is not None:
+            stage_btn.visible = True
+            stage_btn.text = "取消暂存" if self.selected_cached else "暂存选中"
+        else:
+            stage_btn.visible = False
+        if self.feedback:
+            self.note.text = self.feedback
+        elif self.repo:
+            label = os.path.basename(self.repo)
+            if self.branch:
+                label = self.branch + " · " + label
+            self.note.text = label
+        else:
+            self.note.text = ""
+
+    def toggle_work(self, ev):
+        self.work_open = not self.work_open
+        name = self.selected_row["path"] if self.selected_row is not None else ""
+        self.render(name)
 
     def busy(self):
         return self.job in ["check", "write"] or self.dialog is not None
@@ -164,6 +263,11 @@ class SourceControl:
         self.snapshot = ""
         self.work = []
         self.staged = []
+        self.display_rows = []
+        self.selected_row = None
+        self.selected_cached = False
+        self.staged_open = True
+        self.work_open = True
         self.cached = False
         self.feedback = ""
         self.index = -1
@@ -180,34 +284,66 @@ class SourceControl:
                 self.refresh(None)
 
     def render(self, name):
-        self.rows = self.staged if self.cached else self.work
+        want_cached = self.selected_cached
+        self.rows = self.staged + self.work
+        self.display_rows = []
+        sections = [
+            ("staged", "暂存的更改", self.staged, True, self.staged_open),
+            ("work", "更改", self.work, False, self.work_open),
+        ]
+        for key, title, rows, cached, opened in sections:
+            if not rows:
+                continue
+            self.display_rows.append({
+                "type": "section", "section": key, "title": title,
+                "count": len(rows), "open": opened, "cached": cached,
+            })
+            if opened:
+                for row in rows:
+                    self.display_rows.append({
+                        "type": "row", "row": row, "cached": cached,
+                        "path": row["path"],
+                    })
         self.index = -1
-        paths = []
-        for row in self.rows:
-            if name == row["path"]:
-                self.index = len(paths)
-            paths.append(row["path"])
-        self.files.items = paths
+        self.selected_row = None
+        self.selected_cached = False
+        items = []
+        for i in range(len(self.display_rows)):
+            entry = self.display_rows[i]
+            if entry["type"] == "section":
+                items.append(entry["title"])
+            else:
+                items.append(entry["row"]["path"])
+                if name != "" and entry["row"]["path"] == name:
+                    if (not self.selected_row or
+                            entry["cached"] == want_cached):
+                        self.index = i
+                        self.selected_row = entry["row"]
+                        self.selected_cached = entry["cached"]
+        self.files.items = items
         self.files.selected = self.index
-        self.panel.find("branch").text = self.branch or "未检测到 Git 仓库"
-        for key, title, count in [("work", "更改", len(self.work)), ("staged", "已暂存", len(self.staged))]:
-            tab = self.panel.find(key)
-            active = self.cached == (key == "staged")
-            tab.text = title + "  " + str(count)
-            tab.background = "#FFFFFF" if active else "#DADDE2"
-            tab.foreground = "#195FC8" if active else "#525967"
-            tab.hover_background = "#F6F8FB"
-        self.panel.find("stage").text = "取消暂存" if self.cached else "暂存选中"
-        self.panel.find("all").text = "全部取消暂存" if self.cached else "暂存全部"
-        self.panel.find("commit").text = "提交已暂存 (" + str(len(self.staged)) + ")"
-        self.note.text = self.feedback or ("仓库 · " + os.path.basename(self.repo) if self.repo else "")
+        self._sync_controls()
         self.host.win.layout()
         self.host.win.invalidate()
 
     def select(self, index):
-        if index >= 0 and index < len(self.rows):
-            self.index = index
-            self.host.open_change(self.repo, self.rows[index], self.cached)
+        if index < 0 or index >= len(self.display_rows):
+            return
+        entry = self.display_rows[index]
+        if entry["type"] == "section":
+            if entry["section"] == "staged":
+                self.staged_open = not self.staged_open
+            else:
+                self.work_open = not self.work_open
+            self.render("")
+            return
+        self.index = index
+        self.selected_row = entry["row"]
+        self.selected_cached = entry["cached"]
+        self.cached = entry["cached"]
+        self._sync_controls()
+        self.host.win.invalidate()
+        self.host.open_change(self.repo, entry["row"], entry["cached"])
 
     def switch(self, cached):
         if cached != self.cached:
@@ -216,10 +352,12 @@ class SourceControl:
             self.host.open_change("", None, False)
 
     def show_work(self, ev):
-        self.switch(False)
+        self.work_open = True
+        self.render("")
 
     def show_staged(self, ev):
-        self.switch(True)
+        self.staged_open = True
+        self.render("")
 
     def refresh(self, ev):
         if self.job or self.dialog is not None or not self.panel.visible or self.host.closing:
@@ -337,15 +475,11 @@ class SourceControl:
         if job == "check":
             self.pending = []
             self.feedback = "仓库已变化，请重新核对"
-        name = self.rows[self.index]["path"] if self.index >= 0 else ""
+        name = self.selected_row["path"] if self.selected_row is not None else ""
         self.snapshot = raw
         self.branch, self.head, self.work, self.staged = parse_status(raw)
         if self.branch == "(detached)":
             self.branch = "分离 HEAD · " + self.head[:8]
-        if not self.work and self.staged:
-            self.cached = True
-        elif not self.staged:
-            self.cached = False
         self.render(name)
         self.schedule()
         if self.panel.visible:
@@ -375,27 +509,42 @@ class SourceControl:
     def stage(self, ev):
         if not self.ready():
             return
-        if self.index < 0:
+        if self.selected_row is None:
             self.warn("请先选择一个文件")
             return
-        row = self.rows[self.index]
-        args = stage_args(self.cached, self.head == "(initial)", row)
+        row = self.selected_row
+        cached = self.selected_cached
+        args = stage_args(cached, self.head == "(initial)", row)
         if row["kind"] == "!":
             self.prompt("resolve", "确认已解决冲突并暂存？", [row["path"]], "标为已解决")
             return
-        self.write(args, "已取消暂存" if self.cached else "已暂存")
+        self.write(args, "已取消暂存" if cached else "已暂存")
 
     def stage_all(self, ev):
-        if not self.ready() or not self.rows:
+        if not self.ready():
+            return
+        if not self.work:
+            self.warn("没有待暂存的更改")
             return
         paths = []
-        for row in self.rows:
+        for row in self.work:
             if row["kind"] == "!":
                 self.warn("请先逐个检查并解决冲突")
                 return
             paths.append(row["path"])
-        title = "取消全部暂存" if self.cached else "暂存全部更改"
-        self.prompt("all", title + " · 整个仓库", paths, title)
+        title = "暂存全部更改"
+        self.prompt("stage_all", title + " · 整个仓库", paths, title)
+
+    def unstage_all(self, ev):
+        if not self.ready():
+            return
+        if not self.staged:
+            return
+        paths = []
+        for row in self.staged:
+            paths.append(row["path"])
+        title = "取消全部暂存"
+        self.prompt("unstage_all", title + " · 整个仓库", paths, title)
 
     def commit(self, ev):
         if not self.ready():
@@ -476,7 +625,9 @@ class SourceControl:
             self.dialog = None
             self.host.win.enabled = True
             window.close()
-            self.note.text = self.feedback or "仓库 · " + os.path.basename(self.repo)
+            self.note.text = self.feedback or (
+                (self.branch + " · " + os.path.basename(self.repo))
+                if self.repo and self.branch else os.path.basename(self.repo))
 
     def confirm(self, ev):
         if self.dialog is None:
@@ -493,7 +644,14 @@ class SourceControl:
         elif self.action == "merge":
             self.write(["merge", "--no-edit", "--", ref], "已合并到 " + self.branch)
         elif self.action == "resolve":
-            self.write(stage_args(False, False, self.rows[self.index]), "已标记解决")
+            if self.selected_row is not None:
+                self.write(stage_args(False, False, self.selected_row), "已标记解决")
+        elif self.action == "stage_all":
+            self.write(stage_args(False, self.head == "(initial)", None),
+                       "已全部暂存")
+        elif self.action == "unstage_all":
+            self.write(stage_args(True, self.head == "(initial)", None),
+                       "已取消全部暂存")
         elif self.action == "all":
             self.write(stage_args(self.cached, self.head == "(initial)", None),
                        "已取消全部暂存" if self.cached else "已全部暂存")

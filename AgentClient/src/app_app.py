@@ -1,4 +1,4 @@
-"""AgentClient 具体页面和交互行为。"""
+"""Codev 具体页面和交互行为。"""
 
 import os
 import os.path
@@ -57,7 +57,7 @@ class AgentClientApp(AgentClientBase):
                 if not self.scm.repo:
                     tip = "正在读取仓库…" if self.scm.job else "请选择 Git 仓库中的项目"
                 elif not self.scm.rows:
-                    tip = "没有已暂存的更改" if self.scm.cached else "工作区没有待暂存的更改"
+                    tip = "没有待暂存的更改"
             p.text(tip, 317,
                    body_y + body_h // 2 - 12,
                    right - 317, 24, 13, TEXT_MUTED, "center")
@@ -79,12 +79,12 @@ class AgentClientApp(AgentClientBase):
         content_y = body_y
         content_bottom = body_y + body_h
 
-        if not state["supported"] and view != "audio":
+        if not state["supported"] and view not in ["audio", "image", "video"]:
             p.fill_rect(x, content_y, w, geo["notice_h"] - 1, "#FFF7E8")
             p.fill_rect(x, content_y + geo["notice_h"] - 1, w, 1,
                         "#F0E0C0")
 
-        if not state["supported"] and view != "audio":
+        if not state["supported"] and view not in ["audio", "image", "video"]:
             ext = _file_ext(node["name"]).upper()
             if ext == "":
                 ext = "未知"
@@ -124,11 +124,11 @@ class AgentClientApp(AgentClientBase):
                 top = state["view_top"]
                 mid = top + (content_bottom - top) // 2
                 notice = "点击右上角的图片图标查看大图" if picture else "该文件格式不支持直接预览"
-                p.text(notice, x + 24, mid - 34, w - 48,
-                       24, 15, TEXT_DARK, "center")
+                p.text(notice, x + 24, mid - 32, w - 48,
+                       24, 14, TEXT_BODY, "center")
                 p.text("请选择“以文本形式打开”或“以十六进制形式打开”查看原始内容",
-                       x + 24, mid - 2, w - 48, 22, 13, TEXT_MUTED, "center")
-        if view != "prompt" and node.get(view) is None:
+                       x + 24, mid - 2, w - 48, 22, 13, "#6B7280", "center")
+        if view not in ["prompt", "audio", "image", "video"] and node.get(view) is None:
             label = "读取文件失败"
             if "change" in node:
                 label = "此版本无法对比，可能为二进制文件或超过 8 MB"

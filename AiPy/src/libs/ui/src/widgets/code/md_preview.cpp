@@ -1852,6 +1852,7 @@ struct MarkdownPreview::Impl {
   MarkdownPreview* owner = nullptr;
   mutable bool layoutDirty = true;
   mutable int layoutWidthPx = -1;
+  mutable int layoutOffsetPx = 0;
   mutable int layoutFontPx = -1;
   mutable int layoutLinePx = -1;
   mutable int layoutPadX = -1;
@@ -2555,7 +2556,7 @@ struct MarkdownPreview::Impl {
       for (const Span& span : line.spans) {
         if (span.url.empty()) continue;
         const Rect box = linkBox(line, span);
-        const int x1 = box.left;
+        const int x1 = box.left + layoutOffsetPx;
         const int w = box.width();
         Value::List item;
         item.push_back(Value(static_cast<long long>(toDesign(x1))));
@@ -3565,23 +3566,47 @@ struct MarkdownPreview::Impl {
     return px(480);
   }
 
+  int contentWidthFor(int viewWidth) const {
+    if (owner->maxWidth > 0) {
+      return std::min(viewWidth, px(owner->maxWidth));
+    }
+    return viewWidth;
+  }
+
+  int contentOffsetFor(int viewWidth) const {
+    const int contentWidth = contentWidthFor(viewWidth);
+    return std::max(0, (viewWidth - contentWidth) / 2);
+  }
+
   void ensureLayout() const {
-    const int width = layoutWidthFor(*owner);
-    if (!layoutDirty && layoutWidthPx == width &&
+    const int viewWidth = layoutWidthFor(*owner);
+    const int width = contentWidthFor(viewWidth);
+    const int offset = contentOffsetFor(viewWidth);
+    if (!layoutDirty && layoutWidthPx == width && layoutOffsetPx == offset &&
         layoutFontPx == baseFontPx() && layoutLinePx == bodyLinePx() &&
         layoutPadX == px(horizontalPadding()) && layoutPadY == px(owner->padY)) {
       return;
     }
     layoutAt(width);
+    layoutOffsetPx = offset;
   }
 
-  void ensureLayoutForWidth(int widthPx) const {
-    if (!layoutDirty && layoutWidthPx == widthPx &&
+  void ensureLayoutForWidth(int viewWidthPx) const {
+    const int width = contentWidthFor(viewWidthPx);
+    const int offset = contentOffsetFor(viewWidthPx);
+    if (!layoutDirty && layoutWidthPx == width && layoutOffsetPx == offset &&
         layoutFontPx == baseFontPx() && layoutLinePx == bodyLinePx() &&
         layoutPadX == px(horizontalPadding()) && layoutPadY == px(owner->padY)) {
       return;
     }
-    layoutAt(widthPx);
+    layoutAt(width);
+    layoutOffsetPx = offset;
+  }
+
+  // 把视图横向坐标换算成内容列坐标。
+  int contentX(int lx) const {
+    ensureLayout();
+    return lx - layoutOffsetPx;
   }
 
   // x 为源码像素，y 为预览像素。仅两侧都能滚到顶部的标题参与分段，
@@ -3787,8 +3812,12 @@ struct MarkdownPreview::Impl {
     if (width <= 0 || height <= 0) return;
 
     // 窄栏中的宽表格和代码块也不能画进滚动条区域。
-    const int inset = std::min(layoutPadX, width / 2);
-    canvas.pushClip(Rect{inset, 0, width - inset, height});
+    const int offsetX = layoutOffsetPx;
+    const int columnWidth = layoutWidthPx;
+    const int inset = std::min(layoutPadX, columnWidth / 2);
+    canvas.pushClip(Rect{offsetX + inset, 0, offsetX + columnWidth - inset,
+                         height});
+    if (offsetX != 0) canvas.translate(offsetX, 0);
     // 块背景（代码块、引用竖线、分隔线）
     for (const Block& block : blocks) {
       const int top = block.rect.top - scrollPx;
@@ -3987,6 +4016,7 @@ struct MarkdownPreview::Impl {
         }
       }
     }
+    if (offsetX != 0) canvas.translate(-offsetX, 0);
     canvas.popClip();
 
     if (owner->scrollBarVisibility_.shown(*owner) && vScrollable()) {
@@ -4090,6 +4120,15 @@ bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
     const int next = std::max(0, static_cast<int>(value.toInt()));
     if (next != padY) {
       padY = next;
+      impl_->markDirty();
+      invalidateSelf();
+    }
+    return true;
+  }
+  if (name == "max_width") {
+    const int next = std::max(0, static_cast<int>(value.toInt()));
+    if (next != maxWidth) {
+      maxWidth = next;
       impl_->markDirty();
       invalidateSelf();
     }
@@ -4200,6 +4239,7 @@ Value MarkdownPreview::getProperty(const std::string& name) const {
   }
   if (name == "pad_x") return Value(static_cast<long long>(impl_->horizontalPadding()));
   if (name == "pad_y") return Value(static_cast<long long>(padY));
+  if (name == "max_width") return Value(static_cast<long long>(maxWidth));
   if (name == "selectable") return Value(selectable);
   if (name == "auto_height") return Value(autoHeight);
   if (name == "selection_color") return Value(formatColor(selectionColor));
@@ -4305,11 +4345,12 @@ bool MarkdownPreview::dispatchMouseDown(int windowX, int windowY) {
   }
   if (!selectable) return false;
   impl_->ensureLayout();
-  impl_->pressLink = impl_->linkAt(lx, ly);
+  const int contentX = impl_->contentX(lx);
+  impl_->pressLink = impl_->linkAt(contentX, ly);
   // 点击型链接在按下时就跳过选区跟踪，微小移动仍可在同一链接上松开触发。
   impl_->selecting = impl_->pressLink.empty() || canSelectLinkText(impl_->pressLink);
   impl_->drag = impl_->selecting ? Impl::Drag::select : Impl::Drag::action;
-  const std::size_t offset = impl_->selecting ? impl_->hitTestOffset(lx, ly) : 0;
+  const std::size_t offset = impl_->selecting ? impl_->hitTestOffset(contentX, ly) : 0;
   pressed = true;
   impl_->selAnchor = offset;
   impl_->selCaret = offset;
@@ -4336,7 +4377,7 @@ bool MarkdownPreview::dispatchMouseUp(int windowX, int windowY) {
     const Rect abs = absoluteBounds();
     const int lx = windowX - abs.left;
     const int ly = windowY - abs.top;
-    const std::string upLink = impl_->linkAt(lx, ly);
+    const std::string upLink = impl_->linkAt(impl_->contentX(lx), ly);
     if (!upLink.empty() && upLink == pressedLink) {
       activateLink(upLink);
     }
@@ -4366,7 +4407,7 @@ void MarkdownPreview::dispatchMouseMove(int windowX, int windowY) {
         invalidateSelf();
       }
     } else if (inside) {
-      const std::string link = impl_->linkAt(lx, ly);
+      const std::string link = impl_->linkAt(impl_->contentX(lx), ly);
       if (!link.empty()) nextCursor = "hand";
       if (link != impl_->hoveredLink) {
         impl_->hoveredLink = link;
@@ -4384,7 +4425,7 @@ void MarkdownPreview::dispatchMouseMove(int windowX, int windowY) {
     return;
   }
   if (!impl_->selecting || !pressed) return;
-  const std::size_t offset = impl_->hitTestOffset(lx, ly);
+  const std::size_t offset = impl_->hitTestOffset(impl_->contentX(lx), ly);
   if (offset != impl_->selCaret) {
     impl_->selCaret = offset;
     impl_->hasSelection = impl_->selAnchor != impl_->selCaret;
@@ -4408,9 +4449,10 @@ bool MarkdownPreview::dispatchDoubleClick(int windowX, int windowY) {
   if (!abs.contains(windowX, windowY)) return false;
   const int lx = windowX - abs.left;
   const int ly = windowY - abs.top;
-  const auto link = impl_->linkAt(lx, ly);
+  const int contentX = impl_->contentX(lx);
+  const auto link = impl_->linkAt(contentX, ly);
   if (!link.empty() && !canSelectLinkText(link)) return true;
-  const std::size_t offset = impl_->hitTestOffset(lx, ly);
+  const std::size_t offset = impl_->hitTestOffset(contentX, ly);
   std::size_t start = offset;
   std::size_t end = offset;
   const std::string& text = impl_->plainText;
@@ -4710,7 +4752,8 @@ bool MarkdownCodeView::setProperty(const std::string& name, const Value& value) 
   if (name == "language" || name == "read_only" || name == "readonly" ||
       name == "line_numbers" || name == "tab_size" || name == "highlight" ||
       name == "caret") return leftPane()->setProperty(name, value);
-  if (name == "render_style" || name == "image_sources" || name == "selectable") {
+  if (name == "render_style" || name == "image_sources" || name == "selectable" ||
+      name == "max_width") {
     return rightPane()->setProperty(name, value);
   }
   if (name == "font_size" || name == "line_height" || name == "highlight_colors") {
@@ -4726,7 +4769,8 @@ Value MarkdownCodeView::getProperty(const std::string& name) const {
       name == "line_numbers" || name == "tab_size" || name == "highlight" ||
       name == "line_count" || name == "caret") return leftPane()->getProperty(name);
   if (name == "render_style" || name == "image_sources" || name == "selectable" || name == "plain_text" ||
-      name == "links" || name == "layout_lines" || name == "tables" || name == "tasks") {
+      name == "links" || name == "layout_lines" || name == "tables" || name == "tasks" ||
+      name == "max_width" || name == "content_width") {
     return rightPane()->getProperty(name);
   }
   if (name == "selected" || name == "selection" || name == "font_size" ||

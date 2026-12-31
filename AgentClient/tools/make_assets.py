@@ -1,9 +1,9 @@
-"""AgentClient 资源生成脚本（开发期使用）。
+"""Codev 资源生成脚本（开发期使用）。
 
 用法：
     python tools/make_assets.py [reference.png]
 
-- app_icon.png / agentclient.ico：主题蓝微信气泡应用图标
+- app_icon.png / codev.ico：主题蓝微信气泡应用图标
 - bg_avatar_file.png：主题蓝助手聊天头像（由参考图裁出后重着色）
 - bg_avatar_me.png：用户聊天头像
 
@@ -84,7 +84,7 @@ def make_app_icon():
     icon = canvas.resize((size, size), Image.Resampling.LANCZOS)
     icon.save(os.path.join(ASSETS, 'app_icon.png'))
     icon.save(
-        os.path.join(ASSETS, 'agentclient.ico'),
+        os.path.join(ASSETS, 'codev.ico'),
         format='ICO',
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128),
                (256, 256)],

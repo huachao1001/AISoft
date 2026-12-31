@@ -41,21 +41,25 @@ INJECTED_PREFIXES = [
 
 
 def default_codex_home():
-    override = os.getenv("AGENTCLIENT_CODEX_HOME", "")
+    override = os.getenv("CODEV_CODEX_HOME", "")
+    if override.strip() == "":
+        override = os.getenv("AGENTCLIENT_CODEX_HOME", "")
     if override.strip() != "":
         return os.path.abspath(os.path.expanduser(override.strip()))
     return os.path.join(os.path.expanduser("~"), ".codex")
 
 
 def default_temp_dir():
-    override = os.getenv("AGENTCLIENT_TEMP_DIR", "")
+    override = os.getenv("CODEV_TEMP_DIR", "")
+    if override.strip() == "":
+        override = os.getenv("AGENTCLIENT_TEMP_DIR", "")
     if override.strip() != "":
         return os.path.abspath(os.path.expanduser(override.strip()))
     local = os.getenv("LOCALAPPDATA", "")
     if local.strip() != "":
-        return os.path.join(local, "Temp", "AgentClient")
+        return os.path.join(local, "Temp", "Codev")
     return os.path.join(os.path.expanduser("~"), "AppData", "Local", "Temp",
-                        "AgentClient")
+                        "Codev")
 
 
 def decode_bytes(data):
@@ -191,7 +195,7 @@ def _is_user_session(payload):
         if isinstance(source, dict):
             return False
         origin = str(payload.get("originator", "")).lower()
-        if origin == "codex desktop" or origin == "codex-tui" or origin == "agentclient":
+        if origin == "codex desktop" or origin == "codex-tui" or origin == "codev" or origin == "agentclient":
             return True
     return False
 
@@ -916,16 +920,18 @@ def _git_kind(xy):
 
 
 def _directory_kind(current, change):
-    # 冲突优先，新增和未跟踪归为一类。混合变动显示为修改。
+    # 冲突优先，未跟踪归入新增；多种不同变动混合时返回 MIX（树中画黄点）。
     if change == "I":
         return current
     if change == "!" or current == "!":
         return "!"
     if change == "U":
         change = "A"
-    if not current or current == change:
+    if not current:
         return change
-    return "M"
+    if current == change:
+        return current
+    return "MIX"
 
 
 def git_tree_state(root, records):
@@ -1228,8 +1234,8 @@ APP_SERVER_INIT = {
     "method": "initialize",
     "params": {
         "clientInfo": {
-            "name": "agentclient",
-            "title": "AgentClient",
+            "name": "codev",
+            "title": "Codev",
             "version": "1.0.0",
         },
         "capabilities": {"experimentalApi": True},
@@ -1471,7 +1477,8 @@ class CodexClient:
         if entries is None:
             return
         for name in entries:
-            if name.startswith("agentclient-") and name.endswith(".config.toml"):
+            if ((name.startswith("agentclient-") or name.startswith("codev-")) and
+                    name.endswith(".config.toml")):
                 remove_file(os.path.join(self.codex_home, name))
 
     def _choice_parts(self, model_choice):

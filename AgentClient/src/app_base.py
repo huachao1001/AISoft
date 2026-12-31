@@ -1,4 +1,4 @@
-"""AgentClient 基础窗口和共享布局行为。"""
+"""Codev 基础窗口和共享布局行为。"""
 
 import os
 import os.path
@@ -16,13 +16,14 @@ import src.source_control as source_control
 from src.common import *
 from src.common import _px, _ScaledPainter, _truncate_text, _clamp, _char_width, _text_width, _in_rect, _input_top, _input_width, _send_x, _nav_items, _nav_hit, _tool_items, _tool_hit, _elapsed_text, _AgentClientGeometry
 from src.file_helpers import *
-from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons, _file_view_key
+from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _looks_like_text, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons, _file_view_key
 from src.theme import *
 from src.theme import _highlight_config_path, _project_settings_path, _project_paths, _load_project_settings, _theme_data_dir, _theme_config_path, _themes_dir, _normalize_theme_colors, _clone_languages, _merge_theme, _read_json_file, _find_theme, _builtin_theme_copy, _build_theme, _load_theme_config, _regex_escape, _as_text_list, _theme_language_config, _load_view_modes, _save_view_modes
 from src.model_geometry import *
 from src.model_geometry import _model_page_geometry, _model_modal_geometry
 from src.chat_render import *
 from src.chat_render import _has_activity, _activity_icon, _activity_header, _trace_literal, _group_type, _entry, _command_entry, _literal_block, _tool_name, _tool_entry, _thumbnail, _group_parts, _all_same_tool, _activity_parts, _entry_icons, _decode_file_url, _chat_file_path, _chat_picture, _chat_images, _user_attachments, _output_file_path, _assistant_parts, _chat_parts
+from src.audio_waveform import _waveform_worker
 from src.extras import _AgentClientExtras
 from src.preview_ui import _PreviewExtras
 from src.ui_shared import paint_nav_glow
@@ -30,7 +31,7 @@ from src.ui_shared import paint_nav_glow
 
 class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
     def __init__(self):
-        self.win = ui.window("AgentClient")
+        self.win = ui.window("Codev")
         self.win.width = _px(WINDOW_W)
         self.win.height = _px(WINDOW_H)
         self.win.min_width = _px(720)
@@ -129,14 +130,20 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.md_view.read_only = True
         self.md_view.background = "#FFFFFF"
         self.md_view.border_width = 0
+        self.md_view.max_width = _px(860)
         self.md_view.on_link = self.on_file_link
         self.root.add(self.md_view)
         # 项目文件中的音频使用 AiPy 的通用播放器，和聊天图片一样不在
-        # AgentClient 内部复制一套媒体控件。
+        # Codev 内部复制一套媒体控件。
         self.audio_player = ui.audio_player("")
         self.audio_player.visible = False
         self.audio_player.background = "transparent"
         self.audio_player.border_width = 0
+        if self.icons.get("audio_play.svg", None) is not None:
+            self.audio_player.play_icon = self.icons["audio_play.svg"]
+        if self.icons.get("audio_pause.svg", None) is not None:
+            self.audio_player.pause_icon = self.icons["audio_pause.svg"]
+        self.audio_player.on_change = self.on_audio_change
         self.root.add(self.audio_player)
         self.scm = source_control.SourceControl(self, GIT_TREE_COLORS)
         # SVG 预览嵌在编辑区内；提示层要压在它上面，避免黑色标题被图片遮挡。
@@ -149,6 +156,16 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.root.add(self.svg_preview_view)
         self.svg_preview_icon = None
         self.svg_preview_path = ""
+        self.image_preview_view = ui.view()
+        self.image_preview_view.visible = False
+        self.image_preview_view.enabled = False
+        self.image_preview_view.background = "transparent"
+        self.image_preview_view.border_width = 0
+        self.image_preview_view.on_paint = self.paint_image_preview
+        self.root.add(self.image_preview_view)
+        self.image_preview_icon = None
+        self.image_preview_path = ""
+        self.image_preview_is_video = False
         # 最上层仅负责提示绘制，不拦截编辑器和分栏的鼠标事件。
         self.file_tip = ui.view()
         self.file_tip.visible = False
@@ -663,33 +680,90 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             audio_player = self.audio_player
         except Exception:
             audio_player = None
+        state = None
+        view = ""
         if self.nav_mode in ["files", "git"] and node is not None and not node["dir"]:
             state = _file_preview_state(node, self.file_mode, geo)
             view = state["view"]
             svg_photo = (_file_display(node) == "photo" and
                          _file_ext(node.get("name", "")).lower() == "svg" and
                          not node.get("deleted", False))
-            ready = svg_photo or (view != "prompt" and node.get(view) is not None)
+            media_view = view in ["audio", "image", "video"]
+            ready = svg_photo or media_view or (
+                view != "prompt" and node.get(view) is not None)
         else:
             ready = False
-            state = None
         if not ready:
             self._hide_svg_preview()
+            self._hide_image_preview()
             self.code_editor.visible = False
             self.diff_view.visible = False
             self.md_view.visible = False
             if audio_player is not None:
                 audio_player.visible = False
-            if node is not None and node.get("media") == "audio" and self.file_mode == "audio":
-                if audio_player is not None:
-                    audio_player.visible = self.nav_mode in ["files", "git"]
-                    audio_player.x = _px(geo["x"] + 28)
-                    audio_player.y = _px(geo["view_top"] + 28)
-                    audio_player.width = _px(max(220, geo["w"] - 56))
-                    audio_player.height = _px(128)
-                    audio_player.source = node.get("path", "")
             return
 
+        # 图片 / 视频 / 音频统一在右侧编辑区预览，不再使用全屏弹窗。
+        if view in ["audio", "image", "video"]:
+            self._hide_svg_preview()
+            self.code_editor.visible = False
+            self.diff_view.visible = False
+            self.md_view.visible = False
+            if view == "audio":
+                self._hide_image_preview()
+                if audio_player is not None:
+                    audio_player.visible = self.nav_mode in ["files", "git"]
+                    audio_player.x = _px(geo["x"] + 36)
+                    audio_player.y = _px(state["view_top"] + 30)
+                    audio_player.width = _px(max(320, geo["w"] - 72))
+                    audio_player.height = _px(220)
+                    audio_player.title = str(node.get("name", "音频文件"))
+                    is_pcm = _file_ext(node.get("name", "")).lower() == "pcm"
+                    pcm_channels = int(node.get("pcm_channels", 1))
+                    pcm_rate = int(node.get("pcm_sample_rate", 16000))
+                    wave_key = (str(pcm_channels) + ":" + str(pcm_rate)
+                                if is_pcm else "")
+                    audio_player.pcm_mode = is_pcm
+                    if is_pcm:
+                        audio_player.pcm_channels = pcm_channels
+                        audio_player.pcm_sample_rate = pcm_rate
+                        audio_player.channels = pcm_channels
+                        audio_player.sample_rate = pcm_rate
+                    play_path = node.get("play_path", "") if is_pcm else node.get("path", "")
+                    audio_player.source = play_path
+                    wave_data = node.get("wave_data", None)
+                    if wave_data is not None:
+                        audio_player.wave_failed = False
+                        audio_player.peaks = wave_data[0]
+                        audio_player.duration = int(wave_data[1])
+                        audio_player.channels = int(wave_data[2])
+                        audio_player.sample_rate = int(wave_data[3])
+                    elif node.get("wave_failed", False):
+                        audio_player.wave_failed = True
+                    elif (node.get("wave_generation", -1) != node.get("generation", 0)
+                          or node.get("wave_key", "") != wave_key):
+                        node["wave_generation"] = node.get("generation", 0)
+                        node["wave_key"] = wave_key
+                        task = threading.start("_waveform_worker",
+                                               node.get("path", ""),
+                                               node.get("generation", 0),
+                                               pcm_channels if is_pcm else 0,
+                                               pcm_rate if is_pcm else 0,
+                                               wave_key, is_pcm)
+                        if task:
+                            self._watch_file_task()
+            else:
+                if audio_player is not None:
+                    try:
+                        audio_player.stop()
+                    except Exception:
+                        pass
+                    audio_player.visible = False
+                self._show_image_preview(node["path"], geo, state,
+                                         view == "video")
+            return
+
+        self._hide_image_preview()
         # 正文区域直接铺满右侧内容区，编辑器自身保持透明，不绘制卡片边框。
         self.code_editor.x = _px(geo["x"])
         self.code_editor.y = _px(state["view_top"])
@@ -710,6 +784,7 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             self.code_editor.visible = False
             if audio_player is not None:
                 audio_player.visible = False
+            self._hide_image_preview()
             self._show_svg_preview(node["path"], geo, state)
             return
         self._hide_svg_preview()
@@ -777,13 +852,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         except Exception:
             pass
         if mode == "photo":
-            if _file_ext(node.get("name", "")).lower() == "svg":
-                node["display"] = "photo"
-                self._sync_code_editor(width, height)
-                self.win.layout()
-                self.win.invalidate()
-            else:
-                self._open_picture(node["path"].replace("\\", "/"))
+            node["display"] = "photo"
+            self._sync_code_editor(width, height)
+            self.win.layout()
+            self.win.invalidate()
             return
         if mode == "audio":
             node["display"] = "audio"
@@ -1024,6 +1096,23 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             display_pref = self.file_view_modes.get(_file_view_key(label), "")
         except Exception:
             display_pref = ""
+        media = ("audio" if _file_ext(label) in AUDIO_EXTS
+                 else ("video" if _file_ext(label) in VIDEO_EXTS
+                       else ("image" if _file_ext(label) in IMAGE_EXTS
+                             else "")))
+        deleted = kind == "D" and not os.path.isfile(path)
+        supported = _is_text_name(label)
+        if not supported and media == "" and not deleted:
+            if size <= 0:
+                supported = True
+            else:
+                sample = None
+                try:
+                    sample = fs.read_range(path, 0, min(size, 4096))
+                except Exception:
+                    sample = None
+                if sample is not None and _looks_like_text(sample):
+                    supported = True
         return {
             "name": label,
             "path": path,
@@ -1031,12 +1120,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             "size": size,
             "generation": self.file_generation,
             "git_kind": kind,
-            "deleted": kind == "D" and not os.path.isfile(path),
-            "supported": _is_text_name(label),
+            "deleted": deleted,
+            "supported": supported,
             "display_pref": display_pref,
-            "media": ("audio" if _file_ext(label) in AUDIO_EXTS
-                      else ("image" if _file_ext(label) in IMAGE_EXTS
-                            else "")),
+            "media": media,
         }
 
     def on_file_tree_select(self, index):
@@ -1051,16 +1138,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             self.hover = ""
             self.win.invalidate()
             return
-        loaded = self._load_file_node(node)
-        self.open_file(loaded)
-        if (loaded.get("media") == "image" and
-                _file_ext(node.get("label", "")).lower() != "svg"):
-            # 普通图片不是代码，点击文件直接打开图片预览。
-            self._open_picture(loaded["path"].replace("\\", "/"))
+        self.open_file(self._load_file_node(node))
 
     def open_file(self, node):
         self.hide_file_tip()
         self.file_scroll = 0
+        old_audio_temp = ""
+        if self.current_file is not None:
+            old_audio_temp = str(self.current_file.get("play_path", ""))
         self.current_file = node
         if self.current_file.get("media") == "audio":
             self.file_mode = "audio"
@@ -1085,6 +1170,41 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self._sync_code_editor(size[0], size[1])
         self.win.layout()
         self.win.invalidate()
+        new_audio_temp = str(self.current_file.get("play_path", ""))
+        if old_audio_temp and old_audio_temp != new_audio_temp:
+            try:
+                os.remove(old_audio_temp)
+            except Exception:
+                pass
+
+    def on_audio_change(self, ev):
+        node = self.current_file
+        if node is None or node.get("media") != "audio":
+            return
+        if _file_ext(node.get("name", "")).lower() != "pcm":
+            return
+        channels = int(self.audio_player.pcm_channels)
+        rate = int(self.audio_player.pcm_sample_rate)
+        if (int(node.get("pcm_channels", 1)) == channels and
+                int(node.get("pcm_sample_rate", 16000)) == rate):
+            return
+        old_path = str(node.get("play_path", ""))
+        node["pcm_channels"] = channels
+        node["pcm_sample_rate"] = rate
+        node["wave_data"] = None
+        node["wave_failed"] = False
+        node["play_path"] = ""
+        node["wave_generation"] = -1
+        node["wave_key"] = ""
+        size = self.design_client_size()
+        self._sync_code_editor(size[0], size[1])
+        self.win.layout()
+        self.win.invalidate()
+        if old_path:
+            try:
+                os.remove(old_path)
+            except Exception:
+                pass
 
     def on_git_write(self):
         if self.nav_mode == "files":
@@ -1106,7 +1226,8 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         node = self._load_file_node({"label": os.path.basename(path), "path": path})
         # 版本管理只读取指定的 Git 版本。无扩展名的文本同样可比较，
         # 二进制和超限文件留在提示页，避免退回磁盘路径而展示错误的版本。
-        node["supported"] = True
+        if node.get("media", "") == "":
+            node["supported"] = True
         node["change"] = change
         node["cached"] = cached
         node["deleted"] = change["kind"] == "D"
@@ -1123,10 +1244,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         if change["original"]:
             node["left_label"] += " · " + change["original"]
         self.open_file(node)
-        if (not node.get("deleted", False) and
-                node.get("media") == "image" and
-                _file_ext(node.get("name", "")).lower() != "svg"):
-            self._open_picture(node["path"].replace("\\", "/"))
 
     def _start_async_file_read(self, node):
         mode = self.file_mode
@@ -1187,6 +1304,26 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             return
         if len(result) == 5 and result[0] == "history":
             self._apply_history_page(result)
+            return
+        if len(result) == 6 and result[0] == "audio_wave":
+            node = self.current_file
+            if (node is not None and
+                    str(node.get("path", "")) == str(result[2]) and
+                    str(node.get("wave_key", "")) == str(result[5])):
+                old_path = str(node.get("play_path", ""))
+                new_path = str(result[4]) if result[4] is not None else ""
+                node["wave_data"] = result[3]
+                node["wave_failed"] = result[3] is None
+                node["play_path"] = new_path
+                size = self.design_client_size()
+                self._sync_code_editor(size[0], size[1])
+                self.win.layout()
+                self.win.invalidate()
+                if old_path and old_path != new_path:
+                    try:
+                        os.remove(old_path)
+                    except Exception:
+                        pass
             return
         node = self.current_file
         if (len(result) != 6 or result[0] != "file" or node is None or
@@ -1510,7 +1647,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
                 p.fill_round_rect(x + 7, 68, 16, 2, 1, PRIMARY)
             elif hovered:
                 p.fill_round_rect(x, 41, 30, 30, 6, "#EDF0F5")
-            p.draw_image(self.icons["view_" + mode + ".svg"], x + 5, 46, 20, 20, 0)
+            icon_key = "view_" + mode + ".svg"
+            if icon_key not in self.icons:
+                icon_key = "view_photo.svg"
+            p.draw_image(self.icons[icon_key], x + 5, 46, 20, 20, 0)
             if mode == "diff":
                 p.fill_rect(x + 11, 52, 8, 2, "#F28B82")
                 p.fill_rect(x + 11, 59, 8, 2, "#81C995")

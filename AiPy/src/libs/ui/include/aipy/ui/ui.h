@@ -1196,7 +1196,8 @@ class Icon {
   // `stroke` 为真时描边，`fill` 为真时填充；两者都为真表示先填充再用
   // 同一前景色描边，选中态能保留与未选中态相同的轮廓粗细。
   static IconPtr fromVector(std::vector<Path> paths, float gridWidth,
-                            float gridHeight, bool stroke, bool fill = false);
+                            float gridHeight, bool stroke, bool fill = false,
+                            std::vector<Path> fillPaths = {});
   // 从解码好的位图造。`image` 由平台层给（`native::loadImage`），
   // 内在尺寸从它那里问。
   static IconPtr fromImage(std::shared_ptr<Image> image);
@@ -1293,6 +1294,8 @@ class Icon {
   int codepoint_ = 0;
   // kVector：设计网格里的路径（尚未缩放）
   std::vector<Path> paths_;
+  // 单独填充的路径（例如描边图标里被选中的圆点），先填充再描边。
+  std::vector<Path> fillPaths_;
   // kVector 的描边 / 填充开关。系统符号都是细线（描边），内置图形用填充；
   // 两者同时为真时画「填充 + 同色描边」，例如侧栏选中态图标。
   bool stroke_ = true;
@@ -1844,23 +1847,61 @@ class AudioPlayer : public View {
   void play();
   void pause();
   void stop();
+  void playFrom(int milliseconds);
   Size measureSelf(const Size& available) override;
   void drawSelf(Canvas& canvas) override;
   bool setProperty(const std::string& name, const Value& value) override;
   Value getProperty(const std::string& name) const override;
   bool dispatchMouseDown(int windowX, int windowY) override;
   bool dispatchMouseUp(int windowX, int windowY) override;
+  void dispatchMouseMove(int windowX, int windowY) override;
+  void dispatchMouseLeave() override;
   bool takesPress() const override { return true; }
+  Handler onChange;
 
  private:
-  void activateAt(int localX, int localY);
+  int buttonAt(int localX, int localY) const;
+  void activateAt(int action);
+  void ensureOpened();
+  void closeMci();
+  void scheduleTick();
+  void syncPosition();
+  Rect waveRect() const;
+  Rect panelRect() const;
+  Rect normalizeRect() const;
+  std::string infoLabel() const;
+  int seekTargetAt(int localX) const;
   std::string source_;
   std::string title_;
   bool playing_ = false;
   int position_ = 0;
   int duration_ = 0;
+  int startPosition_ = 0;
+  int lastDrawnPosition_ = 0;
+  int anchorPosition_ = 0;
+  unsigned long long anchorTime_ = 0;
+  int pollCounter_ = 0;
+  int tickCounter_ = 0;
+  int channels_ = 0;
+  int sampleRate_ = 0;
+  int pcmChannels_ = 1;
+  int pcmSampleRate_ = 16000;
+  bool pcmMode_ = false;
+  int openMenu_ = 0;
+  int hoverMenuRow_ = -1;
+  std::vector<float> peaks_;
+  bool normalized_ = true;
+  bool waveFailed_ = false;
   bool pressed_ = false;
   int pressedAction_ = 0;
+  bool hoverActive_ = false;
+  int hoverX_ = 0;
+  int hoverButton_ = 0;
+  bool mciOpened_ = false;
+  bool tickScheduled_ = false;
+  int pressedTime_ = 0;
+  IconPtr playIcon_;
+  IconPtr pauseIcon_;
 };
 
 // 选择卡：大图标 + 标题 + 说明的整块可选项。安装器的「修复 / 卸载」那种。
@@ -3316,6 +3357,7 @@ class MarkdownPreview : public CodePane {
   int lineHeight = 0;
   int padX = 16;  // 左右等宽，固定高度时还需容纳贴边滚动条。
   int padY = 0;
+  int maxWidth = 0;  // 设计值；大于 0 时限制内容列最大宽度并水平居中。
   bool selectable = true;
   // false：固定高度，内容溢出时显示自身滚动条（模式 1）。
   // true ：高度随内容自适应（wrap），不画自身滚动条，由父视图（如 ScrollView）滚动（模式 2）。

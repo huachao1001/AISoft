@@ -1,4 +1,4 @@
-"""构建 dist/AgentClient.exe。
+"""构建 dist/Codev.exe。
 
 用法：
     python build_dist.py
@@ -55,14 +55,14 @@ def build_native(pcc):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', default=os.path.join(HERE, 'dist', 'AgentClient.exe'))
+    parser.add_argument('--output', default=os.path.join(HERE, 'dist', 'Codev.exe'))
     output = os.path.abspath(parser.parse_args().output)
     pcc = find_pcc()
     if pcc == '':
         print('找不到 pcc.exe。设 AIPY_PCC 环境变量，或先构建 AiPy。')
         return 2
     lib_dir = build_native(pcc)
-    entry = os.path.join(HERE, 'agentclient.py')
+    entry = os.path.join(HERE, 'codev.py')
     if not os.path.exists(entry):
         print('找不到入口脚本：' + entry)
         return 2
@@ -72,9 +72,9 @@ def main():
     command = [
         pcc, '--exe', entry, output,
         '--build-dir', os.path.dirname(pcc), '--lib-dir', lib_dir,
-        '--icon', os.path.join(HERE, 'assets', 'images', 'agentclient.ico'),
+        '--icon', os.path.join(HERE, 'assets', 'images', 'codev.ico'),
         '--version', '1.0.0.0',
-        '--description', 'AgentClient（AiPy 微信风格桌面客户端）',
+        '--description', 'Codev（AiPy 微信风格桌面客户端）',
     ]
     result = subprocess.run(
         command, capture_output=True, text=True, encoding='utf-8',

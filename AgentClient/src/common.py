@@ -1,4 +1,4 @@
-"""AgentClient 的通用常量、绘制适配和几何辅助。"""
+"""Codev 的通用常量、绘制适配和几何辅助。"""
 
 import os
 
@@ -129,6 +129,7 @@ ICON_FILES = [
     "icon_html.svg",
     "icon_folder.svg",
     "icon_voice.svg",
+    "activity_image.svg",
     "nav_chat.svg",
     "nav_chat_fill.svg",
     "nav_file_fill.svg",
@@ -143,6 +144,52 @@ ICON_FILES = [
     "view_head.svg",
     "view_diff.svg",
     "view_photo.svg",
+    "view_audio.svg",
+    "view_video.svg",
+    "audio_play.svg",
+    "audio_pause.svg",
+    "fileicon_audio.svg",
+    "fileicon_c-sharp.svg",
+    "fileicon_c.svg",
+    "fileicon_config.svg",
+    "fileicon_cpp.svg",
+    "fileicon_file.svg",
+    "fileicon_git.svg",
+    "fileicon_go2.svg",
+    "fileicon_html.svg",
+    "fileicon_image.svg",
+    "fileicon_info.svg",
+    "fileicon_java.svg",
+    "fileicon_json.svg",
+    "fileicon_kotlin.svg",
+    "fileicon_less.svg",
+    "fileicon_license.svg",
+    "fileicon_lock.svg",
+    "fileicon_lua.svg",
+    "fileicon_makefile.svg",
+    "fileicon_markdown.svg",
+    "fileicon_notebook.svg",
+    "fileicon_pdf.svg",
+    "fileicon_php.svg",
+    "fileicon_powershell.svg",
+    "fileicon_python.svg",
+    "fileicon_r.svg",
+    "fileicon_react.svg",
+    "fileicon_ruby.svg",
+    "fileicon_rust.svg",
+    "fileicon_sass.svg",
+    "fileicon_scala.svg",
+    "fileicon_shell.svg",
+    "fileicon_svelte.svg",
+    "fileicon_svg.svg",
+    "fileicon_swift.svg",
+    "fileicon_tex.svg",
+    "fileicon_time_cop.svg",
+    "fileicon_todo.svg",
+    "fileicon_video.svg",
+    "fileicon_vue.svg",
+    "fileicon_xml.svg",
+    "fileicon_zip.svg",
 ]
 
 STAMP_SIZES = {
@@ -155,9 +202,155 @@ MAX_HEX_PREVIEW = 64 * 1024
 
 MAX_MARKDOWN_PREVIEW = 1024 * 1024
 
-IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"]
+IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "svg"]
 
-AUDIO_EXTS = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "wma"]
+AUDIO_EXTS = ["mp3", "wav", "pcm", "flac", "m4a", "aac", "ogg", "wma"]
+
+VIDEO_EXTS = ["mp4", "webm", "mov", "avi", "mkv", "m4v", "wmv", "flv", "mpeg", "mpg", "3gp", "ts"]
+
+_FILE_TYPE_ICONS = {
+    "py": ["fileicon_python.svg", "#498BA7"],
+    "pyw": ["fileicon_python.svg", "#498BA7"],
+    "cpp": ["fileicon_cpp.svg", "#498BA7"],
+    "cc": ["fileicon_cpp.svg", "#498BA7"],
+    "cxx": ["fileicon_cpp.svg", "#498BA7"],
+    "h": ["fileicon_c.svg", "#9068B0"],
+    "hh": ["fileicon_cpp.svg", "#9068B0"],
+    "hpp": ["fileicon_cpp.svg", "#9068B0"],
+    "hxx": ["fileicon_cpp.svg", "#9068B0"],
+    "c": ["fileicon_c.svg", "#498BA7"],
+    "cs": ["fileicon_c-sharp.svg", "#498BA7"],
+    "java": ["fileicon_java.svg", "#B8383D"],
+    "js": ["fileicon_file.svg", "#B7B73B"],
+    "mjs": ["fileicon_file.svg", "#B7B73B"],
+    "cjs": ["fileicon_file.svg", "#B7B73B"],
+    "jsx": ["fileicon_react.svg", "#498BA7"],
+    "tsx": ["fileicon_react.svg", "#498BA7"],
+    "ts": ["fileicon_file.svg", "#498BA7"],
+    "mts": ["fileicon_file.svg", "#498BA7"],
+    "cts": ["fileicon_file.svg", "#498BA7"],
+    "vue": ["fileicon_vue.svg", "#7FAE42"],
+    "svelte": ["fileicon_svelte.svg", "#B8383D"],
+    "go": ["fileicon_go2.svg", "#498BA7"],
+    "rs": ["fileicon_rust.svg", "#627379"],
+    "php": ["fileicon_php.svg", "#9068B0"],
+    "phtml": ["fileicon_php.svg", "#9068B0"],
+    "rb": ["fileicon_ruby.svg", "#B8383D"],
+    "rake": ["fileicon_ruby.svg", "#B8383D"],
+    "gemspec": ["fileicon_ruby.svg", "#B8383D"],
+    "swift": ["fileicon_swift.svg", "#CC6D2E"],
+    "kt": ["fileicon_kotlin.svg", "#CC6D2E"],
+    "kts": ["fileicon_kotlin.svg", "#CC6D2E"],
+    "scala": ["fileicon_scala.svg", "#B8383D"],
+    "sc": ["fileicon_scala.svg", "#B8383D"],
+    "lua": ["fileicon_lua.svg", "#498BA7"],
+    "sh": ["fileicon_shell.svg", "#7FAE42"],
+    "bash": ["fileicon_shell.svg", "#7FAE42"],
+    "zsh": ["fileicon_shell.svg", "#7FAE42"],
+    "fish": ["fileicon_shell.svg", "#7FAE42"],
+    "ps1": ["fileicon_powershell.svg", "#498BA7"],
+    "psm1": ["fileicon_powershell.svg", "#498BA7"],
+    "psd1": ["fileicon_powershell.svg", "#498BA7"],
+    "html": ["fileicon_html.svg", "#498BA7"],
+    "htm": ["fileicon_html.svg", "#498BA7"],
+    "xhtml": ["fileicon_html.svg", "#498BA7"],
+    "css": ["fileicon_file.svg", "#498BA7"],
+    "scss": ["fileicon_sass.svg", "#DD4B78"],
+    "sass": ["fileicon_sass.svg", "#DD4B78"],
+    "less": ["fileicon_less.svg", "#498BA7"],
+    "json": ["fileicon_json.svg", "#B7B73B"],
+    "jsonc": ["fileicon_json.svg", "#B7B73B"],
+    "md": ["fileicon_markdown.svg", "#498BA7"],
+    "markdown": ["fileicon_markdown.svg", "#498BA7"],
+    "rst": ["fileicon_markdown.svg", "#498BA7"],
+    "adoc": ["fileicon_markdown.svg", "#498BA7"],
+    "xml": ["fileicon_xml.svg", "#CC6D2E"],
+    "xaml": ["fileicon_xml.svg", "#CC6D2E"],
+    "xsl": ["fileicon_xml.svg", "#CC6D2E"],
+    "xslt": ["fileicon_xml.svg", "#CC6D2E"],
+    "plist": ["fileicon_xml.svg", "#CC6D2E"],
+    "csproj": ["fileicon_xml.svg", "#CC6D2E"],
+    "props": ["fileicon_xml.svg", "#CC6D2E"],
+    "targets": ["fileicon_xml.svg", "#CC6D2E"],
+    "svg": ["fileicon_svg.svg", "#9068B0"],
+    "yml": ["fileicon_file.svg", "#9068B0"],
+    "yaml": ["fileicon_file.svg", "#9068B0"],
+    "ini": ["fileicon_config.svg", "#627379"],
+    "cfg": ["fileicon_config.svg", "#627379"],
+    "conf": ["fileicon_config.svg", "#627379"],
+    "properties": ["fileicon_config.svg", "#627379"],
+    "env": ["fileicon_config.svg", "#627379"],
+    "editorconfig": ["fileicon_config.svg", "#627379"],
+    "toml": ["fileicon_config.svg", "#627379"],
+    "mk": ["fileicon_makefile.svg", "#CC6D2E"],
+    "cmake": ["fileicon_makefile.svg", "#CC6D2E"],
+    "png": ["fileicon_image.svg", "#9068B0"],
+    "jpg": ["fileicon_image.svg", "#9068B0"],
+    "jpeg": ["fileicon_image.svg", "#9068B0"],
+    "gif": ["fileicon_image.svg", "#9068B0"],
+    "bmp": ["fileicon_image.svg", "#9068B0"],
+    "webp": ["fileicon_image.svg", "#9068B0"],
+    "ico": ["fileicon_image.svg", "#9068B0"],
+    "mp3": ["fileicon_audio.svg", "#9068B0"],
+    "wav": ["fileicon_audio.svg", "#9068B0"],
+    "pcm": ["fileicon_audio.svg", "#9068B0"],
+    "ogg": ["fileicon_audio.svg", "#9068B0"],
+    "flac": ["fileicon_audio.svg", "#9068B0"],
+    "m4a": ["fileicon_audio.svg", "#9068B0"],
+    "aac": ["fileicon_audio.svg", "#9068B0"],
+    "wma": ["fileicon_audio.svg", "#9068B0"],
+    "mp4": ["fileicon_video.svg", "#DD4B78"],
+    "webm": ["fileicon_video.svg", "#DD4B78"],
+    "mov": ["fileicon_video.svg", "#DD4B78"],
+    "avi": ["fileicon_video.svg", "#DD4B78"],
+    "mkv": ["fileicon_video.svg", "#DD4B78"],
+    "m4v": ["fileicon_video.svg", "#DD4B78"],
+    "wmv": ["fileicon_video.svg", "#DD4B78"],
+    "flv": ["fileicon_video.svg", "#DD4B78"],
+    "mpeg": ["fileicon_video.svg", "#DD4B78"],
+    "mpg": ["fileicon_video.svg", "#DD4B78"],
+    "3gp": ["fileicon_video.svg", "#DD4B78"],
+    "pdf": ["fileicon_pdf.svg", "#B8383D"],
+    "zip": ["fileicon_zip.svg", "#B8383D"],
+    "jar": ["fileicon_zip.svg", "#B8383D"],
+    "7z": ["fileicon_zip.svg", "#B8383D"],
+    "rar": ["fileicon_zip.svg", "#B8383D"],
+    "tar": ["fileicon_zip.svg", "#B8383D"],
+    "gz": ["fileicon_zip.svg", "#B8383D"],
+    "ipynb": ["fileicon_notebook.svg", "#498BA7"],
+    "txt": ["fileicon_file.svg", "#6D8086"],
+    "log": ["fileicon_file.svg", "#6D8086"],
+    "lock": ["fileicon_lock.svg", "#7FAE42"],
+    "r": ["fileicon_r.svg", "#498BA7"],
+    "rmd": ["fileicon_r.svg", "#498BA7"],
+    "tex": ["fileicon_tex.svg", "#498BA7"],
+    "latex": ["fileicon_tex.svg", "#498BA7"],
+}
+
+def _file_type_icon(name):
+    """按 VS Code 风格返回 [图标资源名, 颜色]。"""
+    base = str(name).replace("\\", "/").split("/")[-1].lower()
+    if base in ["readme", "readme.md", "readme.txt", "readme.rst"]:
+        return ["fileicon_info.svg", "#498BA7"]
+    if base in ["license", "licence", "license.txt", "licence.txt",
+                "license.md", "licence.md", "copying"]:
+        return ["fileicon_license.svg", "#B7B73B"]
+    if base in ["todo", "todo.txt", "todo.md"]:
+        return ["fileicon_todo.svg", "#388A34"]
+    if base == "cmakelists.txt":
+        return ["fileicon_makefile.svg", "#498BA7"]
+    if base in ["makefile", "gnumakefile"]:
+        return ["fileicon_makefile.svg", "#CC6D2E"]
+    if base == "dockerfile" or base.startswith("dockerfile."):
+        return ["fileicon_file.svg", "#1D63ED"]
+    if base in [".gitignore", ".gitattributes", ".gitmodules", ".gitkeep"]:
+        return ["fileicon_git.svg", "#3B4B52"]
+    parts = base.split(".")
+    ext = parts[-1] if len(parts) > 1 else ""
+    found = _FILE_TYPE_ICONS.get(ext, None)
+    if found is not None:
+        return found
+    return ["fileicon_file.svg", "#6D8086"]
 
 def _truncate_text(text, limit):
     value = str(text)

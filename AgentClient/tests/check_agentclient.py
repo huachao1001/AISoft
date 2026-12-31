@@ -1,9 +1,9 @@
-"""AgentClient 真实 exe 验收脚本。
+"""Codev 真实 exe 验收脚本。
 
-默认先打包 dist/AgentClient.exe，再用隔离的 Codex/opencode 夹具启动真实程序，
+默认先打包 dist/Codev.exe，再用隔离的 Codex/opencode 夹具启动真实程序，
 覆盖静态资源契约、窗口系统边框/命中、聊天会话、文件树/代码编辑器、模型配置、
 Codex app-server 流式会话/resume/stop 链路与临时目录清理。所有临时文件位于仓库根目录
-``.tmp/agentclient_check_<pid>``，正常结束或失败时都会自动清理。
+``.tmp/codev_check_<pid>``，正常结束或失败时都会自动清理。
 """
 
 import argparse
@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
 ROOT = os.path.dirname(PROJECT)
 DEFAULT_PCC = os.path.join(ROOT, "AiPy", "build", "pcc.exe")
-DEFAULT_EXE = os.path.join(PROJECT, "dist", "AgentClient.exe")
+DEFAULT_EXE = os.path.join(PROJECT, "dist", "Codev.exe")
 ASSETS = os.path.join(PROJECT, "assets")
 WINDOW_W = 1360
 WINDOW_H = 920
@@ -53,8 +53,9 @@ EXPECTED_ASSET_FILES = {
     "images/activity_tool.svg",
     "images/activity_down.svg",
     "images/activity_right.svg",
-    "images/agentclient.ico",
+    "images/codev.ico",
     "images/app_icon.png",
+    "logo.svg",
     "images/nav_glow.png",
     "images/icon_file.svg",
     "images/icon_folder.svg",
@@ -76,7 +77,53 @@ EXPECTED_ASSET_FILES = {
     "images/view_split.svg",
     "images/view_head.svg",
     "images/view_diff.svg",
+    "images/audio_play.svg",
+    "images/audio_pause.svg",
+    "images/fileicon_audio.svg",
+    "images/fileicon_c-sharp.svg",
+    "images/fileicon_c.svg",
+    "images/fileicon_config.svg",
+    "images/fileicon_cpp.svg",
+    "images/fileicon_file.svg",
+    "images/fileicon_git.svg",
+    "images/fileicon_go2.svg",
+    "images/fileicon_html.svg",
+    "images/fileicon_image.svg",
+    "images/fileicon_info.svg",
+    "images/fileicon_java.svg",
+    "images/fileicon_json.svg",
+    "images/fileicon_kotlin.svg",
+    "images/fileicon_less.svg",
+    "images/fileicon_license.svg",
+    "images/fileicon_lock.svg",
+    "images/fileicon_lua.svg",
+    "images/fileicon_makefile.svg",
+    "images/fileicon_markdown.svg",
+    "images/fileicon_notebook.svg",
+    "images/fileicon_pdf.svg",
+    "images/fileicon_php.svg",
+    "images/fileicon_powershell.svg",
+    "images/fileicon_python.svg",
+    "images/fileicon_r.svg",
+    "images/fileicon_react.svg",
+    "images/fileicon_ruby.svg",
+    "images/fileicon_rust.svg",
+    "images/fileicon_sass.svg",
+    "images/fileicon_scala.svg",
+    "images/fileicon_shell.svg",
+    "images/fileicon_svelte.svg",
+    "images/fileicon_svg.svg",
+    "images/fileicon_swift.svg",
+    "images/fileicon_tex.svg",
+    "images/fileicon_time_cop.svg",
+    "images/fileicon_todo.svg",
+    "images/fileicon_video.svg",
+    "images/fileicon_vue.svg",
+    "images/fileicon_xml.svg",
+    "images/fileicon_zip.svg",
     "images/view_photo.svg",
+    "images/view_audio.svg",
+    "images/view_video.svg",
     "layouts/chat_row.xml",
     "layouts/file_tree_row.xml",
     "layouts/main.xml",
@@ -566,9 +613,17 @@ def check_assets_and_contract():
           "所有功能图标均为可缩放 SVG")
 
     icon = Image.open(os.path.join(ASSETS, "images", "app_icon.png")).convert("RGBA")
-    r, g, b, a = icon.getpixel((128, 24))
-    check(a > 200 and b > r + 120 and b > g + 60,
-          "logo 主色为蓝色而非绿色")
+    opaque = 0
+    colored = 0
+    for y in range(0, icon.height, 4):
+        for x in range(0, icon.width, 4):
+            r, g, b, a = icon.getpixel((x, y))
+            if a > 200:
+                opaque += 1
+                if max(r, g, b) - min(r, g, b) > 40:
+                    colored += 1
+    check(opaque > 200 and colored > 100,
+          "logo 为透明背景的彩色图形")
     nav_chat = read_text(os.path.join(ASSETS, "images", "nav_chat.svg"))
     nav_file_fill = read_text(os.path.join(ASSETS, "images", "nav_file_fill.svg"))
     nav_model = read_text(os.path.join(ASSETS, "images", "nav_model.svg"))
@@ -831,7 +886,7 @@ def remove_fixture(root):
 
 
 def prepare_fixture():
-    root = os.path.join(ROOT, ".tmp", "agentclient_check_%d" % os.getpid())
+    root = os.path.join(ROOT, ".tmp", "codev_check_%d" % os.getpid())
     if os.path.isdir(root):
         remove_fixture(root)
     os.makedirs(root)
@@ -1227,7 +1282,7 @@ def wait_connected(fixture, timeout=10.0):
             if entry.get("event") == "connected":
                 return entry
         return None
-    return wait_for(find, "AgentClient 启动建立常驻 Codex 连接", timeout=timeout)
+    return wait_for(find, "Codev 启动建立常驻 Codex 连接", timeout=timeout)
 
 
 def runs_are_clean(fixture):
@@ -1651,7 +1706,7 @@ def check_model_page(hwnd, fixture):
     startup_conn = wait_connected(fixture, timeout=10.0)
     check(startup_conn.get("args", [])[-2:] == ["app-server", "--stdio"] and
           process_alive(startup_conn.get("pid", -1)),
-          "AgentClient 启动即建立常驻 Codex app-server 连接")
+          "Codev 启动即建立常驻 Codex app-server 连接")
     store_path = model_store_path(fixture)
     store = wait_for(lambda: read_json(store_path),
                      "启动时自动导入 opencode 配置")
@@ -2258,7 +2313,7 @@ def prepare_file_views(folder):
     write_text(os.path.join(folder, "src", "demo.py"), "print(1)\n")
     write_text(os.path.join(folder, "CLEAN.md"), "# Unchanged\n")
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
-        subprocess.run(["git", "-C", root, "-c", "user.name=AgentClient Test",
+        subprocess.run(["git", "-C", root, "-c", "user.name=Codev Test",
                         "-c", "user.email=test@example.invalid", "-c", "core.autocrlf=false",
                         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=NUL", *args],
                        check=True, capture_output=True)
@@ -2356,11 +2411,11 @@ def check_project_drop(hwnd, pid, fixture):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="AgentClient 真实 exe 验收")
+    parser = argparse.ArgumentParser(description="Codev 真实 exe 验收")
     parser.add_argument("--no-build", action="store_true",
                         help="不重新运行 build_dist.py，直接验收已有 exe")
     parser.add_argument("--exe", default=DEFAULT_EXE,
-                        help="待验收的 AgentClient.exe")
+                        help="待验收的 Codev.exe")
     parser.add_argument("--pcc", default=DEFAULT_PCC,
                         help="用于读取打包资源清单的 pcc.exe")
     return parser.parse_args()
@@ -2374,7 +2429,7 @@ def print_process_logs(out_path, err_path):
         except Exception:
             text = ""
         if text != "":
-            print("--- AgentClient %s ---" % label)
+            print("--- Codev %s ---" % label)
             print(text[-4000:])
 
 
@@ -2385,14 +2440,14 @@ def main():
     pcc = os.path.abspath(args.pcc)
 
     if not args.no_build:
-        print("building AgentClient.exe ...")
+        print("building Codev.exe ...")
         built = subprocess.run(
             [sys.executable, os.path.join(PROJECT, "build_dist.py")],
             cwd=PROJECT)
         if built.returncode != 0:
             fail("build_dist.py 打包失败")
 
-    check(os.path.isfile(exe), "AgentClient.exe 存在")
+    check(os.path.isfile(exe), "Codev.exe 存在")
     check(os.path.isfile(pcc), "pcc.exe 存在")
     check_assets_and_contract()
     check_resources(pcc, exe)
@@ -2404,14 +2459,14 @@ def main():
     err_path = ""
     try:
         fixture = prepare_fixture()
-        out_path = os.path.join(fixture["root"], "agentclient.stdout.log")
-        err_path = os.path.join(fixture["root"], "agentclient.stderr.log")
+        out_path = os.path.join(fixture["root"], "codev.stdout.log")
+        err_path = os.path.join(fixture["root"], "codev.stderr.log")
         env = os.environ.copy()
         env["AIPY_UI_OFFSCREEN"] = "1"
-        env["AGENTCLIENT_CODEX_HOME"] = fixture["codex_home"]
-        env["AGENTCLIENT_TEMP_DIR"] = fixture["temp_dir"]
-        env["AGENTCLIENT_DATA_DIR"] = fixture["data_dir"]
-        env["AGENTCLIENT_OPENCODE_CONFIG"] = fixture["opencode"]
+        env["CODEV_CODEX_HOME"] = fixture["codex_home"]
+        env["CODEV_TEMP_DIR"] = fixture["temp_dir"]
+        env["CODEV_DATA_DIR"] = fixture["data_dir"]
+        env["CODEV_OPENCODE_CONFIG"] = fixture["opencode"]
         env["FAKE_CODEX_LOG"] = fixture["fake_log"]
         env["PATH"] = fixture["fakebin"] + os.pathsep + env.get("PATH", "")
         with open(out_path, "wb") as out_handle, \
@@ -2438,7 +2493,7 @@ def main():
 
         user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
         wait_for(lambda: proc.poll() is not None,
-                 "AgentClient 正常退出", timeout=10.0, interval=0.1)
+                 "Codev 正常退出", timeout=10.0, interval=0.1)
         hwnd = None
         check(proc.returncode == 0, "窗口关闭后后台任务正常结束，进程退出码为 0")
         check(runs_are_clean(fixture),
@@ -2469,7 +2524,7 @@ def main():
             except OSError as error:
                 print("WARN: 未能完全清理临时夹具目录：" + str(error))
 
-    print("PASS: AgentClient 真实 exe 全部验收通过")
+    print("PASS: Codev 真实 exe 全部验收通过")
     return 0
 
 

@@ -1,6 +1,6 @@
 """LLM Provider / Model 配置存储与 opencode 导入。
 
-配置保存在 ``~/.config/agentclient/models.json``。首次没有配置文件时，
+配置保存在 ``~/.config/codev/models.json``。首次没有配置文件时，
 会自动尝试导入本机 opencode 配置，方便直接用现有供应商测试 Codex CLI。
 API Key 只写入本地配置文件和 Codex 临时 profile，界面只显示掩码，不写日志。
 """
@@ -17,18 +17,26 @@ DEFAULT_OUTPUT = 32000
 
 
 def data_dir():
-    override = os.getenv("AGENTCLIENT_DATA_DIR", "")
+    override = os.getenv("CODEV_DATA_DIR", "")
+    if override.strip() == "":
+        override = os.getenv("AGENTCLIENT_DATA_DIR", "")
     if override.strip() != "":
         return os.path.abspath(os.path.expanduser(override.strip()))
     home = os.path.expanduser("~")
-    return os.path.join(home, ".config", "agentclient")
+    return os.path.join(home, ".config", "codev")
 
 
-def _legacy_data_dir():
+def _legacy_data_dirs():
     roaming = os.getenv("APPDATA", "")
     if roaming.strip() == "":
         roaming = os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-    return os.path.join(roaming, "AgentClient")
+    home = os.path.expanduser("~")
+    return [os.path.join(roaming, "AgentClient"),
+            os.path.join(home, ".config", "agentclient")]
+
+
+def _legacy_data_dir():
+    return _legacy_data_dirs()[0]
 
 
 def _copy_missing_tree(source, target):
@@ -54,15 +62,19 @@ def _copy_missing_tree(source, target):
 
 
 def migrate_legacy_config():
-    """把旧版 %APPDATA%\\AgentClient 配置复制到 ~/.config/agentclient。"""
-    if os.getenv("AGENTCLIENT_DATA_DIR", "").strip() != "":
+    """把旧版 %APPDATA%\\AgentClient 与 ~/.config/agentclient 配置迁移到 ~/.config/codev。"""
+    if (os.getenv("CODEV_DATA_DIR", "").strip() != "" or
+            os.getenv("AGENTCLIENT_DATA_DIR", "").strip() != ""):
         return False
-    legacy = os.path.abspath(_legacy_data_dir())
     target = os.path.abspath(data_dir())
-    if legacy == target or not os.path.isdir(legacy):
-        return False
-    _copy_missing_tree(legacy, target)
-    return True
+    migrated = False
+    for legacy in _legacy_data_dirs():
+        legacy_path = os.path.abspath(legacy)
+        if legacy_path == target or not os.path.isdir(legacy_path):
+            continue
+        _copy_missing_tree(legacy_path, target)
+        migrated = True
+    return migrated
 
 
 def models_path():
@@ -72,7 +84,9 @@ def models_path():
 def opencode_candidates():
     home = os.path.expanduser("~")
     candidates = []
-    override = os.getenv("AGENTCLIENT_OPENCODE_CONFIG", "")
+    override = os.getenv("CODEV_OPENCODE_CONFIG", "")
+    if override.strip() == "":
+        override = os.getenv("AGENTCLIENT_OPENCODE_CONFIG", "")
     if override.strip() != "":
         candidates.append(os.path.abspath(os.path.expanduser(override.strip())))
     candidates.extend([

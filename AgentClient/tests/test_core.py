@@ -375,8 +375,8 @@ def message_row(role, text, timestamp="2026-12-26T10:01:00Z"):
 class PathOverrideTests(unittest.TestCase):
     def setUp(self):
         self._saved = {}
-        for key in ("AGENTCLIENT_CODEX_HOME", "AGENTCLIENT_TEMP_DIR",
-                    "AGENTCLIENT_DATA_DIR", "AGENTCLIENT_OPENCODE_CONFIG",
+        for key in ("CODEV_CODEX_HOME", "CODEV_TEMP_DIR",
+                    "CODEV_DATA_DIR", "CODEV_OPENCODE_CONFIG",
                     "LOCALAPPDATA", "APPDATA"):
             self._saved[key] = os.environ.get(key)
             os.environ.pop(key, None)
@@ -389,10 +389,10 @@ class PathOverrideTests(unittest.TestCase):
                 os.environ[key] = value
 
     def test_overrides(self):
-        os.environ["AGENTCLIENT_CODEX_HOME"] = "  C:/tmp/codex-home  "
-        os.environ["AGENTCLIENT_TEMP_DIR"] = "C:/tmp/ac-temp"
-        os.environ["AGENTCLIENT_DATA_DIR"] = "C:/tmp/ac-data"
-        os.environ["AGENTCLIENT_OPENCODE_CONFIG"] = "C:/tmp/oc.json"
+        os.environ["CODEV_CODEX_HOME"] = "  C:/tmp/codex-home  "
+        os.environ["CODEV_TEMP_DIR"] = "C:/tmp/ac-temp"
+        os.environ["CODEV_DATA_DIR"] = "C:/tmp/ac-data"
+        os.environ["CODEV_OPENCODE_CONFIG"] = "C:/tmp/oc.json"
         self.assertEqual(codex_data.default_codex_home(),
                          os.path.abspath("C:/tmp/codex-home"))
         self.assertEqual(codex_data.default_temp_dir(),
@@ -408,10 +408,10 @@ class PathOverrideTests(unittest.TestCase):
         os.environ["APPDATA"] = "C:/Users/x/AppData/Roaming"
         self.assertEqual(codex_data.default_temp_dir(),
                          os.path.join("C:/Users/x/AppData/Local", "Temp",
-                                      "AgentClient"))
+                                      "Codev"))
         self.assertEqual(model_store.data_dir(),
                          os.path.join(os.path.expanduser("~"), ".config",
-                                      "agentclient"))
+                                      "codev"))
 
 
 class SessionScanTests(unittest.TestCase):
@@ -836,7 +836,7 @@ class FileTreeTests(unittest.TestCase):
         self.assertFalse(model.apply_git(snapshot))
         def state(name):
             return model.git_kind(os.path.join(self.root, *name.split("/")))
-        self.assertEqual(state("alpha/beta/gamma"), "M")
+        self.assertEqual(state("alpha/beta/gamma"), "MIX")
         self.assertEqual(state("alpha/beta/gamma/two"), "A")
         self.assertEqual(state("alpha/beta/gamma/one/a.py"), "M")
         self.assertEqual(state("new/src/app.py"), "U")
@@ -859,7 +859,7 @@ class FileTreeTests(unittest.TestCase):
         model = codex_data.FileTreeModel(self.root)
         rows = [["A ", "x/a"], [" D", "x/b"], ["??", "y/a"], ["!!", "z/a"]]
         model.apply_git(codex_data.git_tree_state(self.root, rows))
-        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "M")
+        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "MIX")
         self.assertEqual(model.git_kind(os.path.join(self.root, "y")), "A")
         self.assertEqual(model.git_kind(os.path.join(self.root, "z")), "")
         for conflict in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]:
@@ -870,10 +870,31 @@ class FileTreeTests(unittest.TestCase):
         client.tree_busy = True
         client._apply_file_read_result(["tree", 1, None])
         self.assertTrue(client.tree_busy)
-        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "M")
+        self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "MIX")
         rows.append(["UU", "x/sub/conflict"])
         model.apply_git(codex_data.git_tree_state(self.root, rows))
         self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "!")
+
+    def test_unknown_extension_sniffs_content(self):
+        text_path = os.path.join(self.root, "notes.xyz")
+        write_text(text_path, "hello\n世界\n")
+        bin_path = os.path.join(self.root, "data.xyz")
+        with open(bin_path, "wb") as handle:
+            handle.write(bytes([0, 1, 2, 3, 4, 5, 0x5B, 0x7F]))
+        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client.file_generation = 0
+        client.file_view_modes = {}
+        client.file_model = type("M", (), {"git_kind": lambda self, p: ""})()
+        text_node = client._load_file_node(
+            {"path": text_path, "label": "notes.xyz"})
+        self.assertTrue(text_node["supported"])
+        bin_node = client._load_file_node(
+            {"path": bin_path, "label": "data.xyz"})
+        self.assertFalse(bin_node["supported"])
+        self.assertTrue(app_main._looks_like_text(b""))
+        self.assertTrue(app_main._looks_like_text("中文文本\n".encode("utf-8")))
+        self.assertFalse(app_main._looks_like_text(b"abc\x00def"))
+        self.assertFalse(app_main._looks_like_text(b"\x01\x02\x03\x04\x05"))
 
     def test_compact_and_expand(self):
         model = codex_data.FileTreeModel(self.root)
@@ -1538,10 +1559,10 @@ class ModelStoreTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="ac_model_")
         self._saved = {k: os.environ.get(k) for k in (
-            "AGENTCLIENT_DATA_DIR", "AGENTCLIENT_OPENCODE_CONFIG")}
-        os.environ["AGENTCLIENT_DATA_DIR"] = os.path.join(self.root, "data")
+            "CODEV_DATA_DIR", "CODEV_OPENCODE_CONFIG")}
+        os.environ["CODEV_DATA_DIR"] = os.path.join(self.root, "data")
         self.opencode_path = os.path.join(self.root, "opencode.json")
-        os.environ["AGENTCLIENT_OPENCODE_CONFIG"] = self.opencode_path
+        os.environ["CODEV_OPENCODE_CONFIG"] = self.opencode_path
 
     def tearDown(self):
         for key, value in self._saved.items():
@@ -1712,14 +1733,14 @@ class SourceControlTests(unittest.TestCase):
 class MainLogicTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="ac_theme_")
-        self._saved_data = os.environ.get("AGENTCLIENT_DATA_DIR")
-        os.environ["AGENTCLIENT_DATA_DIR"] = self.root
+        self._saved_data = os.environ.get("CODEV_DATA_DIR")
+        os.environ["CODEV_DATA_DIR"] = self.root
 
     def tearDown(self):
         if self._saved_data is None:
-            os.environ.pop("AGENTCLIENT_DATA_DIR", None)
+            os.environ.pop("CODEV_DATA_DIR", None)
         else:
-            os.environ["AGENTCLIENT_DATA_DIR"] = self._saved_data
+            os.environ["CODEV_DATA_DIR"] = self._saved_data
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_project_picker_cancel_and_add(self):
