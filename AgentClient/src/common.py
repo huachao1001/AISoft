@@ -124,6 +124,7 @@ NAV_INACTIVE_HOVER = "#282A2E"
 
 ICON_FILES = [
     "app_icon.png",
+    "nav_glow.png",
     "icon_file.svg",
     "icon_html.svg",
     "icon_folder.svg",

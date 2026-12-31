@@ -55,6 +55,7 @@ EXPECTED_ASSET_FILES = {
     "images/activity_right.svg",
     "images/agentclient.ico",
     "images/app_icon.png",
+    "images/nav_glow.png",
     "images/icon_file.svg",
     "images/icon_folder.svg",
     "images/icon_html.svg",
@@ -557,8 +558,8 @@ def check_assets_and_contract():
 
     pngs = sorted(name for name in actual
                   if name.startswith("images/") and name.endswith(".png"))
-    check(pngs == ["images/app_icon.png"],
-          "仅保留应用图标位图，功能图标全部为 SVG")
+    check(pngs == ["images/app_icon.png", "images/nav_glow.png"],
+          "仅保留应用图标与预合成柔光位图，功能图标全部为 SVG")
     svgs = sorted(name for name in actual if name.endswith(".svg"))
     check(len(svgs) >= 11 and all("<svg" in read_text(os.path.join(ASSETS, name))
                                   for name in svgs),
