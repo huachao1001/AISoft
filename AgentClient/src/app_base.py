@@ -164,10 +164,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.root.add(self.model_popup_view)
         self.svg_preview_view = ui.view()
         self.svg_preview_view.visible = False
+        self.svg_preview_view.enabled = False
         self.svg_preview_view.background = "transparent"
         self.svg_preview_view.border_width = 0
         self.svg_preview_view.on_paint = self.paint_svg_preview
-        self.svg_preview_view.on_click = self._close_svg_preview
         self.root.add(self.svg_preview_view)
         self.svg_preview_icon = None
         self.svg_preview_path = ""
@@ -673,10 +673,15 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         if self.nav_mode in ["files", "git"] and node is not None and not node["dir"]:
             state = _file_preview_state(node, self.file_mode, geo)
             view = state["view"]
-            ready = view != "prompt" and node.get(view) is not None
+            svg_photo = (_file_display(node) == "photo" and
+                         _file_ext(node.get("name", "")).lower() == "svg" and
+                         not node.get("deleted", False))
+            ready = svg_photo or (view != "prompt" and node.get(view) is not None)
         else:
             ready = False
+            state = None
         if not ready:
+            self._hide_svg_preview()
             self.code_editor.visible = False
             self.diff_view.visible = False
             self.md_view.visible = False
@@ -704,6 +709,17 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.code_editor.read_only = True
 
         display = _file_display(node)
+        if (display == "photo" and
+                _file_ext(node.get("name", "")).lower() == "svg" and
+                not node.get("deleted", False)):
+            self.diff_view.visible = False
+            self.md_view.visible = False
+            self.code_editor.visible = False
+            if audio_player is not None:
+                audio_player.visible = False
+            self._show_svg_preview(node["path"], geo, state)
+            return
+        self._hide_svg_preview()
         self.diff_view.visible = display == "diff"
         self.md_view.visible = display in ["preview", "split"]
         self.code_editor.visible = not self.diff_view.visible and not self.md_view.visible
@@ -761,7 +777,10 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             return
         if mode == "photo":
             if _file_ext(node.get("name", "")).lower() == "svg":
-                self._open_svg_preview(node["path"])
+                node["display"] = "photo"
+                self._sync_code_editor(width, height)
+                self.win.layout()
+                self.win.invalidate()
             else:
                 self._open_picture(node["path"].replace("\\", "/"))
             return
@@ -837,10 +856,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.model_popup_view.y = 0
         self.model_popup_view.width = _px(width)
         self.model_popup_view.height = _px(height)
-        self.svg_preview_view.x = 0
-        self.svg_preview_view.y = 0
-        self.svg_preview_view.width = _px(width)
-        self.svg_preview_view.height = _px(height)
 
         self._sync_chat_preview(width, height, False)
         self.picture_panel.width = _px(width)
@@ -1205,8 +1220,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
     def on_window_key(self, ev):
         if self.model_selector_open and ev[0] == "Escape":
             self._close_model_selector()
-        elif self.svg_preview_view.visible and ev[0] == "Escape":
-            self._close_svg_preview(ev)
         elif self.picture_panel.visible and ev[0] == "Escape":
             self.picture_panel.image = None
         elif self.project_menu.visible and ev[0] == "Escape":
