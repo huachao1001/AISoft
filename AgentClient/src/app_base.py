@@ -143,6 +143,16 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.audio_player.border_width = 0
         self.root.add(self.audio_player)
         self.scm = source_control.SourceControl(self, GIT_TREE_COLORS)
+        # SVG 预览嵌在编辑区内；提示层要压在它上面，避免黑色标题被图片遮挡。
+        self.svg_preview_view = ui.view()
+        self.svg_preview_view.visible = False
+        self.svg_preview_view.enabled = False
+        self.svg_preview_view.background = "transparent"
+        self.svg_preview_view.border_width = 0
+        self.svg_preview_view.on_paint = self.paint_svg_preview
+        self.root.add(self.svg_preview_view)
+        self.svg_preview_icon = None
+        self.svg_preview_path = ""
         # 最上层仅负责提示绘制，不拦截编辑器和分栏的鼠标事件。
         self.file_tip = ui.view()
         self.file_tip.visible = False
@@ -162,15 +172,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.model_popup_view.on_paint = self.paint_model_selector_popup
         self.model_popup_view.on_click = self.on_model_selector_popup_click
         self.root.add(self.model_popup_view)
-        self.svg_preview_view = ui.view()
-        self.svg_preview_view.visible = False
-        self.svg_preview_view.enabled = False
-        self.svg_preview_view.background = "transparent"
-        self.svg_preview_view.border_width = 0
-        self.svg_preview_view.on_paint = self.paint_svg_preview
-        self.root.add(self.svg_preview_view)
-        self.svg_preview_icon = None
-        self.svg_preview_path = ""
         self.project_menu = ui.load("layouts/project_menu")
         self.project_menu.on_click = self.close_project_menu
         self.project_popup = self.project_menu.find("projectPopup")
