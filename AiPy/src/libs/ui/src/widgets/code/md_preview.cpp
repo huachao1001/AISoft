@@ -4383,7 +4383,7 @@ void MarkdownPreview::dispatchMouseMove(int windowX, int windowY) {
         impl_->vTrackRect(), impl_->vThumbRect(), impl_->maxScrollPx(), ly - impl_->dragGrab));
     return;
   }
-  if (!impl_->selecting) return;
+  if (!impl_->selecting || !pressed) return;
   const std::size_t offset = impl_->hitTestOffset(lx, ly);
   if (offset != impl_->selCaret) {
     impl_->selCaret = offset;

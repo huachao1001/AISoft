@@ -416,8 +416,8 @@ bool DiffView::onCollapsedRow(int windowX, int windowY) const {
   if (index < 0 || index >= static_cast<int>(impl_->unifiedRows.size())) {
     return false;
   }
-  return impl_->unifiedRows[static_cast<std::size_t>(index)].kind == 3 ||
-         impl_->unifiedRows[static_cast<std::size_t>(index)].kind == 4;
+  // 只有折叠提示条本身拦截点击；上下空白占位行仍可起选。
+  return impl_->unifiedRows[static_cast<std::size_t>(index)].kind == 3;
 }
 
 bool DiffView::dispatchMouseDown(int windowX, int windowY) {
@@ -426,7 +426,7 @@ bool DiffView::dispatchMouseDown(int windowX, int windowY) {
 }
 
 bool DiffView::dispatchMouseUp(int windowX, int windowY) {
-  if (onCollapsedRow(windowX, windowY)) return true;
+  // 抬起事件必须交给编辑栏，否则拖选跨过折叠条松手会残留选中态。
   return CodeView::dispatchMouseUp(windowX, windowY);
 }
 

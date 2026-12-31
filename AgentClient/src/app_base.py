@@ -1493,14 +1493,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             if active.get(key) == self.nav_mode:
                 paint_nav_glow(p, self.icons.get("nav_glow.png", None),
                                item[1] + item[3] // 2,
-                               item[2] + item[4] // 2, 96)
+                               item[2] + item[4] // 2, 76)
             if self.hover == key and active.get(key) != self.nav_mode:
                 p.fill_round_rect(item[1] + 2, item[2] + 2, item[3] - 4,
                                   item[4] - 4, 10, HOVER_BG)
         if self.nav_mode == "model":
             sy = max(40, height - 56)
             paint_nav_glow(p, self.icons.get("nav_glow.png", None),
-                           30, sy + 24, 88)
+                           30, sy + 24, 68)
 
     def _paint_file_views(self, p, width):
         node = self.current_file

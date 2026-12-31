@@ -224,6 +224,8 @@ void Window::mouseDown(int windowX, int windowY, bool shift) {
 void Window::mouseUp(int windowX, int windowY) {
   if (!content_) return;
   content_->dispatchMouseUp(windowX, windowY);
+  // 兜底结束残留手势：即使抬起被上层控件截走，也不能让选区继续跟随鼠标。
+  content_->cancelGestures();
   invalidate();
 }
 

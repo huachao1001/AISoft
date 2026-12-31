@@ -2077,7 +2077,8 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
     const int lineY =
         top + displayRow(activeLine) * lineHeightPx - scrollValue;
     if (lineY + lineHeightPx > 0 && lineY < height) {
-      canvas.fillRect(Rect{0, lineY, width, lineY + lineHeightPx},
+      // 高亮从行号栏右侧开始，避免遮住/染色行号区域。
+      canvas.fillRect(Rect{gutterRight, lineY, width, lineY + lineHeightPx},
                       palette.activeLine);
     }
   }
@@ -2994,7 +2995,7 @@ void CodeEditor::dispatchMouseMove(int windowX, int windowY) {
     impl_->scrollXTo(impl_->scrollFromHThumb(lx - impl_->dragGrab));
     return;
   }
-  if (!impl_->selecting) return;
+  if (!impl_->selecting || !pressed) return;
   const std::size_t offset = impl_->hitTestOffset(lx, ly);
   if (offset != impl_->selectEnd) {
     impl_->selectEnd = offset;
