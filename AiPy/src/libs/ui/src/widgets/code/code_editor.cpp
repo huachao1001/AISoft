@@ -2073,7 +2073,8 @@ void CodeEditor::Impl::draw(Canvas& canvas) {
 
   // VS Code 风格：聚焦且没有文本选区时以极浅底色标出当前行。
   // 拖选文字时整行底色会和选区叠在一起，反而显得脏，选区期间不画。
-  if (!hasSelection && activeLine < static_cast<std::size_t>(totalLines)) {
+  if (owner->showActiveLine && !hasSelection &&
+      activeLine < static_cast<std::size_t>(totalLines)) {
     const int lineY =
         top + displayRow(activeLine) * lineHeightPx - scrollValue;
     if (lineY + lineHeightPx > 0 && lineY < height) {
@@ -2649,6 +2650,14 @@ bool CodeEditor::setProperty(const std::string& name, const Value& value) {
     }
     return true;
   }
+  if (name == "show_active_line") {
+    const bool next = value.toBool();
+    if (next != showActiveLine) {
+      showActiveLine = next;
+      invalidateSelf();
+    }
+    return true;
+  }
   if (name == "highlight_colors") {
     if (value.isNone()) {
       highlightColors = Value();
@@ -2744,6 +2753,7 @@ Value CodeEditor::getProperty(const std::string& name) const {
     return Value(showLineNumbers);
   }
   if (name == "highlight") return Value(highlight);
+  if (name == "show_active_line") return Value(showActiveLine);
   if (name == "highlight_colors") return highlightColors;
   if (name == "line_height") {
     return Value(static_cast<long long>(lineHeight));

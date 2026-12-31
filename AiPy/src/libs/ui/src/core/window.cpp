@@ -229,6 +229,11 @@ void Window::mouseUp(int windowX, int windowY) {
   invalidate();
 }
 
+void Window::rightClick(int windowX, int windowY) {
+  if (!content_) return;
+  content_->dispatchRightClick(windowX, windowY);
+}
+
 bool Window::doubleClick(int windowX, int windowY) {
   if (!content_) return false;
   gestureShift_ = false;

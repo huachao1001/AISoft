@@ -1506,6 +1506,8 @@ class AgentClientApp(AgentClientBase):
         content.find("cancel").on_click = self.cancel_project_drop
         content.find("confirm").on_click = self.confirm_project_drop
         dialog = ui.window("添加项目")
+        if self.app_icon is not None:
+            dialog.icon = self.app_icon
         dialog.owner = self.win
         dialog.width = 520
         dialog.height = button_y + 52

@@ -133,6 +133,9 @@ EXPECTED_ASSET_FILES = {
     "layouts/project_confirm.xml",
     "layouts/project_menu.xml",
     "layouts/project_row.xml",
+    "layouts/tree_context_menu.xml",
+    "layouts/rename_dialog.xml",
+    "layouts/delete_confirm.xml",
 }
 
 PRIMARY = (46, 124, 246)

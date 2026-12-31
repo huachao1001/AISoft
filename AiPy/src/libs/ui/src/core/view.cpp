@@ -634,6 +634,19 @@ bool View::dispatchMouseUp(int windowX, int windowY) {
   return consumed;
 }
 
+bool View::dispatchRightClick(int windowX, int windowY) {
+  if (!visible || !enabled) return false;
+  if (!absoluteBounds().contains(windowX, windowY)) return false;
+  for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    if ((*it)->dispatchRightClick(windowX, windowY)) return true;
+  }
+  if (onRightClick) {
+    onRightClick(pointEvent(windowX, windowY));
+    return true;
+  }
+  return false;
+}
+
 bool View::dispatchDoubleClick(int windowX, int windowY) {
   if (!visible || !enabled) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;

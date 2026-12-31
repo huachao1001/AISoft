@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="#FFFFFF">
+  <TextView x="20" y="16" width="380" height="28" text="重命名" textSize="15" bold="true" foreground="#19191A"/>
+  <Input id="renameInput" x="20" y="52" width="380" height="34" min_height="0" font_size="13"
+         pad_x="8" border_radius="6" background="#FFFFFF" border_color="#D0D4DB" border_width="1"/>
+  <Button id="cancel" x="208" y="120" width="88" height="32" style="flat" text="取消" font_size="13"
+          foreground="#34363A" background="#EDEEF0" hover_background="#E1E3E7" border_width="0" border_radius="6"/>
+  <Button id="confirm" x="306" y="120" width="94" height="32" style="flat" text="确定" font_size="13"
+          foreground="#FFFFFF" background="#2E7CF6" hover_background="#2468D8" border_width="0" border_radius="6"/>
+</FrameLayout>

@@ -283,6 +283,12 @@ class SourceControl:
             else:
                 self.refresh(None)
 
+    def notify_external_change(self):
+        # 文件树重命名/删除后清空快照，确保下次状态查询一定重新渲染。
+        self.snapshot = ""
+        if self.panel.visible:
+            self.refresh(None)
+
     def render(self, name):
         want_cached = self.selected_cached
         self.rows = self.staged + self.work
@@ -600,6 +606,8 @@ class SourceControl:
         self.content.find("confirm").text = caption
         self.content.find("confirm").on_click = self.confirm
         window = ui.window("源代码管理")
+        if self.host.app_icon is not None:
+            window.icon = self.host.app_icon
         window.owner = self.host.win
         window.width = 548
         window.height = 320

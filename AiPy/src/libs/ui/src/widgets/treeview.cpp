@@ -234,6 +234,8 @@ void TreeView::collapseAll() {
   invalidate();
 }
 
+void TreeView::toggleItem(int index) { toggleRow(index); }
+
 void TreeView::toggleRow(int index) {
   if (!hasChildren(index)) return;
   setExpanded(index, !isExpanded(index));

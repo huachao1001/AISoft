@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="#FFFFFF">
+  <TextView id="question" x="20" y="18" width="380" height="28" text="确认删除？" textSize="15" bold="true" foreground="#19191A"/>
+  <TextView id="target" x="20" y="50" width="380" height="40" textSize="12" foreground="#6B7280" ellipsis="true"/>
+  <Button id="cancel" x="208" y="120" width="88" height="32" style="flat" text="取消" font_size="13"
+          foreground="#34363A" background="#EDEEF0" hover_background="#E1E3E7" border_width="0" border_radius="6"/>
+  <Button id="confirm" x="306" y="120" width="94" height="32" style="flat" text="删除" font_size="13"
+          foreground="#FFFFFF" background="#D00023" hover_background="#B8001E" border_width="0" border_radius="6"/>
+</FrameLayout>

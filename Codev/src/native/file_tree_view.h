@@ -16,6 +16,7 @@ class FileTreeView final : public aipy::ui::TreeView {
   void setStatuses(const aipy::Value& value);
   bool setProperty(const std::string& name, const aipy::Value& value) override;
   aipy::Value getProperty(const std::string& name) const override;
+  bool dispatchRightClick(int windowX, int windowY) override;
 
  protected:
   aipy::ui::ViewPtr createRowView(int index) override;

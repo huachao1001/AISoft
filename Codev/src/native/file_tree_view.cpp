@@ -365,4 +365,24 @@ void FileTreeView::bindRowView(const ViewPtr& view, int index, const Value& item
                  iconFor(label, dir), fontSize);
 }
 
+bool FileTreeView::dispatchRightClick(int windowX, int windowY) {
+  if (!visible || !enabled) return false;
+  if (!absoluteBounds().contains(windowX, windowY)) return false;
+  const int row = rowAt(windowX, windowY);
+  if (row < 0) return false;
+  const int dataIndex = itemIndexOfRow(row);
+  if (dataIndex < 0) return false;
+  selected = dataIndex;
+  invalidate();
+  if (onRightClick) {
+    Value::List event;
+    event.push_back(Value(static_cast<long long>(dataIndex)));
+    event.push_back(Value(static_cast<long long>(windowX)));
+    event.push_back(Value(static_cast<long long>(windowY)));
+    onRightClick(Value::list(std::move(event)));
+    return true;
+  }
+  return false;
+}
+
 }  // namespace agentclient

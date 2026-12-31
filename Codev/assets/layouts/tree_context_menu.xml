@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="transparent" visible="false">
+  <FrameLayout id="treeContextPopup" x="100" y="100" width="188" height="128"
+               background="#FFFFFF" border_color="#D5D7DB" border_width="1" border_radius="8">
+    <Button id="ctxOpen" x="4" y="4" width="180" height="30" min_width="0" style="flat"
+            text="打开" font_size="12" foreground="#1F2937" background="transparent"
+            hover_background="#E7F0FF" border_width="0" border_radius="5"
+            padding_left="12" text_align="left"/>
+    <Button id="ctxReveal" x="4" y="34" width="180" height="30" min_width="0" style="flat"
+            text="在资源管理器中打开" font_size="12" foreground="#1F2937" background="transparent"
+            hover_background="#E7F0FF" border_width="0" border_radius="5"
+            padding_left="12" text_align="left"/>
+    <Button id="ctxRename" x="4" y="64" width="180" height="30" min_width="0" style="flat"
+            text="重命名" font_size="12" foreground="#1F2937" background="transparent"
+            hover_background="#E7F0FF" border_width="0" border_radius="5"
+            padding_left="12" text_align="left"/>
+    <Button id="ctxDelete" x="4" y="94" width="180" height="30" min_width="0" style="flat"
+            text="删除" font_size="12" foreground="#B42318" background="transparent"
+            hover_background="#FDECEA" border_width="0" border_radius="5"
+            padding_left="12" text_align="left"/>
+  </FrameLayout>
+</FrameLayout>

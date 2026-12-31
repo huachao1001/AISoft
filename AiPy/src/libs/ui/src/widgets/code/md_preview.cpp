@@ -1810,6 +1810,8 @@ struct MarkdownPreview::Impl {
     std::string family;
     std::vector<Span> spans;
     std::size_t docStart = 0;
+    // 行首列表标记（如 "• "、"1. "）不可选中，选择与命中测试从这里开始。
+    std::size_t selectableStart = 0;
     int linkPadX = 0;
     // 两端对齐行：按块定位绘制，xMap 给选区/命中测试提供字节到行内 x 的映射。
     bool justified = false;
@@ -3474,6 +3476,31 @@ struct MarkdownPreview::Impl {
       std::string body;
       if (parseListItem(raw, &depth, &marker, &body)) {
         flushParagraph();
+        // 合并缩进的列表续行，避免续行被当成普通段落对齐到列表符号上。
+        int nextLine = i + 1;
+        std::string itemBody = body;
+        while (nextLine < n) {
+          const std::string& follow = src[static_cast<std::size_t>(nextLine)];
+          const std::string followTrim = trim(follow);
+          if (followTrim.empty()) break;
+          if (follow[0] != ' ' && follow[0] != '\t') break;
+          int followDepth = 0;
+          std::string followMarker;
+          std::string followBody;
+          if (parseListItem(follow, &followDepth, &followMarker, &followBody)) break;
+          if (isRule(follow) || isQuote(follow) || isTableSep(follow) ||
+              startsAt(followTrim, "```", 0) || followTrim[0] == '#') {
+            break;
+          }
+          if (!itemBody.empty()) {
+            const int left = utf8Decode(
+                itemBody, utf8Prev(itemBody, itemBody.size()), nullptr);
+            const int right = utf8Decode(followTrim, 0, nullptr);
+            if (!isCjkCp(left) || !isCjkCp(right)) itemBody.push_back(' ');
+          }
+          itemBody += followTrim;
+          ++nextLine;
+        }
         const int listX =
             x + px(style.listIndent) + depth * px(style.listDepthIndent);
         const bool taskUnchecked = marker == "[ ]";
@@ -3494,8 +3521,7 @@ struct MarkdownPreview::Impl {
           tm.box = Rect{listX, boxTop, listX + boxSize, boxTop + boxSize};
           tm.checked = taskChecked;
           taskMarkers.push_back(tm);
-          styled = parseInline(inlineContext, body, style.body, style.bodyBold, style,
-                               style.bodyItalic, style.fontFamily);
+          styled = parseInline(inlineContext, itemBody, style.body, style.bodyBold, style, style.bodyItalic, style.fontFamily);
           firstW = maxW - (textX - x);
           contW = firstW;
         } else {
@@ -3506,7 +3532,7 @@ struct MarkdownPreview::Impl {
           textX = listX + prefixW;
           if (textX > x + maxW - px(40)) textX = x + maxW - px(40);
           const StyledText parsed = parseInline(
-              inlineContext, body, style.body, style.bodyBold, style, style.bodyItalic,
+              inlineContext, itemBody, style.body, style.bodyBold, style, style.bodyItalic,
               style.fontFamily);
           styled.text = prefix + parsed.text;
           Span prefixSpan;
@@ -3525,12 +3551,16 @@ struct MarkdownPreview::Impl {
           }
           contW = maxW - (textX - x);
         }
+        const std::size_t firstLine = lines.size();
         y = addRuns(styled, isTask ? textX : listX, y, firstW, textX, contW,
                     bodyFont, bodyH, style.body, style.bodyBold, true,
                     style.bodyItalic, style.fontFamily);
+        if (!isTask && lines.size() > firstLine) {
+          lines[firstLine].selectableStart = (marker + " ").size();
+        }
         y += px(style.listGap);
         prevBlank = false;
-        ++i;
+        i = nextLine;
         continue;
       }
 
@@ -3792,7 +3822,8 @@ struct MarkdownPreview::Impl {
       }
     }
     const Line& line = lines[best];
-    const std::size_t local = byteAtX(line, lx - line.x);
+    std::size_t local = byteAtX(line, lx - line.x);
+    if (local < line.selectableStart) local = line.selectableStart;
     return line.docStart + local;
   }
 
@@ -3951,12 +3982,15 @@ struct MarkdownPreview::Impl {
       // 选区覆盖行内底色，文字仍在选区上方。
       if (hasSel && selEnd > line.docStart &&
           selBegin < line.docStart + line.text.size()) {
-        const std::size_t a = std::max(selBegin, line.docStart) - line.docStart;
+        std::size_t a = std::max(selBegin, line.docStart) - line.docStart;
         const std::size_t b = std::min(selEnd - line.docStart, line.text.size());
-        const int x1 = line.x + xAtByte(line, a);
-        const int x2 = line.x + xAtByte(line, b);
-        if (x2 > x1) {
-          canvas.fillRect(Rect{x1, top, x2, top + line.height}, selColor);
+        if (a < line.selectableStart) a = line.selectableStart;
+        if (b > a) {
+          const int x1 = line.x + xAtByte(line, a);
+          const int x2 = line.x + xAtByte(line, b);
+          if (x2 > x1) {
+            canvas.fillRect(Rect{x1, top, x2, top + line.height}, selColor);
+          }
         }
       }
       auto drawPiece = [&](const Span& span, std::size_t a, std::size_t b,
@@ -4558,6 +4592,14 @@ std::string MarkdownPreview::selectedText() const {
   if (!impl_->selectionRange(&a, &b)) return std::string();
   if (b > impl_->plainText.size()) b = impl_->plainText.size();
   if (a > b) a = b;
+  // 从列表正文起点开始选择时，复制内容带上列表符号（与 Word 行为一致）。
+  for (const auto& line : impl_->lines) {
+    if (line.selectableStart > 0 && b > a &&
+        a == line.docStart + line.selectableStart) {
+      a = line.docStart;
+      break;
+    }
+  }
   return impl_->plainText.substr(a, b - a);
 }
 

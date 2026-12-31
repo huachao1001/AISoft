@@ -762,6 +762,7 @@ class View : public std::enable_shared_from_this<View> {
   // `dispatchMouseDown` 数次数：双击的判据（时间 + 距离）是系统的专业，
   // 自己数会在不同 DPI 与鼠标速度下与系统不一致。
   virtual bool dispatchDoubleClick(int windowX, int windowY);
+  virtual bool dispatchRightClick(int windowX, int windowY);
   // 本视图是否处于「按下、等移动过阈值才开始拖出」的状态。
   //
   // 窗口层在指针移出客户区时仍要把这次 move 送进来：用户快速一甩把文件拖出
@@ -1016,6 +1017,7 @@ class View : public std::enable_shared_from_this<View> {
   // 交出去。早先只有 `dispatchDoubleClick` 这个 C++ 入口、脚本层没有对应
   // 属性，于是「双击在整图与原大之间切换」只能写成 C++ 控件。
   Handler onDoubleClick;
+  Handler onRightClick;
   // 自定义绘制：参数是 Painter
   Handler onPaint;
 
@@ -2672,6 +2674,7 @@ class TreeView : public RecyclerView {
   bool isExpanded(int index) const;
   void expandAll();
   void collapseAll();
+  void toggleItem(int index);
 
  protected:
   // ── 覆写 ListView 的行数据入口 ──
@@ -3196,6 +3199,7 @@ class CodeEditor : public CodePane {
   bool readOnly = false;
   bool showLineNumbers = true;
   bool highlight = true;
+  bool showActiveLine = true;
   // 0 表示按字体自然行高自动计算（行与行贴合、无额外间隙）。
   int lineHeight = 0;
   int tabSize = 4;
@@ -3618,6 +3622,7 @@ class Window : public std::enable_shared_from_this<Window> {
   bool hasArmedDrag() const;
   void mouseDown(int windowX, int windowY, bool shift = false);
   void mouseUp(int windowX, int windowY);
+  void rightClick(int windowX, int windowY);
   void mouseMove(int windowX, int windowY);
   bool doubleClick(int windowX, int windowY);
   // 指针离开窗口：有跨窗口手势时只清悬停、保留手势；否则结束悬停与手势。

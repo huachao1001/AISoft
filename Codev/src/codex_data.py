@@ -1006,6 +1006,19 @@ class FileTreeModel:
             parent = upper
         return ""
 
+    def refresh_disk(self):
+        """重新扫描磁盘并保留已展开目录，不重置 Git 状态。"""
+        self.scanned = {}
+        self.rows = self._build_children(self.root, 0)
+        index = 0
+        while index < len(self.rows):
+            node = self.rows[index]
+            if node["dir"] and self.loaded.get(node["path"], False):
+                children = self._build_children(node["path"], node["depth"] + 1)
+                self.rows[index + 1:index + 1] = children
+            index += 1
+        self._sync()
+
     def apply_git(self, snapshot, include_missing=True):
         if (self.git_states == snapshot[0] and self.git_inherited == snapshot[1]
                 and self.git_missing == snapshot[2]):

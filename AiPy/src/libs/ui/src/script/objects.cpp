@@ -183,6 +183,8 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     view->onWheel = handler;
   } else if (name == "on_double_click") {
     view->onDoubleClick = handler;
+  } else if (name == "on_right_click") {
+    view->onRightClick = handler;
   } else if (name == "on_paint") {
     view->onPaint = handler;
   } else if (name == "on_change") {
@@ -826,6 +828,7 @@ const PropertyEntry kViewProperties[] = {
     AIPY_UI_HANDLER_PROP("on_key"),
     AIPY_UI_HANDLER_PROP("on_wheel"),
     AIPY_UI_HANDLER_PROP("on_double_click"),
+    AIPY_UI_HANDLER_PROP("on_right_click"),
     AIPY_UI_HANDLER_PROP("on_paint"),
     // 值变化 / 选择 / 打开 / 文本编辑。放在同一张表里是因为它们都走
     // `setViewHandler` 的类型分派——控件类型不对就在那里返回 false，
@@ -1044,6 +1047,13 @@ Value listRowBound(const Value& self, const Value* args, int count) {
 // 树的 `selected` 与 `items` 用下标，而 `row_view` / `row_bound` 用可见行号，
 // 折叠时两者不同。脚本要「看第 row 个可见行绑的是哪条数据」时必须能做这个
 // 换算——否则只能自己去重算一遍折叠，而那正是库该负责的事。
+Value treeToggle(const Value& self, const Value* args, int count) {
+  auto* tree = dynamic_cast<TreeView*>(viewOf(self).get());
+  if (tree == nullptr || count < 1) return Value(false);
+  tree->toggleItem(static_cast<int>(args[0].toInt()));
+  return Value(true);
+}
+
 Value treeItemOfRow(const Value& self, const Value* args, int count) {
   auto* tree = dynamic_cast<TreeView*>(viewOf(self).get());
   if (tree == nullptr || count < 1) return Value(-1LL);
@@ -1277,6 +1287,7 @@ const MethodEntry kViewMethods[] = {
     {"row_bound", &listRowBound},
     // 树专属：可见行号 → items 下标（`selected` 用的是后者）。
     {"item_of_row", &treeItemOfRow},
+    {"toggle", &treeToggle},
     // 输入框专属。挂在 View 上而不是另建一张表：脚本拿到的都是同一个 View
     // 句柄，类型不对时返回 False（与属性表的做法一致——属性表也只有一份）。
     {"select_all", &inputSelectAll},

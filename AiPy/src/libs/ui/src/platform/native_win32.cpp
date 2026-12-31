@@ -1455,6 +1455,13 @@ LRESULT CALLBACK windowProc(HWND handle, UINT message, WPARAM wparam,
       if (state != nullptr && window != nullptr) window->mouseLeave();
       return 0;
 
+    case WM_RBUTTONUP: {
+      window->rightClick(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      if (state->destroying || state->destroyed) return 0;
+      repaint(handle, state);
+      return 0;
+    }
+
     case WM_CHAR: {
       // wparam 已是 UTF-16 码元；转成 UTF-8 交给脚本。代理对（emoji）会分两次
       // 到达，这里按单个码元转——拼起来是调用方的事。

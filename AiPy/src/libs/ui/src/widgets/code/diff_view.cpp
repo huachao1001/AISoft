@@ -265,6 +265,8 @@ struct DiffView::Impl {
       editors[i]->setProperty("pad_x", Value(static_cast<long long>(
                                           owner->unified ? 54 : 12)));
       editors[i]->setProperty("highlight", Value(owner->highlight));
+      // 差异视图已有红绿行底色，点击时不再叠加灰色当前行高亮。
+      editors[i]->setProperty("show_active_line", Value(false));
       editors[i]->setProperty("highlight_colors", owner->highlightColors);
       editors[i]->setProperty("read_only", Value(true));
     }

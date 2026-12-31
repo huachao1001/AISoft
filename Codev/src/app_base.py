@@ -26,10 +26,11 @@ from src.chat_render import _has_activity, _activity_icon, _activity_header, _tr
 from src.audio_waveform import _waveform_worker
 from src.extras import _AgentClientExtras
 from src.preview_ui import _PreviewExtras
+from src.tree_actions import _TreeActionExtras
 from src.ui_shared import paint_nav_glow
 
 
-class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
+class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, _TreeActionExtras):
     def __init__(self):
         self.win = ui.window("Codev")
         self.win.width = _px(WINDOW_W)
@@ -42,9 +43,12 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.win.system_frame = False
         self.win.transparent = True
 
-        app_icon = ui.icon("images/app_icon.png")
+        app_icon = ui.icon("images/codev.ico")
+        if app_icon is None:
+            app_icon = ui.icon("images/app_icon.png")
         if app_icon is not None:
             self.win.icon = app_icon
+        self.app_icon = app_icon
 
         self.icons = {}
         for name in ICON_FILES:
@@ -194,6 +198,18 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.project_list.on_select = self.on_project_select
         self.project_list.on_activate = self.on_project_select
         self.root.add(self.project_menu)
+        self.tree_menu = ui.load("layouts/tree_context_menu")
+        self.tree_menu.on_click = self.close_tree_menu
+        self.tree_menu_target = -1
+        self.tree_menu.find("ctxOpen").on_click = self.on_tree_menu_open
+        self.tree_menu.find("ctxReveal").on_click = self.on_tree_menu_reveal
+        self.tree_menu.find("ctxRename").on_click = self.on_tree_menu_rename
+        self.tree_menu.find("ctxDelete").on_click = self.on_tree_menu_delete
+        self.root.add(self.tree_menu)
+        self.tree_dialog = None
+        self.tree_dialog_action = ""
+        self.tree_dialog_target = ""
+        self.tree_dialog_input = None
         self.picture_panel = agentui.picture_panel(self.chat_preview)
         self.picture_panel.y = _px(32)
         self.root.add(self.picture_panel)
@@ -333,6 +349,7 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
 
         self.file_tree.on_select = self.on_file_tree_select
         self.file_tree.on_expand = self.on_file_tree_expand
+        self.file_tree.on_right_click = self.on_tree_right_click
         self.file_tree.dir_suffix = "/"
         # 点击目录行即选中并折叠/展开；点击箭头只折叠/展开，符合资源管理器习惯。
         self.file_tree.toggle_on_press = True
@@ -1381,6 +1398,8 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             self.picture_panel.image = None
         elif self.project_menu.visible and ev[0] == "Escape":
             self.close_project_menu(ev)
+        elif self.tree_menu.visible and ev[0] == "Escape":
+            self.close_tree_menu(ev)
         elif (ev[0] == "Ctrl+V" and self.nav_mode == "chat" and
               self.composer_input.focused):
             folder = os.path.join(self.temp_root, "pasted")
