@@ -188,6 +188,22 @@ def _char_width(ch, size):
         return size * 0.64
     return size * 0.56
 
+def _fit_text_px(text, size, max_width):
+    """按估算像素宽度截断文本并追加省略号。"""
+    value = str(text)
+    if max_width <= 0:
+        return ""
+    if _text_width(value, size) <= max_width:
+        return value
+    suffix = "..."
+    limit = max_width - _text_width(suffix, size)
+    out = ""
+    for ch in value:
+        if _text_width(out + ch, size) > limit:
+            break
+        out = out + ch
+    return out + suffix
+
 def _text_width(text, size):
     total = 0.0
     for ch in text:

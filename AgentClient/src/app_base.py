@@ -77,10 +77,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         self.composer_input = self.root.find("composerInput")
         self.title_bar = self.root.find("titleBar")
         self.title_logo = self.root.find("titleLogo")
-        self.title_file_menu = self.root.find("titleFileMenu")
-        self.title_edit_menu = self.root.find("titleEditMenu")
-        self.title_view_menu = self.root.find("titleViewMenu")
-        self.title_help_menu = self.root.find("titleHelpMenu")
         self.title_min = self.root.find("titleMin")
         self.title_max = self.root.find("titleMax")
         self.title_close = self.root.find("titleClose")
@@ -622,15 +618,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
             self.title_logo.y = _px(6)
             self.title_logo.width = _px(20)
             self.title_logo.height = _px(20)
-        for control, x, w in (
-                (self.title_file_menu, 46, 44), (self.title_edit_menu, 90, 44),
-                (self.title_view_menu, 134, 44), (self.title_help_menu, 178, 44)):
-            if control is None:
-                continue
-            control.x = _px(x)
-            control.y = 0
-            control.width = _px(w)
-            control.height = _px(32)
         for control, w in ((self.title_min, 44), (self.title_max, 44),
                            (self.title_close, 46)):
             control.y = 0
@@ -1436,6 +1423,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras):
         height = p.height()
         if width < 140 or height < 220:
             return
+        project_name = str(self.project.get("name", ""))
+        project_path = str(self.project.get("path", ""))
+        title_text = project_name + " — " + project_path
+        title_right = width - 134 - 14
+        title_w = max(0, title_right - 46)
+        if title_w > 0:
+            p.text(_fit_text_px(title_text, 13, title_w), 46, 0, title_w, 32,
+                   13, "#34363A", "left")
         self.paint_shell(p, width, height)
         self.paint_nav(p, width, height)
         self.paint_header(p, width, height)

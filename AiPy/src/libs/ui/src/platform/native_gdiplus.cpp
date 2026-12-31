@@ -1718,7 +1718,8 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
         Gdiplus::Graphics graphics(alpha);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        // 透明层做 alpha 合成，ClearType 的亚像素彩边会变成明显颗粒感，改用灰度抗锯齿。
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
         if (dirty.isEmpty()) {
           graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
         } else {
