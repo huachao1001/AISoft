@@ -38,7 +38,7 @@ class _PreviewExtras:
         width = p.width()
         height = p.height()
         p.fill_rect(0, 0, width, height, "#FFFFFF")
-        side = min(width - 64, height - 64)
+        side = min(width - 160, height - 160, 360)
         if side < 80:
             side = 80
         left = (width - side) // 2
