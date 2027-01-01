@@ -317,7 +317,11 @@ void TreeView::bindRowView(const ViewPtr& view, int index, const Value& item) {
 // 「不齐」的地方。
 
 // 箭头那一格占多宽（设计值）：箭头本身 + 它与图标的间隙。
-int TreeView::chevronSlot() const { return fontSize + kChevronGap; }
+int TreeView::chevronSide() const {
+  return chevronSize > 0 ? chevronSize : fontSize;
+}
+
+int TreeView::chevronSlot() const { return chevronSide() + kChevronGap; }
 
 // 一行里内容（箭头 / 图标）起点的横向偏移（设计值）。
 int TreeView::rowLead(int visibleIndex) const {
@@ -352,7 +356,7 @@ Rect TreeView::chevronRect(int visibleIndex) const {
   if (!hasChildren(index)) return Rect{};
   const Rect row = rowRect(visibleIndex);
   const int depth = depthOf(index);
-  const int side = scale(fontSize);
+  const int side = scale(chevronSide());
   // 箭头贴在这一级缩进区的左端，紧随其后的才是图标——与 `rowLead` 里
   // 「缩进 + 箭头格」的顺序一致。文件行空着同一个格子，所以同层的目录与
   // 文件图标对齐。
@@ -406,8 +410,8 @@ void TreeView::drawSelf(Canvas& canvas) {
   const int rowPixels = scale(rowHeight);
   if (rowPixels <= 0) return;
 
-  const int chevronSide = scale(fontSize);
-  const int iconSide = iconSize > 0 ? scale(iconSize) : chevronSide;
+  const int chevronSidePixels = scale(chevronSide());
+  const int iconSide = iconSize > 0 ? scale(iconSize) : chevronSidePixels;
   // 行图标是「整棵树共用一个」：数据里没有「每行一个图标」这一层。
   const Color iconInk = icon != nullptr ? t.iconMuted : t.textMuted;
 
@@ -423,11 +427,35 @@ void TreeView::drawSelf(Canvas& canvas) {
     const int centerY = box.top + box.height() / 2;
 
     if (hasChildren(index)) {
-      // 折叠箭头：只有有孩子的行才画。图标取自系统图标字体（与 AiUI 一样），
-      // 字体缺失时 `drawGlyph` 的兜底几何会接手。
-      const int code = isExpanded(index) ? 0xE70D : 0xE76C;  // chevron-down / right
       const Rect chevron = chevronRect(row);
-      if (!canvas.drawGlyph(code, chevron, t.textMuted)) {
+      bool drawn = false;
+      if (vectorChevrons) {
+        // VS Code 同款 16px 网格折线箭头：只画一根 1.5px 抗锯齿线，
+        // 比把系统图标字体的墨迹硬缩到 13px 更干净、也不会受字体缺失影响。
+        const float unit = static_cast<float>(chevronSidePixels) / 16.0f;
+        const float thickness =
+            std::max(1.0f, static_cast<float>(scale(15)) / 10.0f);
+        Path arrow;
+        if (isExpanded(index)) {
+          arrow.moveTo(3.2f, 5.6f);
+          arrow.lineTo(8.0f, 10.4f);
+          arrow.lineTo(12.8f, 5.6f);
+        } else {
+          arrow.moveTo(5.6f, 3.2f);
+          arrow.lineTo(10.4f, 8.0f);
+          arrow.lineTo(5.6f, 12.8f);
+        }
+        canvas.strokePathF(arrow.scaled(unit, static_cast<float>(chevron.left),
+                                        static_cast<float>(chevron.top)),
+                           thickness, t.textMuted);
+        drawn = true;
+      } else {
+        // 折叠箭头：只有有孩子的行才画。图标取自系统图标字体（与 AiUI 一样），
+        // 字体缺失时 `drawGlyph` 的兜底几何会接手。
+        const int code = isExpanded(index) ? 0xE70D : 0xE76C;  // chevron-down / right
+        drawn = canvas.drawGlyph(code, chevron, t.textMuted);
+      }
+      if (!drawn) {
         // 后端画不了这个码点：画一个实心三角形，至少能看出「这里能展开」。
         Path arrow;
         if (isExpanded(index)) {
@@ -440,7 +468,7 @@ void TreeView::drawSelf(Canvas& canvas) {
           arrow.lineTo(0.0f, 2.0f);
         }
         arrow.close();
-        canvas.fillPath(arrow.scaled(static_cast<float>(chevronSide) / 2.0f,
+        canvas.fillPath(arrow.scaled(static_cast<float>(chevronSidePixels) / 2.0f,
                                      static_cast<float>(chevron.left),
                                      static_cast<float>(centerY)),
                         t.textMuted);
@@ -723,6 +751,17 @@ bool TreeView::setProperty(const std::string& name, const Value& value) {
     notifyDataSetChanged();
     return true;
   }
+  if (name == "chevron_size") {
+    chevronSize = std::max(0, static_cast<int>(value.toInt()));
+    contentWidthCache_ = -1;
+    notifyDataSetChanged();
+    return true;
+  }
+  if (name == "vector_chevrons") {
+    vectorChevrons = value.toBool();
+    invalidate();
+    return true;
+  }
   return RecyclerView::setProperty(name, value);
 }
 
@@ -735,6 +774,8 @@ Value TreeView::getProperty(const std::string& name) const {
   if (name == "expanded") return Value(!visible_.empty() && visible_.size() == items.size());
   if (name == "indent") return Value(static_cast<long long>(indent));
   if (name == "pad_x") return Value(static_cast<long long>(treePadX));
+  if (name == "chevron_size") return Value(static_cast<long long>(chevronSize));
+  if (name == "vector_chevrons") return Value(vectorChevrons);
   if (name == "dir_suffix") return Value(dirSuffix);
   // 可见行数：折叠之后它变小，这是「折叠真的生效」唯一的脚本可见证据。
   if (name == "visible_count") {

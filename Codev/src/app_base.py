@@ -63,11 +63,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.file_tree.background = "transparent"
         self.file_tree.border_width = 0
         self.file_tree.min_height = 0
-        self.file_tree.row_height = _px(26)
+        self.file_tree.row_height = _px(22)
         self.file_tree.row_gap = 0
-        self.file_tree.pad_x = _px(8)
-        self.file_tree.indent = _px(6)
-        self.file_tree.font_size = _px(12)
+        self.file_tree.pad_x = _px(2)
+        self.file_tree.indent = _px(8)
+        self.file_tree.font_size = _px(13)
+        self.file_tree.font_family = "Segoe UI"
+        self.file_tree.chevron_size = _px(16)
+        self.file_tree.vector_chevrons = True
         self.file_tree.dir_suffix = "/"
         self.file_tree.toggle_on_press = True
         self.file_tree.visible = False
@@ -578,11 +581,14 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.file_tree.x = _px(60)
         self.file_tree.y = _px(80)
         self.file_tree.width = _px(self._sidebar_value())
-        self.file_tree.row_height = _px(26)
+        self.file_tree.row_height = _px(22)
         self.file_tree.row_gap = 0
-        self.file_tree.pad_x = _px(8)
-        self.file_tree.indent = _px(6)
-        self.file_tree.font_size = _px(12)
+        self.file_tree.pad_x = _px(2)
+        self.file_tree.indent = _px(8)
+        self.file_tree.font_size = _px(13)
+        self.file_tree.font_family = "Segoe UI"
+        self.file_tree.chevron_size = _px(16)
+        self.file_tree.vector_chevrons = True
 
         self.project_switch.x = _px(182)
         self.project_switch.y = _px(40)
@@ -1618,14 +1624,6 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         list_w = self._sidebar_value()
         p.fill_round_rect(60, 32, list_w, panel_h, 8, LIST_BG)
         p.fill_rect(68, 32, list_w - 8, panel_h, LIST_BG)
-
-        strip_top = bottom - 17
-        if strip_top > 80:
-            strip_start = strip_top - 8
-            strip_h = bottom - strip_start
-            p.fill_round_rect(60, strip_start, list_w, strip_h, 8, CARD_BG)
-            p.fill_rect(68, strip_start, list_w - 8, strip_h, CARD_BG)
-            p.fill_rect(60, strip_start, list_w, 8, LIST_BG)
 
         p.fill_rect(self._splitter_x(), 32, 1, panel_h, DIVIDER)
         if self.hover == "splitter" or self.splitter_drag:

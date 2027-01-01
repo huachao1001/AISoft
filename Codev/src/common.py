@@ -138,6 +138,8 @@ ICON_FILES = [
     "nav_git.svg",
     "nav_git_fill.svg",
     "icon_refresh.svg",
+    "activity_down.svg",
+    "activity_right.svg",
     "view_source.svg",
     "view_preview.svg",
     "view_split.svg",

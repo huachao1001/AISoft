@@ -2,9 +2,9 @@
 <!-- 文件树行：文件显示矢量图标；目录隐藏图标控件，名称紧贴折叠箭头，箭头即目录图标。 -->
 <LinearLayout orientation="horizontal" width="match" height="match"
               gap="4" align="center" background="transparent">
-  <ImageView id="treeIcon" width="14" height="14" fit="contain"
+  <ImageView id="treeIcon" width="16" height="16" fit="contain"
              foreground="#4B4F58"/>
-  <TextView id="treeLabel" width="match" height="18" textSize="12"
+  <TextView id="treeLabel" width="match" height="20" textSize="13"
             ellipsis="true" foreground="#19191A"/>
   <TextView id="treeStatus" width="20" height="18" textSize="11"
             visible="false" foreground="#19191A"/>

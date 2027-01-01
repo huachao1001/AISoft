@@ -2362,6 +2362,9 @@ class RecyclerView : public ScrollView {
   int rowGap = 0;
   Handler onSelect;
   Handler onActivate;
+  // 指针进入 / 离开某一项时通知脚本：参数是可见行号，-1 表示不在任何项上。
+  // 行内的悬停操作按钮（如 Git 面板的暂存 / 取消暂存）需要它。
+  Handler onHover;
   // 按住某一行并拖出控件：参数是被按下的行号（与 `onRowPressed` 同一套
   // 下标）。回调返回磁盘路径列表；库随后交给系统 OLE 拖拽。
   //
@@ -2389,6 +2392,8 @@ class RecyclerView : public ScrollView {
   // 完全看不出来（`selected` 读回来一直正确），只有「这一帧落在哪」能断言。
   // 与 `icon_box` / `text_box` 同一条思路。
   int selectedRowPainted() const { return selectedRowPainted_; }
+  // 指针此刻落在第几项（可见行号）；-1 = 不在任何项上。
+  int hoveredRow() const { return hoverRow_; }
   // 第 index 条数据此刻绑在哪个项视图上；没绑返回空。
   ViewPtr rowViewAt(int index) const;
   // 数据变了：条数可能变、内容可能需要重绑。
@@ -2515,6 +2520,7 @@ class RecyclerView : public ScrollView {
   void releaseRow(const ViewPtr& view);
   // 选中项移动一格（键盘用）。
   void moveSelection(int next);
+  void updateHoverRow(int row);
   int pressedRow_ = -1;
   // 按下某行后记下起点，移动超过阈值才转成往外拖。
   bool dragArmed_ = false;
@@ -2634,6 +2640,11 @@ class TreeView : public RecyclerView {
   // 各走各的（读 `tree.selected` 与列表内部那个不是同一个数）。
   int indent = 14;
   int treePadX = 10;
+  // 折叠箭头格的边长（设计值）；0 表示跟随 fontSize。
+  // VS Code 文件树固定用 16px 的箭头格，不随字号变化。
+  int chevronSize = 0;
+  // 用矢量折线画折叠箭头（VS Code 风格），不依赖系统图标字体。
+  bool vectorChevrons = false;
   // 「还没加载的目录」这一行在文本末尾用什么标记（默认 `"/"`）。
   //
   // 为什么是可配置的：`items` 只有「缩进 + 文本」，库分不清「这一行是目录」
@@ -2702,6 +2713,8 @@ class TreeView : public RecyclerView {
   void rebuildRows();
   // 折叠箭头的横向范围（局部坐标）。点击它只折叠，不选中。
   Rect chevronRect(int visibleIndex) const;
+  // 箭头格的实际边长（设计值）。
+  int chevronSide() const;
   // 箭头那一格占多宽（设计值）：箭头 + 它与图标的间隙。目录画、文件空着，
   // 两列必须占同样的宽，否则同层的目录比文件向左突出一格。
   int chevronSlot() const;

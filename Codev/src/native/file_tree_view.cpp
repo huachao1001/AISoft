@@ -198,6 +198,132 @@ TypeIcon typeIconFor(const std::string& label) {
   return TypeIcon{"fileicon_file", 0xFF6D8086};
 }
 
+// 对齐 VS Code Windows 文件树：拉丁字符用 Segoe UI，中文回退到微软雅黑 UI。
+const char* const kTreeFontFamily = "Segoe UI";
+const char* const kTreeCjkFamily = "Microsoft YaHei UI";
+const char* const kTreeEllipsis = "\xE2\x80\xA6";
+constexpr int kTreeIconSize = 16;
+constexpr int kTreeIconGap = 4;
+// 右侧给浮层滚动条留出安全区：滚动条轨道/悬停滑块最宽 8px，再留 6px 呼吸
+// 空间，避免状态标记或省略后的文件名被滚动条压住。
+constexpr int kTreeRightPadding = 14;
+
+struct Utf8Char {
+  std::size_t at = 0;
+  std::size_t len = 1;
+  unsigned int cp = 0;
+};
+
+std::vector<Utf8Char> decodeUtf8(const std::string& text) {
+  std::vector<Utf8Char> out;
+  out.reserve(text.size());
+  for (std::size_t at = 0; at < text.size();) {
+    const unsigned char lead = static_cast<unsigned char>(text[at]);
+    Utf8Char item;
+    item.at = at;
+    if (lead < 0x80) {
+      item.cp = lead;
+    } else if ((lead & 0xE0) == 0xC0 && at + 1 < text.size()) {
+      item.len = 2;
+      item.cp = ((lead & 0x1F) << 6) |
+                (static_cast<unsigned char>(text[at + 1]) & 0x3F);
+    } else if ((lead & 0xF0) == 0xE0 && at + 2 < text.size()) {
+      item.len = 3;
+      item.cp = ((lead & 0x0F) << 12) |
+                ((static_cast<unsigned char>(text[at + 1]) & 0x3F) << 6) |
+                (static_cast<unsigned char>(text[at + 2]) & 0x3F);
+    } else if ((lead & 0xF8) == 0xF0 && at + 3 < text.size()) {
+      item.len = 4;
+      item.cp = ((lead & 0x07) << 18) |
+                ((static_cast<unsigned char>(text[at + 1]) & 0x3F) << 12) |
+                ((static_cast<unsigned char>(text[at + 2]) & 0x3F) << 6) |
+                (static_cast<unsigned char>(text[at + 3]) & 0x3F);
+    } else {
+      item.cp = lead;
+    }
+    out.push_back(item);
+    at += item.len;
+  }
+  return out;
+}
+
+bool isCjkCodepoint(unsigned int cp) {
+  return (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
+         (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) ||
+         (cp >= 0xFF00 && cp <= 0xFFEF) || (cp >= 0x20000 && cp <= 0x2FA1F);
+}
+
+struct FontRun {
+  std::string text;
+  std::string family;
+};
+
+std::vector<FontRun> splitFontRuns(const std::string& text,
+                                   const std::string& primary) {
+  std::vector<FontRun> runs;
+  const std::string latin = primary.empty() ? kTreeFontFamily : primary;
+  for (const Utf8Char& ch : decodeUtf8(text)) {
+    const std::string& family =
+        isCjkCodepoint(ch.cp) ? std::string(kTreeCjkFamily) : latin;
+    if (!runs.empty() && runs.back().family == family) {
+      runs.back().text.append(text, ch.at, ch.len);
+    } else {
+      FontRun run;
+      run.family = family;
+      run.text = text.substr(ch.at, ch.len);
+      runs.push_back(std::move(run));
+    }
+  }
+  return runs;
+}
+
+int measureTreeText(const std::string& text, int fontPx,
+                    const std::string& primary) {
+  if (text.empty() || fontPx <= 0) return 0;
+  int total = 0;
+  for (const FontRun& run : splitFontRuns(text, primary)) {
+    total += native::advanceTextStyled(run.text, fontPx, false, false, false,
+                                       run.family);
+  }
+  return total;
+}
+
+std::string ellipsizeTreeText(const std::string& text, int maxWidth, int fontPx,
+                              const std::string& primary) {
+  if (text.empty() || maxWidth <= 0) return std::string();
+  if (measureTreeText(text, fontPx, primary) <= maxWidth) return text;
+  const std::string ellipsis(kTreeEllipsis);
+  const int reserve = measureTreeText(ellipsis, fontPx, primary);
+  std::string prefix = text;
+  while (!prefix.empty()) {
+    const unsigned char tail = static_cast<unsigned char>(prefix.back());
+    std::size_t cut = prefix.size() - 1;
+    while (cut > 0 && (tail & 0xC0) == 0x80 &&
+           (static_cast<unsigned char>(prefix[cut]) & 0xC0) == 0x80) {
+      --cut;
+    }
+    prefix.resize(cut);
+    if (measureTreeText(prefix, fontPx, primary) + reserve <= maxWidth) {
+      return prefix + ellipsis;
+    }
+  }
+  return ellipsis;
+}
+
+void drawTreeText(Canvas& canvas, const std::string& text, int left, int right,
+                  int top, int bottom, Color color, int fontPx,
+                  const std::string& primary) {
+  int cursor = left;
+  for (const FontRun& run : splitFontRuns(text, primary)) {
+    if (cursor >= right) break;
+    const int width = native::advanceTextStyled(run.text, fontPx, false, false,
+                                                false, run.family);
+    canvas.drawRunStyled(run.text, Rect{cursor, top, right, bottom}, color,
+                         fontPx, false, false, run.family);
+    cursor += width;
+  }
+}
+
 class FileTreeRow final : public View {
  public:
   FileTreeRow() {
@@ -207,7 +333,7 @@ class FileTreeRow final : public View {
 
   void configure(bool dir, const std::string& label, const std::string& status,
                  Color labelColor, Color iconColor, Color statusColor,
-                 const IconPtr& icon, int fontSize) {
+                 const IconPtr& icon, int fontSize, const std::string& family) {
     dir_ = dir;
     label_ = label;
     status_ = status;
@@ -216,6 +342,7 @@ class FileTreeRow final : public View {
     statusColor_ = statusColor;
     icon_ = icon;
     fontSize_ = fontSize;
+    family_ = family;
     invalidateSelf();
   }
 
@@ -223,40 +350,43 @@ class FileTreeRow final : public View {
     const Rect box = localRect();
     if (box.isEmpty()) return;
     const int fontPx = std::max(1, scale(fontSize_));
-    const int iconSide = scale(14);
-    const int gap = scale(4);
-    int left = 0;
+    // 与 VS Code 文件树相同的 16px 图标格：矢量 SVG 按 viewBox 原尺寸落像素，
+    // 不缩放、不发虚。目录行不画图标，但名称仍从同一位置起，层级才对齐。
+    const int iconSide = scale(kTreeIconSize);
+    const int gap = scale(kTreeIconGap);
+    const int left = iconSide + gap;
     if (!dir_ && icon_) {
       const int top = box.height() / 2 - iconSide / 2;
       icon_->drawInto(canvas, Rect{0, top, iconSide, top + iconSide}, iconColor_);
-      left = iconSide + gap;
     }
     const int statusFont = std::max(1, scale(11));
     const bool showStatus = !status_.empty() && status_ != "I";
     const int statusW = showStatus ? scale(20) : 0;
     const int statusGap = showStatus ? gap : 0;
-    const int labelRight = std::max(left, box.width() - statusW - statusGap);
+    const int contentRight =
+        std::max(left, box.width() - scale(kTreeRightPadding));
+    const int labelRight = std::max(left, contentRight - statusW - statusGap);
     if (!label_.empty() && labelRight > left) {
       const std::string shown =
-          ellipsize(label_, labelRight - left, fontPx, false);
+          ellipsizeTreeText(label_, labelRight - left, fontPx, family_);
       if (!shown.empty()) {
-        canvas.drawRun(shown, Rect{left, 0, labelRight, box.height()},
-                       labelColor_, fontPx, false);
+        drawTreeText(canvas, shown, left, labelRight, 0, box.height(),
+                     labelColor_, fontPx, family_);
       }
     }
     if (showStatus) {
       if (status_ == "MIX") {
         const int radius = std::max(3, scale(4));
-        const int cx = box.width() - scale(10);
+        const int cx = contentRight - scale(10);
         const int cy = box.height() / 2;
         canvas.fillEllipse(
             Rect{cx - radius, cy - radius, cx + radius, cy + radius},
             statusColor_);
       } else {
-        const int textW = native::measureText(status_, statusFont, false).width;
-        const int sx = box.width() - textW - scale(2);
-        canvas.drawRun(status_, Rect{sx, 0, box.width(), box.height()},
-                       statusColor_, statusFont, false);
+        const int textW = measureTreeText(status_, statusFont, family_);
+        const int sx = contentRight - textW - scale(2);
+        drawTreeText(canvas, status_, sx, contentRight, 0, box.height(),
+                     statusColor_, statusFont, family_);
       }
     }
   }
@@ -269,7 +399,8 @@ class FileTreeRow final : public View {
   Color iconColor_ = 0xFF4B4F58;
   Color statusColor_ = 0xFF19191A;
   IconPtr icon_;
-  int fontSize_ = 12;
+  int fontSize_ = 13;
+  std::string family_ = kTreeFontFamily;
 };
 
 IconPtr loadIcon(const char* name) {
@@ -280,10 +411,15 @@ IconPtr loadIcon(const char* name) {
 }  // namespace
 
 FileTreeView::FileTreeView() {
-  rowHeight = 26;
-  indent = 6;
-  treePadX = 8;
-  fontSize = 12;
+  // 对齐 VS Code Windows 资源管理器：22px 行高、13px 字号、8px 层级缩进、
+  // 2px 左边距 + 16px 图标/箭头格 + 4px 间隙（文字起点 22 + 8×层级）。
+  rowHeight = 22;
+  indent = 8;
+  treePadX = 2;
+  fontSize = 13;
+  fontFamily = kTreeFontFamily;
+  chevronSize = kTreeIconSize;
+  vectorChevrons = true;
   minHeight = 0;
   dirSuffix = "/";
   toggleOnPress = true;
@@ -341,6 +477,10 @@ void FileTreeView::bindRowView(const ViewPtr& view, int index, const Value& item
   auto row = std::dynamic_pointer_cast<FileTreeRow>(view);
   if (!row) return;
   const int dataIndex = itemIndexOfRow(index);
+  // 行视图从「图标/箭头格」的起点开始：文件图标与目录箭头同格，名称再统一
+  // 偏移 16px 图标格 + 4px 间隙，与 VS Code 的层级对齐方式一致。
+  const int depth = dataIndex >= 0 ? depthOf(dataIndex) : 0;
+  row->x = treePadX + depth * indent;
   const std::string raw = item.isNone() ? std::string() : item.toString();
   bool dir = false;
   if (!dirSuffix.empty() && raw.size() >= dirSuffix.size() &&
@@ -362,7 +502,7 @@ void FileTreeView::bindRowView(const ViewPtr& view, int index, const Value& item
   // 混合状态圆点沿用 M 的色相，但降低不透明度避免过于抢眼。
   const Color statusColor = kind == "MIX" ? 0x99B45309 : ink;
   row->configure(dir, label, status, labelColor, iconColor, statusColor,
-                 iconFor(label, dir), fontSize);
+                 iconFor(label, dir), fontSize, fontFamily);
 }
 
 bool FileTreeView::dispatchRightClick(int windowX, int windowY) {

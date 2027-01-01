@@ -100,13 +100,11 @@ class SourceControl:
         self.files.row_factory = self.make_row
         self.files.on_bind = self.bind_row
         self.files.on_select = self.select
+        self.files.on_hover = self.hover_row_changed
         self.message = self.panel.find("message")
         self.note = self.panel.find("note")
         self.panel.find("refresh").on_click = self.refresh
-        self.panel.find("work_header").on_click = self.toggle_work
         self.panel.find("commit").on_click = self.commit
-        self.panel.find("merge").on_click = self.merge
-        self.panel.find("stage_all").on_click = self.stage_all
         self.panel.find("stage").on_click = self.stage
         self.cwd = ""
         self.repo = ""
@@ -128,13 +126,18 @@ class SourceControl:
         self.head = ""
         self.snapshot = ""
         self.pending = []
+        self.pending_chain = []
         self.feedback = ""
         self.timer = False
+        self.hover_row = -1
         self.host.root.add(self.panel)
 
     def layout(self, height):
-        self.panel.height = height - 106
-        self.files.height = max(60, height - 106 - 120 - 32)
+        # 源代码管理页不再保留顶部项目栏，面板直接上移到标题栏下方，
+        # 底部与左侧栏底边对齐，状态文字和暂存按钮贴近底部。
+        self.panel.y = 38
+        self.panel.height = height - 42
+        self.files.height = max(60, height - 42 - 88 - 32)
         self.note.y = self.panel.height - 28
         self.panel.find("stage").y = self.panel.height - 28
 
@@ -151,19 +154,23 @@ class SourceControl:
         title = view.find("title")
         count = view.find("count")
         action = view.find("section_action")
+        row_action = view.find("row_action")
         icon_view = view.find("icon")
         name_view = view.find("name")
         path_view = view.find("path")
         kind_view = view.find("kind")
         if entry["type"] == "section":
-            icon_view.visible = False
+            row_action.visible = False
+            icon_view.visible = True
+            icon_view.icon = self.host.icons.get(
+                "activity_down.svg" if entry["open"] else "activity_right.svg")
+            icon_view.foreground = "#6B7280"
             name_view.visible = False
             path_view.visible = False
             kind_view.visible = False
             title.visible = True
             count.visible = True
-            arrow = "▾ " if entry["open"] else "▸ "
-            title.text = arrow + entry["title"]
+            title.text = entry["title"]
             count.text = str(entry["count"])
             count_w = 22
             if entry["count"] >= 100:
@@ -176,9 +183,9 @@ class SourceControl:
                 action.x = count.x - 28
                 action.width = 24
                 action.on_click = self.unstage_all
-                title.width = action.x - 14
+                title.width = action.x - 28
             else:
-                title.width = count.x - 14
+                title.width = count.x - 28
             return
         title.visible = False
         action.visible = False
@@ -186,6 +193,12 @@ class SourceControl:
         icon_view.visible = True
         name_view.visible = True
         kind_view.visible = True
+        show_row_action = self.hover_row == index
+        row_action.visible = show_row_action
+        row_action.text = "−" if entry["cached"] else "+"
+        row_action.value = index
+        row_action.on_click = self.row_action
+        kind_view.visible = not show_row_action
         row = entry["row"]
         path = row["path"]
         kind = row["kind"]
@@ -218,8 +231,50 @@ class SourceControl:
         kind_view.text = kind
         kind_view.foreground = color
 
+    def _sync_row_hover(self, index):
+        if index < 0 or index >= len(self.display_rows):
+            return
+        entry = self.display_rows[index]
+        if entry["type"] != "row":
+            return
+        view = self.files.row_view(index)
+        if view is None:
+            return
+        action = view.find("row_action")
+        kind_view = view.find("kind")
+        show = self.hover_row == index
+        if action is not None:
+            action.visible = show
+            if show:
+                action.text = "−" if entry["cached"] else "+"
+        if kind_view is not None:
+            kind_view.visible = not show
+        self.host.win.invalidate()
+
+    def hover_row_changed(self, index):
+        if index == self.hover_row:
+            return
+        old = self.hover_row
+        self.hover_row = index
+        self._sync_row_hover(old)
+        self._sync_row_hover(index)
+
+    def row_action(self, ev):
+        if not self.ready():
+            return
+        index = self.hover_row
+        if ev is not None and len(ev) >= 2:
+            value = self.files.view_at(ev[0], ev[1])
+            if value is not None:
+                index = value
+        if index < 0 or index >= len(self.display_rows):
+            return
+        entry = self.display_rows[index]
+        if entry["type"] != "row":
+            return
+        self._apply_stage(entry["row"], entry["cached"])
+
     def _sync_controls(self):
-        self.panel.find("work_header").text = "▾ 更改" if self.work_open else "▸ 更改"
         if self.branch:
             self.message.cue = "消息(Ctrl+Enter 在“" + self.branch + "”提交)"
         else:
@@ -241,11 +296,6 @@ class SourceControl:
         else:
             self.note.text = ""
 
-    def toggle_work(self, ev):
-        self.work_open = not self.work_open
-        name = self.selected_row["path"] if self.selected_row is not None else ""
-        self.render(name)
-
     def busy(self):
         return self.job in ["check", "write"] or self.dialog is not None
 
@@ -266,6 +316,7 @@ class SourceControl:
         self.display_rows = []
         self.selected_row = None
         self.selected_cached = False
+        self.hover_row = -1
         self.staged_open = True
         self.work_open = True
         self.cached = False
@@ -326,6 +377,7 @@ class SourceControl:
                         self.index = i
                         self.selected_row = entry["row"]
                         self.selected_cached = entry["cached"]
+        self.hover_row = -1
         self.files.items = items
         self.files.selected = self.index
         self._sync_controls()
@@ -430,6 +482,10 @@ class SourceControl:
         raw = "\n".join(self.lines)
         if job == "write":
             if ok:
+                if self.pending_chain:
+                    self.pending = self.pending_chain.pop(0)
+                    self.run("write", self.pending)
+                    return
                 self.feedback = self.success
                 if self.pending[0] == "commit" and self.message.text.strip() == self.pending[-1]:
                     self.message.text = ""
@@ -437,6 +493,7 @@ class SourceControl:
                 self.feedback = "Git 操作失败"
                 self.report("Git 操作失败", self.errors + self.lines)
             self.pending = []
+            self.pending_chain = []
             self.host.on_git_write()
             self.run("status", _status_args())
             return
@@ -480,6 +537,7 @@ class SourceControl:
             return
         if job == "check":
             self.pending = []
+            self.pending_chain = []
             self.feedback = "仓库已变化，请重新核对"
         name = self.selected_row["path"] if self.selected_row is not None else ""
         self.snapshot = raw
@@ -509,6 +567,15 @@ class SourceControl:
 
     def write(self, args, success):
         self.pending = args
+        self.pending_chain = []
+        self.success = success
+        self.run("check", _status_args())
+
+    def write_chain(self, commands, success):
+        self.pending = commands[0]
+        self.pending_chain = []
+        for i in range(1, len(commands)):
+            self.pending_chain.append(commands[i])
         self.success = success
         self.run("check", _status_args())
 
@@ -518,10 +585,11 @@ class SourceControl:
         if self.selected_row is None:
             self.warn("请先选择一个文件")
             return
-        row = self.selected_row
-        cached = self.selected_cached
+        self._apply_stage(self.selected_row, self.selected_cached)
+
+    def _apply_stage(self, row, cached):
         args = stage_args(cached, self.head == "(initial)", row)
-        if row["kind"] == "!":
+        if not cached and row["kind"] == "!":
             self.prompt("resolve", "确认已解决冲突并暂存？", [row["path"]], "标为已解决")
             return
         self.write(args, "已取消暂存" if cached else "已暂存")
@@ -559,17 +627,16 @@ class SourceControl:
             if row["kind"] == "!":
                 self.warn("请先解决冲突并暂存")
                 return
-        if not self.staged:
-            self.warn("请先暂存需要提交的更改")
-            return
         self.summary = self.message.text.strip()
         if not self.summary:
             self.warn("请先输入提交说明")
             return
-        paths = []
-        for row in self.staged:
-            paths.append(row["kind"] + "   " + row["path"])
-        self.prompt("commit", "提交到 " + self.branch + " · " + self.summary, paths, "确认提交")
+        if not self.work and not self.staged:
+            self.warn("没有可提交的更改")
+            return
+        # 点击提交直接自动暂存全部更改并提交，不再弹确认窗口。
+        self.write_chain([["add", "-A", "--", "."], ["commit", "-m", self.summary]],
+                         "已提交到 " + self.branch)
 
     def merge(self, ev):
         if not self.ready():

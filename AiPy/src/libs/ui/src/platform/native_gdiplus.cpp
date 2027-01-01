@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -120,13 +121,14 @@ Gdiplus::Color toGdi(Color color) {
 
 BYTE alphaOf(Color color) { return static_cast<BYTE>((color >> 24) & 0xFF); }
 
-// 字体族：优先中文界面字体，退回系统默认。
+// 字体族：优先线条圆润的中文界面字体，退回系统默认。
 //
 // 为什么写死几个候选：`FontFamily(L"Segoe UI")` 在只装了中文语言包的机器上
-// 建不出来（GDI+ 会返回失败，字体退化成默认），字号看起来偏小。微软雅黑是
-// Windows 7 之后的中文界面标准字体，先试它。
+// 建不出来（GDI+ 会返回失败，字体退化成默认），字号看起来偏小。微软雅黑
+// 笔画方正硬朗；等线（Windows 10 起自带）笔画末端与转折更圆润、粗细均匀，
+// 小字号观感更柔和。等线缺失时再退回雅黑。
 const wchar_t* pickFamily() {
-  static const wchar_t* kCandidates[] = {L"Microsoft YaHei UI",
+  static const wchar_t* kCandidates[] = {L"DengXian", L"Microsoft YaHei UI",
                                          L"Microsoft YaHei", L"Segoe UI",
                                          L"SimSun"};
   static const wchar_t* chosen = nullptr;
@@ -922,13 +924,21 @@ Gdiplus::Bitmap* checkerTileFor(int cell, Color light, Color dark) {
 
 class GdiplusCanvas : public Canvas {
  public:
-  explicit GdiplusCanvas(Gdiplus::Graphics* graphics) : graphics_(graphics) {}
+  // `trackOpaque` 用于透明窗口的 alpha 合成：整窗都画在带 alpha 的位图上，
+  // 文字默认灰度抗锯齿。只铺过不透明底色的区域（面板、编辑器、聊天区）才切回
+  // ClearType，否则 12~14px 的中文在 100% 缩放下发虚；透明/半透明区域仍用
+  // 灰度抗锯齿，避免亚像素彩边在亚克力模糊背景上变成颗粒。
+  explicit GdiplusCanvas(Gdiplus::Graphics* graphics, bool trackOpaque = false)
+      : graphics_(graphics),
+        trackOpaque_(trackOpaque),
+        clip_{INT_MIN / 2, INT_MIN / 2, INT_MAX / 2, INT_MAX / 2} {}
 
   void fillRect(const Rect& area, Color color) override {
     if (area.isEmpty() || alphaOf(color) == 0) return;
     Gdiplus::SolidBrush brush(toGdi(color));
     graphics_->FillRectangle(&brush, area.left, area.top, area.width(),
                              area.height());
+    recordOpaque(area, color);
   }
 
   void fillRoundRect(const Rect& area, int radius, Color color) override {
@@ -943,6 +953,7 @@ class GdiplusCanvas : public Canvas {
     Gdiplus::GraphicsPath path;
     addRoundRect(path, area, arc);
     graphics_->FillPath(&brush, &path);
+    recordOpaque(area, color);
   }
 
   void strokeRoundRect(const Rect& area, int radius, int thickness,
@@ -982,6 +993,7 @@ class GdiplusCanvas : public Canvas {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
+    prepareTextHint(box);
 
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format;
@@ -1060,6 +1072,7 @@ class GdiplusCanvas : public Canvas {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
+    prepareTextHint(box);
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format;
     format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -1095,6 +1108,7 @@ class GdiplusCanvas : public Canvas {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
+    prepareTextHint(box);
 
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -1176,6 +1190,7 @@ class GdiplusCanvas : public Canvas {
     if (utf8.empty() || box.isEmpty() || alphaOf(color) == 0) return;
     const std::wstring wide = toWide(utf8);
     if (wide.empty()) return;
+    prepareTextHint(box);
 
     Gdiplus::SolidBrush brush(toGdi(color));
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
@@ -1494,10 +1509,12 @@ class GdiplusCanvas : public Canvas {
 
   void pushClip(const Rect& area) override {
     states_.push_back(graphics_->Save());
+    clipStack_.push_back(clip_);
     if (area.isEmpty()) {
       // 空裁剪：变成「什么都不画」。GDI+ 里宽高 0 的 SetClip 行为未定义，
       // 所以给一个空的矩形区域（坐标在窗口外）。
       graphics_->SetClip(Gdiplus::Rect(0, 0, 0, 0), Gdiplus::CombineModeIntersect);
+      clip_ = Rect{};
       return;
     }
     graphics_->SetClip(
@@ -1506,13 +1523,16 @@ class GdiplusCanvas : public Canvas {
                        static_cast<Gdiplus::REAL>(area.width()),
                        static_cast<Gdiplus::REAL>(area.height())),
         Gdiplus::CombineModeIntersect);
+    clip_ = clip_.intersect(area.moved(offsetX_, offsetY_));
   }
 
   void pushClipRound(const Rect& area, int radius) override {
     states_.push_back(graphics_->Save());
+    clipStack_.push_back(clip_);
     if (area.isEmpty() || radius <= 0) {
       if (area.isEmpty()) {
         graphics_->SetClip(Gdiplus::Rect(0, 0, 0, 0), Gdiplus::CombineModeIntersect);
+        clip_ = Rect{};
       } else {
         graphics_->SetClip(
             Gdiplus::RectF(static_cast<Gdiplus::REAL>(area.left),
@@ -1520,6 +1540,7 @@ class GdiplusCanvas : public Canvas {
                            static_cast<Gdiplus::REAL>(area.width()),
                            static_cast<Gdiplus::REAL>(area.height())),
             Gdiplus::CombineModeIntersect);
+        clip_ = clip_.intersect(area.moved(offsetX_, offsetY_));
       }
       return;
     }
@@ -1531,20 +1552,64 @@ class GdiplusCanvas : public Canvas {
                                  static_cast<Gdiplus::REAL>(area.height())),
                   static_cast<Gdiplus::REAL>(radius));
     graphics_->SetClip(&path, Gdiplus::CombineModeIntersect);
+    clip_ = clip_.intersect(area.moved(offsetX_, offsetY_));
   }
 
   void popClip() override {
     if (states_.empty()) return;
     graphics_->Restore(states_.back());
     states_.pop_back();
+    if (!clipStack_.empty()) {
+      clip_ = clipStack_.back();
+      clipStack_.pop_back();
+    }
   }
 
   void translate(int dx, int dy) override {
     graphics_->TranslateTransform(static_cast<Gdiplus::REAL>(dx),
                                   static_cast<Gdiplus::REAL>(dy));
+    offsetX_ += dx;
+    offsetY_ += dy;
   }
 
  private:
+  // 透明窗口里文字改回 ClearType 的前提是背后有一块不透明底色。只有真的
+  // 铺过 alpha=255 的填充才算数；记下来后，文本绘制时按命中与否切渲染提示。
+  // 坐标存窗口坐标（把 translate 的累积偏移算进去，再裁到当前 clip）。
+  void recordOpaque(const Rect& area, Color color) {
+    if (!trackOpaque_ || alphaOf(color) != 255) return;
+    const Rect box = area.moved(offsetX_, offsetY_).intersect(clip_);
+    if (!box.isEmpty()) opaqueRects_.push_back(box);
+  }
+
+  bool coversOpaque(const Rect& box) const {
+    // 只判**这一帧真的会落笔**的那部分：viewport / 脏区会把首行或末行裁掉
+    // 一截，而裁掉的部分不需要底色。早先拿完整 box 去比，部分重绘时被裁到
+    // 视口外的首行会从 ClearType 掉成灰度 AA，而下一次整窗重绘又变回来——
+    // 选中文字时第一行看起来像在模糊动画。
+    const Rect target = box.moved(offsetX_, offsetY_).intersect(clip_);
+    if (target.isEmpty()) return false;
+    for (auto it = opaqueRects_.rbegin(); it != opaqueRects_.rend(); ++it) {
+      if (it->left <= target.left && it->top <= target.top &&
+          it->right >= target.right && it->bottom >= target.bottom) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void prepareTextHint(const Rect& box) {
+    if (!trackOpaque_) {
+      // 不透明窗口整窗有底：图标（drawGlyph）会把提示临时改成灰度 AA，
+      // 每段文本重新声明一次，避免图标之后的文字一路跟着变虚。
+      graphics_->SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+      return;
+    }
+    graphics_->SetTextRenderingHint(
+        coversOpaque(box) ? Gdiplus::TextRenderingHintClearTypeGridFit
+                          : Gdiplus::TextRenderingHintAntiAliasGridFit);
+  }
+
   // 圆角矩形路径。用浮点坐标：整数半径在 150% DPI 下会落到半像素上，
   // 弧与直线的接缝处于是露一条 1px 的浅缝——那正是「圆角做得不行」的
   // 常见来源。半径夹到短边的一半，否则两个圆角会互相吃掉。
@@ -1576,7 +1641,13 @@ class GdiplusCanvas : public Canvas {
   }
 
   Gdiplus::Graphics* graphics_;
+  bool trackOpaque_ = false;
+  int offsetX_ = 0;
+  int offsetY_ = 0;
+  Rect clip_;
   std::vector<Gdiplus::GraphicsState> states_;
+  std::vector<Rect> clipStack_;
+  std::vector<Rect> opaqueRects_;
 };
 
 // ── 离屏目标 ──
@@ -1718,8 +1789,11 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
         Gdiplus::Graphics graphics(alpha);
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        // 透明层做 alpha 合成，ClearType 的亚像素彩边会变成明显颗粒感，改用灰度抗锯齿。
-        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        // 透明层做 alpha 合成：未铺底色的区域保持透明，ClearType 在透明位图上
+        // 会写入不透明的亚像素彩边，只能走灰度抗锯齿；但必须带 GridFit，
+        // 否则 12~14px 中文没有字形对齐，笔画发虚（ClearType 交给画布按
+        // 是否铺过不透明底色逐段决定）。
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
         if (dirty.isEmpty()) {
           graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
         } else {
@@ -1732,7 +1806,7 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
           graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
           graphics.ResetClip();
         }
-        GdiplusCanvas canvas(&graphics);
+        GdiplusCanvas canvas(&graphics, true);
         window->paintInto(canvas);
       }
       Gdiplus::BitmapData data{};

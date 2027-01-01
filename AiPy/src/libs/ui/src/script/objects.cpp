@@ -262,6 +262,11 @@ bool setViewHandler(const ViewPtr& view, const std::string& name, const Value& f
     auto* tree = dynamic_cast<TreeView*>(view.get());
     if (tree == nullptr) return false;
     tree->onExpand = handler;
+  } else if (name == "on_hover") {
+    // 列表 / 树 / 网格的项悬停变化：参数是可见行号，-1 = 不在任何项上。
+    auto* list = dynamic_cast<RecyclerView*>(view.get());
+    if (list == nullptr) return false;
+    list->onHover = handler;
   } else if (name == "on_bind") {
     // 行视图被绑到一条数据上：`def bind(view, index, item)`。
     //
@@ -495,6 +500,9 @@ const PropertyEntry kViewProperties[] = {
     // 脚本真正要的只有「全展开」与「按 selected 展开到那一行」两种。
     AIPY_UI_PROP("expanded"),
     AIPY_UI_PROP("indent"),
+    // 目录三角的尺寸与是否用矢量路径绘制（0 表示跟随字号）。
+    AIPY_UI_PROP("chevron_size"),
+    AIPY_UI_PROP("vector_chevrons"),
     // 「还没加载的目录」的文本后缀（默认 `"/"`）。置空之后「有子节点」完全
     // 靠「下一行更深」判断，绕开「文件名以斜杠结尾被当成目录」那条误判。
     AIPY_UI_PROP("dir_suffix"),
@@ -808,6 +816,15 @@ const PropertyEntry kViewProperties[] = {
        return Value(-1LL);
      },
      nullptr},
+    // 指针当前悬停的可见行号（-1 = 不在任何项上）。
+    {"hover_row",
+     [](const Value& self) {
+       if (auto* list = dynamic_cast<RecyclerView*>(viewOf(self).get())) {
+         return Value(static_cast<long long>(list->hoveredRow()));
+       }
+       return Value(-1LL);
+     },
+     nullptr},
     // 适配器对象：`lst.adapter = Mine()`（`Mine` 是 `ui.adapter()` 的子类）。
     //
     // 只写不读：读完回「当前挂的是哪个对象」没有用处，而保存一份 Value 会
@@ -847,6 +864,7 @@ const PropertyEntry kViewProperties[] = {
     // 列表的数据源与回收（RecyclerView 的 onBindViewHolder / onViewRecycled）。
     AIPY_UI_HANDLER_PROP("on_bind"),
     AIPY_UI_HANDLER_PROP("on_recycle"),
+    AIPY_UI_HANDLER_PROP("on_hover"),
     AIPY_UI_HANDLER_PROP("on_input"),
     AIPY_UI_HANDLER_PROP("on_submit"),
     AIPY_UI_HANDLER_PROP("on_link"),

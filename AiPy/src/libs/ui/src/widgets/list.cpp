@@ -425,6 +425,11 @@ void RecyclerView::notifyDataSetChanged() {
   const std::vector<ViewPtr> stale = holders_;
   for (const ViewPtr& view : stale) releaseRow(view);
   holders_.clear();
+  // 数据重绑后旧的可见行号不再指向同一项：悬停态必须清掉，否则下一帧
+  // 会把行内操作按钮画在错的一行上，而且指针没动时不会重新触发 on_hover。
+  const bool hadHover = hoverRow_ >= 0;
+  hoverRow_ = -1;
+  if (hadHover && onHover) onHover(Value(static_cast<long long>(-1)));
   requestLayoutInternal();
 }
 
@@ -573,6 +578,11 @@ bool RecyclerView::dispatchMouseDown(int windowX, int windowY) {
   if (!absoluteBounds().contains(windowX, windowY)) return false;
   // 先给滚动条：点在滑块或轨道上就由基类处理，不该顺带选中一项。
   if (scrollBarMouseDown(windowX, windowY)) return true;
+  // 行内交互控件（例如右侧的 + / − 操作按钮）优先接住按下：否则列表会
+  // 先开始拖拽 / 选中，按钮永远收不到 click。
+  for (auto it = holders_.rbegin(); it != holders_.rend(); ++it) {
+    if ((*it)->dispatchMouseDown(windowX, windowY)) return true;
+  }
   const int row = rowAt(windowX, windowY);
   pressedRow_ = row;
   pressed = true;
@@ -625,6 +635,10 @@ bool RecyclerView::dispatchDoubleClick(int windowX, int windowY) {
   if (!visible || !enabled) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;
   if (scrollBarMouseDown(windowX, windowY)) return true;
+  // 行内按钮双击按两次点击处理（第二次是 WM_LBUTTONDBLCLK，不走 DOWN）。
+  for (auto it = holders_.rbegin(); it != holders_.rend(); ++it) {
+    if ((*it)->dispatchDoubleClick(windowX, windowY)) return true;
+  }
   const int row = rowAt(windowX, windowY);
   if (row < 0) return false;
   // 当成一次完整点击派发。`pressedRow_` 保持 -1：紧随其后的那条
@@ -711,25 +725,22 @@ void RecyclerView::dispatchMouseMove(int windowX, int windowY) {
   ScrollView::dispatchMouseMove(windowX, windowY);
   // 拖滚动条时不算悬停在某一项上：那一项的药丸会跟着指针翻页。
   if (!absoluteBounds().contains(windowX, windowY) || !enabled) {
-    if (hoverRow_ >= 0) {
-      hoverRow_ = -1;
-      invalidate();
-    }
+    updateHoverRow(-1);
     return;
   }
-  const int row = rowAt(windowX, windowY);
-  if (row != hoverRow_) {
-    hoverRow_ = row;
-    invalidate();
-  }
+  updateHoverRow(rowAt(windowX, windowY));
 }
 
 void RecyclerView::dispatchMouseLeave() {
   ScrollView::dispatchMouseLeave();
-  if (hoverRow_ >= 0) {
-    hoverRow_ = -1;
-    invalidate();
-  }
+  updateHoverRow(-1);
+}
+
+void RecyclerView::updateHoverRow(int row) {
+  if (row == hoverRow_) return;
+  hoverRow_ = row;
+  if (onHover) onHover(Value(static_cast<long long>(row)));
+  invalidate();
 }
 
 void RecyclerView::cancelGesture() {

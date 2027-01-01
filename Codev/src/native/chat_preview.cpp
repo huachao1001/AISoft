@@ -79,7 +79,7 @@ std::string foldTitle(const Value::List& row) {
 
 ChatPreview::ChatPreview() {
   setStyle(dict({
-      {"link_underline", false}, {"font_family", "Microsoft YaHei UI"},
+      {"link_underline", false}, {"font_family", "DengXian"},
       {"body", kText}, {"strong", kText}, {"link", kHint},
       {"link_hover", kText}, {"inline_code", kText},
       {"code_text", kText}, {"code_bg", "#E9EAEB"}, {"code_border", "#D5D9DE"},

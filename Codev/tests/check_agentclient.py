@@ -55,7 +55,6 @@ EXPECTED_ASSET_FILES = {
     "images/activity_right.svg",
     "images/codev.ico",
     "images/app_icon.png",
-    "logo.svg",
     "images/nav_glow.png",
     "images/icon_file.svg",
     "images/icon_folder.svg",
@@ -644,13 +643,18 @@ def check_assets_and_contract():
     codex_py = read_text(os.path.join(PROJECT, "src", "codex_data.py"))
 
     check("ListView id=\"chatList\"" in main_xml and
-          "TreeView id=\"fileTree\"" in main_xml and
-          "CodeEditor id=\"codeEditor\"" in main_xml,
+          "CodeEditor id=\"codeEditor\"" in main_xml and
+          "self.file_tree = agentui.file_tree()" in main_py,
           "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
-    tree_decl = main_xml.split("id=\"fileTree\"", 1)[1].split("/>", 1)[0]
-    check("row_height=\"26\"" in tree_decl and "row_gap=\"0\"" in tree_decl and "pad_x=\"8\"" in tree_decl and
-          "indent=\"6\"" in tree_decl and "font_size=\"12\"" in tree_decl,
-          "文件树行高 26、间距 0、左右 padding 8、缩进 6")
+    check("self.file_tree.row_height = _px(22)" in main_py and
+          "self.file_tree.row_gap = 0" in main_py and
+          "self.file_tree.pad_x = _px(2)" in main_py and
+          "self.file_tree.indent = _px(8)" in main_py and
+          "self.file_tree.font_size = _px(13)" in main_py and
+          "self.file_tree.font_family = \"Segoe UI\"" in main_py and
+          "self.file_tree.chevron_size = _px(16)" in main_py and
+          "self.file_tree.vector_chevrons = True" in main_py,
+          "文件树对齐 VS Code：行高 22、13px Segoe UI、缩进 8、16px 矢量箭头格")
     check("id=\"projectName\"" in main_xml and
           "id=\"projectSwitch\"" in main_xml and 'text="切换项目"' in main_xml and
           "icon=\"chevron-down\"" in main_xml and
@@ -660,6 +664,11 @@ def check_assets_and_contract():
           'icon="images/icon_plus.svg"' in main_xml.split('id="projectAdd"', 1)[1].split('/>', 1)[0]
           and "os.filedialog.folder(" in main_py and "self.win.drop =" in main_py,
           "文件模式加号选择目录，主窗口支持拖入文件夹")
+    check("self.project_info.visible = file_active" in main_py and
+          "self.project_switch.visible = file_active" in main_py and
+          "self.project_add.visible = file_active" in main_py and
+          "self.panel.y = 38" in main_py,
+          "源代码管理页不显示顶部项目栏，面板上移到标题栏下方")
     check(main_xml.index("id=\"navFile\"") <
           main_xml.index("id=\"navChat\"") <
           main_xml.index("id=\"navModel\"") < main_xml.index("id=\"navGit\""),
@@ -734,13 +743,21 @@ def check_assets_and_contract():
     for token in ("WM_NCHITTEST", "HTTOP", "HTLEFT", "SetCapture", "WM_SIZING"):
         check(token not in main_py,
               "未手写窗口边界拉伸逻辑（无 %s）" % token)
-    check("self.file_tree.row_height = _px(26)" in main_py and
-          "self.file_tree.pad_x = _px(8)" in main_py and
-          "self.file_tree.indent = _px(6)" in main_py and
+    check("self.file_tree.row_height = _px(22)" in main_py and
+          "self.file_tree.font_size = _px(13)" in main_py and
+          "self.file_tree.font_family = \"Segoe UI\"" in main_py and
+          "self.file_tree.chevron_size = _px(16)" in main_py and
+          "self.file_tree.vector_chevrons = True" in main_py and
           "self.file_tree.dir_suffix = \"/\"" in main_py and
           "self.file_tree.toggle_on_press = True" in main_py,
-          "文件树运行时属性与布局收紧配置一致")
-    check("icon.visible = not node[\"dir\"]" in main_py,
+          "文件树运行时属性与 VS Code 风格配置一致")
+    tree_native = read_text(os.path.join(PROJECT, "src", "native", "file_tree_view.cpp"))
+    check("rowHeight = 22;" in tree_native and "fontSize = 13;" in tree_native and
+          "fontFamily = kTreeFontFamily;" in tree_native and
+          "chevronSize = kTreeIconSize;" in tree_native and
+          "vectorChevrons = true;" in tree_native,
+          "原生文件树默认行高/字号/字体/箭头与 VS Code 风格一致")
+    check("dir_" in tree_native and "!dir_ && icon_" in tree_native,
           "目录行隐藏文件夹图标，由折叠尖括号充当目录图标")
     check("def _compact_dir" in codex_py and "labels.append" in codex_py,
           "文件树支持单目录链自动压缩为单节点")

@@ -1421,7 +1421,7 @@ class AgentClientApp(AgentClientBase):
         view.find("projectCurrent").visible = current
 
     def on_project_switch(self, ev):
-        if self.nav_mode not in ["files", "git"] or not self.projects:
+        if self.nav_mode != "files" or not self.projects:
             return
         if self.project_menu.visible:
             self.close_project_menu(ev)
@@ -1672,9 +1672,9 @@ class AgentClientApp(AgentClientBase):
         if file_active:
             self._refresh_tree_status()
         self.project_menu.visible = False
-        self.project_info.visible = file_active or git_active
-        self.project_switch.visible = file_active or git_active
-        self.project_add.visible = file_active or git_active
+        self.project_info.visible = file_active
+        self.project_switch.visible = file_active
+        self.project_add.visible = file_active
         self.search_input.visible = chat_active
         self.composer_input.visible = chat_active
         self.icon_search.visible = chat_active

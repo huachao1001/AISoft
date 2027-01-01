@@ -48,7 +48,7 @@ def _measure_text(text, size, dpi):
         if pixel < 1:
             pixel = 1
         width = agentui.measure_text(text, pixel, False, False, False,
-                                     "Microsoft YaHei UI")
+                                     "DengXian")
         if dpi != 96:
             return width * 96.0 / dpi
         return width

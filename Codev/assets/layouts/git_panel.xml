@@ -1,25 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout x="60" y="80" width="256" height="400" background="transparent" visible="false">
-  <Button id="work_header" x="8" y="6" width="112" height="28" min_width="0" style="flat"
-          text="▾ 更改" font_size="12" foreground="#1F2937" background="transparent"
-          hover_background="#EEF1F5" border_width="0" border_radius="5" padding_left="6" text_align="left"/>
-  <Button id="refresh" x="158" y="7" width="26" height="26" min_width="0" style="flat"
+<FrameLayout x="60" y="38" width="256" height="400" background="transparent" visible="false">
+  <Input id="message" x="12" y="8" width="200" height="32" min_height="0" font_size="12"
+         pad_x="8" cue="输入提交说明" border_radius="6" background="#FFFFFF"
+         border_color="#D7DCE3" border_width="1"/>
+  <Button id="refresh" x="218" y="11" width="26" height="26" min_width="0" style="flat"
           icon="images/icon_refresh.svg" icon_size="14" icon_placement="none"
           foreground="#6B7280" hover_foreground="#1F2937" background="transparent"
           hover_background="#EEF1F5" border_width="0" padding="0"/>
-  <Button id="stage_all" x="184" y="7" width="26" height="26" min_width="0" style="flat"
-          text="✓" font_size="14" foreground="#6B7280" hover_foreground="#1F2937"
-          background="transparent" hover_background="#EEF1F5" border_width="0" padding="0"/>
-  <Button id="merge" x="210" y="7" width="26" height="26" min_width="0" style="flat"
-          text="⋯" font_size="14" foreground="#6B7280" hover_foreground="#1F2937"
-          background="transparent" hover_background="#EEF1F5" border_width="0" padding="0"/>
-  <Input id="message" x="12" y="40" width="232" height="32" min_height="0" font_size="12"
-         pad_x="8" cue="输入提交说明" border_radius="6" background="#FFFFFF"
-         border_color="#D7DCE3" border_width="1"/>
-  <Button id="commit" x="12" y="78" width="232" height="34" min_width="0" style="flat"
+  <Button id="commit" x="12" y="46" width="232" height="34" min_width="0" style="flat"
           text="✓ 提交" font_size="13" foreground="#FFFFFF" background="#2E7CF6"
           hover_background="#2468D8" border_width="0" border_radius="6" padding="0"/>
-  <ListView id="files" x="0" y="120" width="256" height="100" row_height="34" row_gap="0"
+  <ListView id="files" x="0" y="88" width="256" height="100" row_height="34" row_gap="0"
             pad_x="0" min_height="0" background="transparent" border_width="0"/>
   <Button id="stage" x="150" y="320" width="94" height="22" min_width="0" style="flat"
           text="暂存选中" font_size="11" foreground="#2E7CF6" background="transparent"
