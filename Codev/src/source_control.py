@@ -126,7 +126,6 @@ class SourceControl:
         self.head = ""
         self.snapshot = ""
         self.pending = []
-        self.pending_chain = []
         self.feedback = ""
         self.timer = False
         self.hover_row = -1
@@ -482,10 +481,6 @@ class SourceControl:
         raw = "\n".join(self.lines)
         if job == "write":
             if ok:
-                if self.pending_chain:
-                    self.pending = self.pending_chain.pop(0)
-                    self.run("write", self.pending)
-                    return
                 self.feedback = self.success
                 if self.pending[0] == "commit" and self.message.text.strip() == self.pending[-1]:
                     self.message.text = ""
@@ -493,7 +488,6 @@ class SourceControl:
                 self.feedback = "Git 操作失败"
                 self.report("Git 操作失败", self.errors + self.lines)
             self.pending = []
-            self.pending_chain = []
             self.host.on_git_write()
             self.run("status", _status_args())
             return
@@ -537,7 +531,6 @@ class SourceControl:
             return
         if job == "check":
             self.pending = []
-            self.pending_chain = []
             self.feedback = "仓库已变化，请重新核对"
         name = self.selected_row["path"] if self.selected_row is not None else ""
         self.snapshot = raw
@@ -567,15 +560,6 @@ class SourceControl:
 
     def write(self, args, success):
         self.pending = args
-        self.pending_chain = []
-        self.success = success
-        self.run("check", _status_args())
-
-    def write_chain(self, commands, success):
-        self.pending = commands[0]
-        self.pending_chain = []
-        for i in range(1, len(commands)):
-            self.pending_chain.append(commands[i])
         self.success = success
         self.run("check", _status_args())
 
@@ -631,12 +615,11 @@ class SourceControl:
         if not self.summary:
             self.warn("请先输入提交说明")
             return
-        if not self.work and not self.staged:
-            self.warn("没有可提交的更改")
+        if not self.staged:
+            self.warn("请先暂存需要提交的更改")
             return
-        # 点击提交直接自动暂存全部更改并提交，不再弹确认窗口。
-        self.write_chain([["add", "-A", "--", "."], ["commit", "-m", self.summary]],
-                         "已提交到 " + self.branch)
+        # 只提交暂存区里的内容；未暂存的工作区改动保持原样。
+        self.write(["commit", "-m", self.summary], "已提交到 " + self.branch)
 
     def merge(self, ev):
         if not self.ready():
