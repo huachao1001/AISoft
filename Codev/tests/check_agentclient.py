@@ -741,6 +741,13 @@ def check_assets_and_contract():
           "会话行仅显示标题与最近用户消息，无头像、无时间")
     check("id=\"treeIcon\"" in tree_row_xml and "id=\"treeLabel\"" in tree_row_xml,
           "文件树行包含矢量文件图标与名称")
+    git_panel_xml = read_text(os.path.join(ASSETS, "layouts", "git_panel.xml"))
+    git_row_xml = read_text(os.path.join(ASSETS, "layouts", "git_row.xml"))
+    git_files_decl = git_panel_xml.split("id=\"files\"", 1)[1].split("/>", 1)[0]
+    check("row_height=\"22\"" in git_files_decl and
+          "row_gap=\"0\"" in git_files_decl and
+          "height=\"22\"" in git_row_xml,
+          "Git 文件列表行高对齐文件树：22px、无行间距")
 
     editor_decl = main_xml.split("id=\"codeEditor\"", 1)[1].split("/>", 1)[0]
     check("background=\"transparent\"" in editor_decl and

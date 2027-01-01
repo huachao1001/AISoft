@@ -1177,6 +1177,12 @@ class GdiplusCanvas : public Canvas {
       Gdiplus::Font* font =
           cachedFont(fontSize, bold, mono, false, italic, family);
       if (font == nullptr) return;
+      // 透明窗口上 ClearType 的亚像素覆盖需要逐通道反解（与 drawText 同一
+      // 条路径）；否则使用 drawRun 的控件在亚克力标题栏上反而退回灰度。
+      if (!mono && drawTransparentClearType(wide, textBox, color, fontSize, 0,
+                                            font, format)) {
+        return;
+      }
       // 不裁字：溢出由调用方的 pushClip 管。让 GDI+ 自己截断会把
       // 「最后一行只差一个像素」变成「整个字没了」。
       const Gdiplus::RectF layout(

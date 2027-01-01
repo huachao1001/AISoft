@@ -39,13 +39,13 @@ class ChatSessions:
         for i in range(len(self.app.messages) - 1, -1, -1):
             item = self.app.messages[i]
             if item.get("role", "") == "user":
-                latest = codex_data.collapse_text(item.get("text", ""), 120)
+                latest = codex_data.collapse_text(item.get("text", ""), 0)
                 break
         if latest != "":
             self.app.current_session["preview"] = latest
             title = self.app.current_session.get("title", "")
             if title == "" or title == "Codex 会话":
-                self.app.current_session["title"] = codex_data.collapse_text(latest, 38)
+                self.app.current_session["title"] = latest
 
     def _find_session_index(self, session_id):
         if not isinstance(session_id, str) or session_id == "":
@@ -115,11 +115,11 @@ class ChatSessions:
     def _update_session_from_text(self, text):
         if self.app.current_session is None:
             return
-        preview = codex_data.collapse_text(text, 120)
+        preview = codex_data.collapse_text(text, 0)
         self.app.current_session["preview"] = preview
         title = self.app.current_session.get("title", "")
         if title == "" or title == "Codex 会话":
-            self.app.current_session["title"] = codex_data.collapse_text(text, 38)
+            self.app.current_session["title"] = preview
 
     def list_count(self):
         return len(self.app.filtered)

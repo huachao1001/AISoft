@@ -61,9 +61,14 @@ IconTextLayout placeIconText(int pixelIcon, int gap, int textWidth,
 //
 // 为什么不能靠后端裁：GDI+ 的 `StringTrimmingEllipsisCharacter` 要配合
 // 「固定矩形 + 允许裁」才有效果，而那套参数会连「只差一像素」的字也吞掉。
-// 这里自己算：宽度可预测，且与 `measureText` 同一把尺子。
+// 这里自己算：宽度可预测，且与对应绘制路径同一把尺子。
+//
+// tight=true 时用 GenericTypographic 推进量（与 Label 的 drawRunStyled /
+// advanceTextStyled 同源）；否则沿用默认 MeasureString（与 drawText 同源）。
+// 两把尺子的留白不同，不能混用，否则要么提前省略、要么末尾被裁掉。
 std::string ellipsize(const std::string& utf8, int maxWidth, int pixelSize,
-                      bool bold);
+                      bool bold, bool tight = false,
+                      const std::string& family = std::string());
 
 }  // namespace ui
 }  // namespace aipy

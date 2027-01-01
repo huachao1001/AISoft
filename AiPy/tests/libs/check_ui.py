@@ -3291,6 +3291,11 @@ def finish(_):
     print("label_ellipsis:" +
           str(len(long_text.painted_text) <
               len("这一行很长很长需要省略号而不是硬裁到框外去")))
+    # 省略号不能提前：120px 宽、14px 中文一行正好放下 7 个字 + "…"。
+    # 把「前缀宽 + 省略号宽」相加（默认 MeasureString 各自带两侧留白）
+    # 会只留下 6 个字再省略。
+    print("label_ellipsis_fit:" +
+          str(long_text.painted_text == "这一行很长很长…"))
     print("label_keep_short:" + str(short_text.painted_text == "短"))
     win.close()
 
@@ -4840,6 +4845,8 @@ def main(argv):
             # 省略号：这一帧画出去的文本变短了。`ellipsis` 读回来永远是 True，
             # 判不出有没有真的截——硬裁时整串都画出去、右半截被切在框外。
             'label_ellipsis:True\n'
+            # 省略号不能提前到少放一个字：120px/14px 可放 7 个汉字 + "…"。
+            'label_ellipsis_fit:True\n'
             # 短文本不该被截：多截一个字符也是缺陷。
             'label_keep_short:True\n'
             'painted:True\n'

@@ -10,7 +10,7 @@
   <Button id="commit" x="12" y="46" width="232" height="34" min_width="0" style="flat"
           text="✓ 提交" font_size="13" foreground="#FFFFFF" background="#2E7CF6"
           hover_background="#2468D8" border_width="0" border_radius="6" padding="0"/>
-  <ListView id="files" x="0" y="88" width="256" height="100" row_height="34" row_gap="0"
+  <ListView id="files" x="0" y="88" width="256" height="100" row_height="22" row_gap="0"
             pad_x="0" min_height="0" background="transparent" border_width="0"/>
   <Button id="stage" x="150" y="320" width="94" height="22" min_width="0" style="flat"
           text="暂存选中" font_size="11" foreground="#2E7CF6" background="transparent"

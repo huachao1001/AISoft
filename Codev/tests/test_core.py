@@ -552,6 +552,19 @@ class SessionScanTests(unittest.TestCase):
         self.assertFalse(codex_data._is_user_session(
             {"thread_source": "", "source": {"subagent": "x"}}))
 
+    def test_long_title_and_preview_keep_full_text_for_textview(self):
+        long_text = "这是一个非常非常长的会话标题用来验证省略号完全由控件按实际宽度处理"
+        path = os.path.join(self.sessions_dir, "rollout-long.jsonl")
+        write_jsonl(path, rollout_rows(
+            "sess-long", self.project1,
+            timestamp="2026-12-26T09:00:00Z") + [
+                message_row("user", long_text, "2026-12-26T09:01:00Z")])
+        sessions = codex_data.scan_codex_sessions(self.codex_home)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual(sessions[0]["preview"], long_text)
+        self.assertEqual(sessions[0]["title"], long_text)
+        self.assertEqual(codex_data._latest_user_preview(path), long_text)
+
     def test_scan_preview_falls_back_to_rollout(self):
         path = os.path.join(self.sessions_dir, "rollout-e.jsonl")
         write_jsonl(path, rollout_rows(
@@ -1863,6 +1876,15 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(app.filtered, [])
         self.assertEqual(app.current_session["id"], "first")
         self.assertEqual(len(app.project_state._collect_projects()), 2)
+
+    def test_update_session_text_keeps_full_title_for_textview_ellipsis(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        long_text = "这是一个非常非常长的会话标题用来验证省略号完全由控件按实际宽度处理"
+        app.current_session = {"title": "", "preview": ""}
+        app.chat_sessions._update_session_from_text(long_text)
+        self.assertEqual(app.current_session["title"], long_text)
+        self.assertEqual(app.current_session["preview"], long_text)
 
     def test_acrylic_color_contract(self):
         self.assertEqual(common.CHROME_BG, "#8CFBF8F8")

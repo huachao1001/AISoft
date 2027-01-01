@@ -8,6 +8,7 @@
 #include "platform/native.h"
 
 #include <algorithm>
+#include <vector>
 
 namespace aipy {
 namespace ui {
@@ -86,31 +87,60 @@ IconTextLayout placeIconText(int pixelIcon, int gap, int textWidth,
 }
 
 // 省略号截断：文本比可用宽度长时截到最后一个放得下的码点 + "…"。
-// ── 为什么不能靠后端裁 ──
-//
-// GDI+ 的 `StringTrimmingEllipsisCharacter` 要配合「固定矩形 + 允许裁」才有
-// 效果，而那套参数会连「只差一像素」的字也吞掉。这里自己算：宽度可预测，
-// 且与 `measureText` 同一把尺子。
 std::string ellipsize(const std::string& utf8, int maxWidth, int pixelSize,
-                      bool bold) {
+                      bool bold, bool tight, const std::string& family) {
   if (utf8.empty() || maxWidth <= 0) return std::string();
-  if (native::measureText(utf8, pixelSize, bold).width <= maxWidth) return utf8;
 
-  // 从尾部逐个码点往前退，直到「剩余 + 省略号」放得下。
-  static const char* kEllipsis = "\xE2\x80\xA6";
-  const int reserve = native::measureText(kEllipsis, pixelSize, bold).width;
-  std::size_t keep = utf8.size();
-  while (keep > 0) {
-    // 退一个完整码点：按字节退会把汉字劈成两半，画出来是方块。
-    std::size_t at = keep - 1;
-    while (at > 0 && (static_cast<unsigned char>(utf8[at]) & 0xC0) == 0x80) --at;
-    const std::string prefix = utf8.substr(0, at);
-    if (native::measureText(prefix, pixelSize, bold).width + reserve <= maxWidth) {
-      return prefix + kEllipsis;
+  // 用「整串」与「前缀 + 省略号」的实测宽度判断，而不是把分别量出的
+  // 前缀宽与省略号宽相加：默认 MeasureString 在每段文字左右各带 em/6
+  // 留白，两项相加会把留白算两遍，导致 TextView 提前一个汉字省略。
+  auto widthOf = [&](const std::string& value) {
+    if (tight) {
+      return native::advanceTextStyled(value, pixelSize, bold, false, false,
+                                       family);
     }
-    keep = at;
+    return native::measureText(value, pixelSize, bold).width;
+  };
+  if (widthOf(utf8) <= maxWidth) return utf8;
+
+  // 码点边界表：省略号保留尽量多的完整码点，按字节退会把汉字劈成两半。
+  // 前缀 + 省略号的宽度随码点数单调不减，用二分而不是逐字回退——会话
+  // 标题可能很长，逐字从尾部测量会退化成 O(n²)。
+  static const char* kEllipsis = "\xE2\x80\xA6";
+  std::vector<std::size_t> bounds;
+  bounds.push_back(0);
+  std::size_t at = 0;
+  while (at < utf8.size()) {
+    const unsigned char lead = static_cast<unsigned char>(utf8[at]);
+    std::size_t step = 1;
+    if ((lead & 0xE0) == 0xC0) {
+      step = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+      step = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+      step = 4;
+    }
+    if (at + step > utf8.size()) step = 1;
+    at += step;
+    bounds.push_back(at);
   }
-  return std::string(kEllipsis);
+  const int count = static_cast<int>(bounds.size()) - 1;
+  int lo = 0;
+  int hi = count;
+  int best = -1;
+  while (lo <= hi) {
+    const int mid = (lo + hi) / 2;
+    const std::string candidate =
+        utf8.substr(0, bounds[static_cast<std::size_t>(mid)]) + kEllipsis;
+    if (widthOf(candidate) <= maxWidth) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (best < 0) return std::string(kEllipsis);
+  return utf8.substr(0, bounds[static_cast<std::size_t>(best)]) + kEllipsis;
 }
 
 }  // namespace ui

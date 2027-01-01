@@ -348,7 +348,7 @@ def scan_codex_sessions(codex_home):
             preview = _latest_user_preview(path) or preview
         if title == "" or title == "Guardian review":
             if preview != "":
-                title = collapse_text(preview, 38)
+                title = collapse_text(preview, 0)
             elif cwd != "":
                 title = os.path.basename(cwd)
             else:
@@ -357,7 +357,7 @@ def scan_codex_sessions(codex_home):
             "id": sid,
             "model_provider": str(payload.get("model_provider", "")),
             "title": title,
-            "preview": collapse_text(preview, 120),
+            "preview": collapse_text(preview, 0),
             "cwd": cwd,
             "path": path,
             "filename": os.path.basename(path),
@@ -384,7 +384,7 @@ def _latest_user_preview(path):
                 continue
             messages = parse_session_messages(line)
             if messages and messages[0]["role"] == "user":
-                return collapse_text(messages[0]["text"], 120)
+                return collapse_text(messages[0]["text"], 0)
         if window >= limit:
             break
         window = min(window * 4, limit)

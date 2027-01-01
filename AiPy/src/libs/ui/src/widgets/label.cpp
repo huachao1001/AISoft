@@ -14,6 +14,21 @@ constexpr int kDefaultIconSize = 18;
 namespace aipy {
 namespace ui {
 
+namespace {
+
+// TextView 的排版与绘制统一使用 GenericTypographic 推进量：与
+// `advanceTextStyled` / `drawRunStyled` 同源，去掉默认 MeasureString 在
+// 文字左右各留的 em/6 空白。省略号也按同一把尺子算，避免「量的时候宽、
+// 画的时候也宽」却因为分别测量前缀与省略号而提前截断。
+int labelLineWidth(const std::string& line, int pixelSize, bool bold,
+                   const std::string& family) {
+  if (line.empty()) return 0;
+  return native::advanceTextStyled(line, pixelSize, bold, false, false,
+                                   family);
+}
+
+}  // namespace
+
 // ── Label ──
 
 Label::Label() {
@@ -31,7 +46,7 @@ Size Label::measureSelf(const Size& available) {
     const std::size_t end = text.find('\n', start);
     const std::string line =
         end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
-    widest = std::max(widest, native::measureText(line, pixelSize, bold).width);
+    widest = std::max(widest, labelLineWidth(line, pixelSize, bold, fontFamily));
     if (end == std::string::npos) break;
     ++lines;
     start = end + 1;
@@ -94,7 +109,8 @@ void Label::drawSelf(Canvas& canvas) {
       const std::size_t end = text.find('\n', start);
       const std::string line =
           end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
-      textWidth = std::max(textWidth, native::measureText(line, pixelSize, bold).width);
+      textWidth = std::max(textWidth,
+                           labelLineWidth(line, pixelSize, bold, fontFamily));
       if (end == std::string::npos) break;
       ++lines;
       start = end + 1;
@@ -135,7 +151,10 @@ void Label::drawSelf(Canvas& canvas) {
     std::string line =
         end == std::string::npos ? text.substr(start) : text.substr(start, end - start);
     // 超宽截断：列表行、下拉框、面包屑都靠它，硬裁会把半个字切在边上。
-    if (ellipsis) line = ellipsize(line, box.width(), pixelSize, bold);
+    // 按与 drawRunStyled 同源的 tight 推进量计算，宽了才截、不提前省略。
+    if (ellipsis) {
+      line = ellipsize(line, box.width(), pixelSize, bold, true, fontFamily);
+    }
     // 这一帧实际画出去的文本（只读属性 `painted_text` 就是它）。为什么值得
     // 暴露：`ellipsis` 读回来一直是设的那个值，「截了没有」在脚本侧看不出来，
     // 而截断退化成硬裁时画面上只是「右边少半个字」，很难注意到。
@@ -143,8 +162,23 @@ void Label::drawSelf(Canvas& canvas) {
     paintedText_ += line;
     // 有图标时 box 已经按最宽那行算好宽度，每行都要在**同一段**里对齐，
     // 否则短行会以「自己那么宽」居中，看起来各行起点不齐。
-    canvas.drawTextStyled(line, Rect{box.left, lineTop, box.right, lineTop + linePixels},
-                          ink, pixelSize, bold, textAlign, fontFamily);
+    const int lineWidth = labelLineWidth(line, pixelSize, bold, fontFamily);
+    int lineLeft = box.left;
+    if (textAlign == 1) {
+      lineLeft = box.left + (box.width() - lineWidth) / 2;
+    } else if (textAlign == 2) {
+      lineLeft = box.right - lineWidth;
+    }
+    // 布局矩形与原 box 保持同宽（对齐只挪起点）；仅当未开省略号且文字比
+    // box 宽时向右放宽，避免 GenericTypographic 把尾字裁掉。
+    int drawRight = std::max(box.right, lineLeft);
+    if (lineWidth > box.width()) {
+      drawRight = std::max(drawRight, lineLeft + lineWidth + pixelSize * 2);
+    }
+    canvas.drawRunStyled(
+        line,
+        Rect{lineLeft, lineTop, drawRight, lineTop + linePixels},
+        ink, pixelSize, bold, false, fontFamily);
     if (end == std::string::npos) break;
     lineTop += linePixels;
     start = end + 1;
