@@ -116,7 +116,41 @@ assets/                     SVG 图标、应用图标与 layouts/*.xml
 src/main.py                 兼容入口与启动函数
 src/common.py               通用常量、坐标换算、自绘适配与基础几何
 src/app_base.py             基础窗口、控件装配与共享布局行为
-src/app_app.py              页面交互、聊天窗口、文件预览和模型页行为
+src/app_app.py              页面路由与窗口级交互胶水（按菜单界面分发事件）
+src/pages/chat/           聊天页模块
+  chat_page.py            页面级命中/点击分发
+  composer.py             输入区、输入状态与消息提交
+  sessions.py             会话列表、搜索过滤与消息加载
+  run_status.py           运行状态、流式事件与结束处理
+  model_picker.py         模型/推理强度选择弹层
+  access_popup.py         访问权限选择弹层
+  history.py              消息预览、历史分页与链接打开
+src/pages/files/          文件与 Git 文件预览模块
+  file_page.py            视图按钮与页面级命中/点击分发
+  file_preview.py         预览区背景、提示条与占位绘制
+  file_editor.py          编辑视图、高亮配置与视图模式切换
+  file_tree.py            文件树状态、节点加载、选择与展开
+  file_io.py              文件读取任务池与异步结果应用
+  file_tips.py            视图按钮提示与悬浮延迟显示
+  file_media.py           图片、视频与 SVG 内嵌预览
+  tree_actions.py         文件树右键菜单、重命名与删除
+src/pages/git/git_page.py Git 页源代码管理交互
+src/pages/model/          模型服务与设置页模块
+  model_paint.py          供应商/模型卡片与状态绘制
+  model_state.py          选择状态、模型标签与列表行命中
+  model_modal.py          新增/编辑/删除弹窗与输入框同步
+  model_test.py           模型连接测试
+  model_refresh.py        刷新模型列表流程
+  model_actions.py        页面按钮动作分发
+  model_menu.py           供应商右键菜单
+  model_interaction.py    悬停、点击与滚轮交互
+  settings_page.py        设置页分类导航
+src/pages/project/        项目切换与管理模块
+  project_menu.py         项目下拉菜单
+  project_drop.py         拖放确认弹窗
+  project_state.py        项目列表维护、切换与状态应用
+src/ui_utils.py             公共 UI 工具函数（卡片、胶囊、按钮、阴影、弹窗定位、预览适配）
+src/ui_controls.py          页面共用弹窗与锚定菜单控制器
 src/chat_render.py          聊天消息、工具调用和附件转换为 MarkdownPreview 块
 src/file_helpers.py         文件类型、读取、Git 版本视图和预览辅助
 src/theme.py                主题、语言高亮和项目设置配置
@@ -130,6 +164,10 @@ tests/test_core.py          核心逻辑单元测试（标准 Python + AiPy 运�
 tests/check_agentclient.py  真实 exe 端到端验收（隔离夹具，不污染本机配置）
 build_dist.py               打包 dist/Codev.exe
 ```
+
+源码导入约定：每个 `import` 单独一行，按标准库 / AiPy 平台库 / 项目内模块分组；
+优先 `import 模块` 并通过 `模块.名称` 调用，少量符号使用短 `from 模块 import 名称`，
+不使用星号导入、多行括号导入或长枚举导入。
 
 ## 构建与运行
 

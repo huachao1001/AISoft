@@ -1,4 +1,4 @@
-"""Codev 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
+﻿"""Codev 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
 
 覆盖 codex_data / model_store / main 中不依赖窗口的真实逻辑：
 rollout 会话扫描、超长 session_meta、文件树压缩、Codex CLI 执行与停止、
@@ -314,21 +314,93 @@ def _click(client, url, key="expanded"):
     # 在 CPython 中模拟原生预览已处理的事件，实际点击走桌面测试。
     action = client.activity_links.get(url)
     if url in client.chat_image_paths:
-        client.on_chat_link(["image", client.chat_image_paths[url]])
+        client.chat_history.on_chat_link(["image", client.chat_image_paths[url]])
     elif action is None:
-        client.on_chat_link(["link", url])
+        client.chat_history.on_chat_link(["link", url])
     elif action.get("kind") == "file":
-        client.on_chat_link(["file", action["path"]])
+        client.chat_history.on_chat_link(["file", action["path"]])
     else:
         action[key] = not action.get(key, False)
-        client.on_chat_link(["toggle", action])
+        client.chat_history.on_chat_link(["toggle", action])
 
 
 _install_runtime_stubs()
 
+import fs  # noqa: E402
+import ui  # noqa: E402
+
+import src.app_base as app_base  # noqa: E402
+import src.chat_render as chat_render  # noqa: E402
 import src.codex_data as codex_data  # noqa: E402
-import src.model_store as model_store  # noqa: E402
+import src.common as common  # noqa: E402
+import src.file_helpers as file_helpers  # noqa: E402
 import src.main as app_main  # noqa: E402
+import src.model_store as model_store  # noqa: E402
+import src.source_control as source_control  # noqa: E402
+import src.theme as theme_mod  # noqa: E402
+
+
+def _mount_components(app):
+    from src.ui_controls import DialogPresenter, PopupController
+    from src.pages.chat.access_popup import ChatAccessPopup
+    from src.pages.chat.chat_page import ChatPage
+    from src.pages.chat.composer import ChatComposer
+    from src.pages.chat.history import ChatHistory
+    from src.pages.chat.model_picker import ChatModelPicker
+    from src.pages.chat.run_status import ChatRunStatus
+    from src.pages.chat.sessions import ChatSessions
+    from src.pages.files.file_editor import FileEditor
+    from src.pages.files.file_io import FileIO
+    from src.pages.files.file_media import FileMediaPreview
+    from src.pages.files.file_page import FilePage
+    from src.pages.files.file_preview import FilePreview
+    from src.pages.files.file_tips import FileTips
+    from src.pages.files.file_tree import FileTreePanel
+    from src.pages.files.tree_actions import TreeActions
+    from src.pages.git.git_page import GitPage
+    from src.pages.model.model_actions import ModelActions
+    from src.pages.model.model_interaction import ModelInteraction
+    from src.pages.model.model_menu import ModelMenu
+    from src.pages.model.model_modal import ModelModal
+    from src.pages.model.model_paint import ModelPaint
+    from src.pages.model.model_refresh import ModelRefresh
+    from src.pages.model.model_state import ModelState
+    from src.pages.model.model_test import ModelTest
+    from src.pages.model.settings_page import SettingsPage
+    from src.pages.project.project_drop import ProjectDrop
+    from src.pages.project.project_menu import ProjectMenu
+    from src.pages.project.project_state import ProjectState
+    app.dialogs = DialogPresenter(app)
+    app.popups = PopupController(app)
+    app.chat_access = ChatAccessPopup(app)
+    app.chat_page = ChatPage(app)
+    app.chat_composer = ChatComposer(app)
+    app.chat_history = ChatHistory(app)
+    app.chat_model_picker = ChatModelPicker(app)
+    app.chat_run = ChatRunStatus(app)
+    app.chat_sessions = ChatSessions(app)
+    app.file_editor = FileEditor(app)
+    app.file_io = FileIO(app)
+    app.file_media = FileMediaPreview(app)
+    app.file_page = FilePage(app)
+    app.file_preview = FilePreview(app)
+    app.file_tips = FileTips(app)
+    app.file_tree_panel = FileTreePanel(app)
+    app.tree_actions = TreeActions(app)
+    app.git_page = GitPage(app)
+    app.model_actions = ModelActions(app)
+    app.model_interaction = ModelInteraction(app)
+    app.model_menu_actions = ModelMenu(app)
+    app.model_dialog = ModelModal(app)
+    app.model_paint = ModelPaint(app)
+    app.model_refresh = ModelRefresh(app)
+    app.model_state = ModelState(app)
+    app.model_test = ModelTest(app)
+    app.settings_page = SettingsPage(app)
+    app.project_drop = ProjectDrop(app)
+    app.project_menu_page = ProjectMenu(app)
+    app.project_state = ProjectState(app)
+    return app
 
 
 def write_text(path, text):
@@ -600,7 +672,7 @@ class SessionScanTests(unittest.TestCase):
         self.assertNotIn("hidden", str(messages))
         links = {}
         images = {}
-        parts = app_main._chat_parts(messages, "", [], "", "", None, links, images)
+        parts = chat_render._chat_parts(messages, "", [], "", "", None, links, images)
         doc = _block_text(parts)
         self.assertEqual(list(images), ["attachment:0", "attachment:1"])
         self.assertEqual(doc.count("![图片 "), 2)
@@ -611,7 +683,7 @@ class SessionScanTests(unittest.TestCase):
         self.assertIn("用时 25 分 42 秒", doc)
         self.assertNotIn("使用缩略图", doc)
         links["agentclient:activity/0"]["expanded"] = True
-        parts = app_main._chat_parts(messages, "", [], "", "", None, {})
+        parts = chat_render._chat_parts(messages, "", [], "", "", None, {})
         doc = _block_text(parts)
         self.assertIn("已选择 使用缩略图", doc)
         self.assertIn("已查看 1 张图像", doc)
@@ -670,7 +742,7 @@ class SessionScanTests(unittest.TestCase):
         rows.extend([row, message_row("user", "[Image #1] 普通文字")])
         messages = codex_data.parse_session_messages("\n".join(json.dumps(r) for r in rows))
         images = {}
-        parts = app_main._chat_parts(messages, "", [], "", "", None, {}, images)
+        parts = chat_render._chat_parts(messages, "", [], "", "", None, {}, images)
         doc = _block_text(parts)
         self.assertEqual(list(images.values()), [source] * 3)
         self.assertEqual(sum(p[0] == "attachments" for p in parts), 4)
@@ -864,11 +936,12 @@ class FileTreeTests(unittest.TestCase):
         self.assertEqual(model.git_kind(os.path.join(self.root, "z")), "")
         for conflict in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]:
             self.assertEqual(codex_data._git_kind(conflict), "!")
-        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client = app_base.AgentClientBase.__new__(app_base.AgentClientBase)
+        _mount_components(client)
         client.file_model = model
         client.tree_generation = 2
         client.tree_busy = True
-        client._apply_file_read_result(["tree", 1, None])
+        client.file_io._apply_file_read_result(["tree", 1, None])
         self.assertTrue(client.tree_busy)
         self.assertEqual(model.git_kind(os.path.join(self.root, "x")), "MIX")
         rows.append(["UU", "x/sub/conflict"])
@@ -881,20 +954,21 @@ class FileTreeTests(unittest.TestCase):
         bin_path = os.path.join(self.root, "data.xyz")
         with open(bin_path, "wb") as handle:
             handle.write(bytes([0, 1, 2, 3, 4, 5, 0x5B, 0x7F]))
-        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client = app_base.AgentClientBase.__new__(app_base.AgentClientBase)
+        _mount_components(client)
         client.file_generation = 0
         client.file_view_modes = {}
         client.file_model = type("M", (), {"git_kind": lambda self, p: ""})()
-        text_node = client._load_file_node(
+        text_node = client.file_tree_panel._load_file_node(
             {"path": text_path, "label": "notes.xyz"})
         self.assertTrue(text_node["supported"])
-        bin_node = client._load_file_node(
+        bin_node = client.file_tree_panel._load_file_node(
             {"path": bin_path, "label": "data.xyz"})
         self.assertFalse(bin_node["supported"])
-        self.assertTrue(app_main._looks_like_text(b""))
-        self.assertTrue(app_main._looks_like_text("中文文本\n".encode("utf-8")))
-        self.assertFalse(app_main._looks_like_text(b"abc\x00def"))
-        self.assertFalse(app_main._looks_like_text(b"\x01\x02\x03\x04\x05"))
+        self.assertTrue(file_helpers._looks_like_text(b""))
+        self.assertTrue(file_helpers._looks_like_text("中文文本\n".encode("utf-8")))
+        self.assertFalse(file_helpers._looks_like_text(b"abc\x00def"))
+        self.assertFalse(file_helpers._looks_like_text(b"\x01\x02\x03\x04\x05"))
 
     def test_compact_and_expand(self):
         model = codex_data.FileTreeModel(self.root)
@@ -1699,7 +1773,7 @@ class ModelStoreTests(unittest.TestCase):
 
 class SourceControlTests(unittest.TestCase):
     def test_status_keeps_index_worktree_and_original_name_separate(self):
-        scm = app_main.source_control
+        scm = source_control
         fields = [
             "# branch.oid a1", "# branch.head main",
             "1 MM N... 100644 100644 100644 ab cd dir/有 空格.txt",
@@ -1720,12 +1794,12 @@ class SourceControlTests(unittest.TestCase):
         self.assertEqual(scm.stage_args(True, True, None), ["rm", "--cached", "-r", "--", "."])
 
     def test_staged_preview_never_falls_back_to_worktree(self):
-        limit = app_main.MAX_TEXT_PREVIEW
-        with patch.object(app_main.ui, "git_file_diff", return_value=None, create=True) as git:
-            with patch.object(app_main.fs, "read_range", create=True) as read:
-                self.assertIsNone(app_main._read_change_worker("a.bin", 1, "ab", "cd", limit + 1)[3])
+        limit = common.MAX_TEXT_PREVIEW
+        with patch.object(ui, "git_file_diff", return_value=None, create=True) as git:
+            with patch.object(fs, "read_range", create=True) as read:
+                self.assertIsNone(file_helpers._read_change_worker("a.bin", 1, "ab", "cd", limit + 1)[3])
                 git.assert_called_once_with("a.bin", limit, "ab", "cd")
-                self.assertIsNone(app_main._read_change_worker("a.bin", 2, "cd", None, limit + 1)[3])
+                self.assertIsNone(file_helpers._read_change_worker("a.bin", 2, "cd", None, limit + 1)[3])
                 self.assertEqual(git.call_count, 1)
                 read.assert_not_called()
 
@@ -1745,62 +1819,64 @@ class MainLogicTests(unittest.TestCase):
 
     def test_project_picker_cancel_and_add(self):
         app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
         app.project = {"path": self.root}
         added = []
-        app._add_projects = added.append
+        app.project_state._add_projects = added.append
         with patch.object(os.filedialog, "folder", create=True,
                           side_effect=[None, self.root]) as picker:
-            app.on_project_add(None)
+            app.project_state.on_project_add(None)
             self.assertEqual(added, [])
-            app.on_project_add(None)
+            app.project_state.on_project_add(None)
             picker.assert_called_with("选择项目文件夹", self.root)
             self.assertEqual(added, [[self.root]])
 
     def test_restore_project_without_history_and_deduplicate_existing(self):
         app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
         app.codex = types.SimpleNamespace(build_projects=codex_data.build_projects)
         manual = os.path.join(self.root, "独立项目")
         os.makedirs(manual)
         missing = os.path.join(self.root, "offline")
         paths = [manual, manual + os.sep, missing, 42, None, "", self.root]
-        model_store.write_json_file(app_main._project_settings_path(),
+        model_store.write_json_file(theme_mod._project_settings_path(),
                                     {"paths": paths, "current": manual})
-        app.added_paths, current = app_main._load_project_settings()
+        app.added_paths, current = theme_mod._load_project_settings()
         self.assertEqual(app.added_paths, [manual, missing, self.root])
         app.all_sessions = [{"id": "old", "cwd": self.root, "title": "其他项目"}]
-        app.projects = app._collect_projects()
+        app.projects = app.project_state._collect_projects()
         self.assertEqual([p["path"] for p in app.projects], [self.root, manual])
-        app.project = app.projects[app._find_project_index(current)]
+        app.project = app.projects[app.project_state._find_project_index(current)]
         app.chat_list = types.SimpleNamespace(notify=lambda: None)
         app.history_generation = 4
         app.query = ""
-        app._load_project_sessions("old", False)
+        app.chat_sessions._load_project_sessions("old", False)
         self.assertEqual(app.filtered, [])
         self.assertEqual(app.messages, [])
         self.assertIsNone(app.current_session)
         self.assertTrue(app.new_session)
         self.assertEqual(app.history_generation, 5)
-        self.assertEqual(app._current_project_cwd(), manual)
+        self.assertEqual(app.project_state._current_project_cwd(), manual)
         app.all_sessions.append({"id": "first", "cwd": manual, "title": "当前项目"})
         app.query = "其他项目"
-        app._load_project_sessions("old", False)
+        app.chat_sessions._load_project_sessions("old", False)
         self.assertEqual(app.filtered, [])
         self.assertEqual(app.current_session["id"], "first")
-        self.assertEqual(len(app._collect_projects()), 2)
+        self.assertEqual(len(app.project_state._collect_projects()), 2)
 
     def test_acrylic_color_contract(self):
-        self.assertEqual(app_main.CHROME_BG, "#8CFBF8F8")
-        self.assertEqual(int(app_main.CHROME_BG[1:3], 16), 0x8C)
-        self.assertEqual(app_main.CHROME_BG[3:].upper(), "FBF8F8")
+        self.assertEqual(common.CHROME_BG, "#8CFBF8F8")
+        self.assertEqual(int(common.CHROME_BG[1:3], 16), 0x8C)
+        self.assertEqual(common.CHROME_BG[3:].upper(), "FBF8F8")
 
     def test_default_theme(self):
-        theme = app_main._load_theme_config()
+        theme = theme_mod._load_theme_config()
         self.assertEqual(theme["name"], "VS Code Light+")
         self.assertEqual(theme["colors"]["keyword"], "#0000FF")
         self.assertEqual(theme["colors"]["editor_background"], "#FFFFFF")
-        self.assertIn("vscode-dark", app_main.BUILTIN_THEMES)
-        self.assertIn("monokai", app_main.BUILTIN_THEMES)
-        self.assertIn("solarized-light", app_main.BUILTIN_THEMES)
+        self.assertIn("vscode-dark", theme_mod.BUILTIN_THEMES)
+        self.assertIn("monokai", theme_mod.BUILTIN_THEMES)
+        self.assertIn("solarized-light", theme_mod.BUILTIN_THEMES)
 
     def test_custom_theme_file_and_language_rules(self):
         os.makedirs(os.path.join(self.root, "themes"), exist_ok=True)
@@ -1825,7 +1901,7 @@ class MainLogicTests(unittest.TestCase):
                 }
             },
         }))
-        theme = app_main._load_theme_config()
+        theme = theme_mod._load_theme_config()
         self.assertEqual(theme["name"], "Midnight")
         self.assertEqual(theme["type"], "dark")
         self.assertEqual(theme["colors"]["editor_background"], "#101010")
@@ -1844,7 +1920,7 @@ class MainLogicTests(unittest.TestCase):
             "theme": "vscode-dark",
             "colors": {"keyword": "#FFAA00"},
         }))
-        theme = app_main._load_theme_config()
+        theme = theme_mod._load_theme_config()
         self.assertEqual(theme["name"], "VS Code Dark+")
         self.assertEqual(theme["colors"]["keyword"], "#FFAA00")
         self.assertEqual(theme["colors"]["plain"], "#D4D4D4")
@@ -1855,7 +1931,7 @@ class MainLogicTests(unittest.TestCase):
             "highlight_colors": {"keyword": "#123456"},
             "languages": {"demo": {"keywords": ["xx"]}},
         }))
-        theme = app_main._load_theme_config()
+        theme = theme_mod._load_theme_config()
         self.assertEqual(theme["colors"]["keyword"], "#123456")
         self.assertEqual(theme["languages"]["demo"]["keywords"], ["xx"])
         self.assertEqual(theme["colors"]["plain"], "#1F2328")
@@ -1885,34 +1961,35 @@ class MainLogicTests(unittest.TestCase):
             "archive.bin": ("plaintext", False),
         }
         for name, expected in cases.items():
-            self.assertEqual(app_main._editor_language(name), expected[0], name)
-            self.assertEqual(app_main._is_text_name(name), expected[1], name)
+            self.assertEqual(file_helpers._editor_language(name), expected[0], name)
+            self.assertEqual(file_helpers._is_text_name(name), expected[1], name)
 
     def test_file_views_follow_available_versions(self):
         node = {"name": "test.md", "text": "current", "dir": False, "supported": True}
-        self.assertEqual(app_main._file_views(node), ["source", "preview", "split"])
-        self.assertEqual(app_main._file_display(node), "source")
+        self.assertEqual(file_helpers._file_views(node), ["source", "preview", "split"])
+        self.assertEqual(file_helpers._file_display(node), "source")
         node["git_before"] = "old"
-        self.assertEqual(app_main._file_display(node), "diff")
-        self.assertEqual(app_main._file_views(node), ["source", "head", "diff", "preview", "split"])
+        self.assertEqual(file_helpers._file_display(node), "diff")
+        self.assertEqual(file_helpers._file_views(node), ["source", "head", "diff", "preview", "split"])
         for w in (720, 1360):
-            for mode, x in app_main._file_view_buttons(node, w):
-                self.assertEqual(app_main._file_view_at(node, x + 15, 56, w), mode)
-                self.assertEqual(app_main._file_view_at(node, x, 80, w), "")
+            for mode, x in file_helpers._file_view_buttons(node, w):
+                self.assertEqual(file_helpers._file_view_at(node, x + 15, 56, w), mode)
+                self.assertEqual(file_helpers._file_view_at(node, x, 80, w), "")
         node["name"] = "test.py"
-        self.assertEqual(app_main._file_views(node), ["source", "head", "diff"])
+        self.assertEqual(file_helpers._file_views(node), ["source", "head", "diff"])
         node["deleted"] = True
-        self.assertEqual(app_main._file_views(node), ["head", "diff"])
+        self.assertEqual(file_helpers._file_views(node), ["head", "diff"])
         node["git_before"] = ""
-        self.assertEqual(app_main._file_views(node), ["head"])
-        self.assertEqual(app_main._file_display(node), "head")
+        self.assertEqual(file_helpers._file_views(node), ["head"])
+        self.assertEqual(file_helpers._file_display(node), "head")
         node.update(name="test.png", supported=False, size=500, deleted=False)
-        self.assertEqual(app_main._file_views(node), ["photo"])
+        self.assertEqual(file_helpers._file_views(node), ["photo"])
         node["name"] = "test.pptx"
-        self.assertEqual(app_main._file_views(node), [])
+        self.assertEqual(file_helpers._file_views(node), [])
 
     def test_file_view_switching_reuses_diff_and_markdown(self):
-        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client = app_base.AgentClientBase.__new__(app_base.AgentClientBase)
+        _mount_components(client)
         client.win = types.SimpleNamespace(layout=lambda: None, invalidate=lambda: None)
         client.nav_mode = "files"
         client.file_mode = "text"
@@ -1923,10 +2000,10 @@ class MainLogicTests(unittest.TestCase):
         calls = []
         client.diff_view = types.SimpleNamespace(set_texts=lambda *args: calls.append(args))
         client.editor_key = ""
-        client._sync_code_editor(720, 500)
+        client.file_editor._sync_code_editor(720, 500)
         self.assertTrue(client.diff_view.visible)
         for mode in ("source", "preview", "split", "head", "diff"):
-            client._select_file_view(mode, 1360, 920)
+            client.file_editor._select_file_view(mode, 1360, 920)
             self.assertEqual(client.diff_view.visible, mode == "diff")
             self.assertEqual(client.code_editor.visible, mode in ("source", "head"))
             self.assertEqual(client.md_view.visible, mode in ("preview", "split"))
@@ -1937,32 +2014,32 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(calls, [("OLD", "NEW", "")])
 
     def test_file_preview_state_and_hex(self):
-        geo = app_main._file_preview_geometry(1080, 760)
+        geo = file_helpers._file_preview_geometry(1080, 760)
         self.assertEqual(geo["x"], 317)
         self.assertEqual(geo["w"], 1080 - 4 - 317)
         self.assertEqual(geo["body_y"], 80)
-        state = app_main._file_preview_state({"name": "a.py"}, "auto", geo)
+        state = file_helpers._file_preview_state({"name": "a.py"}, "auto", geo)
         self.assertEqual(state["view"], "text")
         self.assertTrue(state["supported"])
         self.assertEqual(state["notice_h"], 0)
         self.assertEqual(state["view_top"], 80)
-        prompt = app_main._file_preview_state({"name": "a.bin"}, "auto", geo)
+        prompt = file_helpers._file_preview_state({"name": "a.bin"}, "auto", geo)
         self.assertEqual(prompt["view"], "prompt")
         self.assertFalse(prompt["supported"])
         self.assertEqual(prompt["notice_h"], 40)
         self.assertEqual(prompt["view_top"], 120)
-        self.assertEqual(app_main._file_preview_state(
+        self.assertEqual(file_helpers._file_preview_state(
             {"name": "a.bin"}, "text", geo)["view"], "text")
-        self.assertEqual(app_main._file_preview_state(
+        self.assertEqual(file_helpers._file_preview_state(
             {"name": "a.bin"}, "hex", geo)["view"], "hex")
         raw = bytes([0, 1, 31, 32, 65, 126, 127, 255]) + b"ABCDEFGH"
-        dump = app_main._hex_dump_model(raw)
+        dump = file_helpers._hex_dump_model(raw)
         lines = dump["text"].splitlines()
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith(
             "00000000  00 01 1F 20 41 7E 7F FF"))
         self.assertIn("|... A~..ABCDEFGH|", lines[0])
-        dump2 = app_main._hex_dump_model(b"A" * 16 + b"B" * 16)
+        dump2 = file_helpers._hex_dump_model(b"A" * 16 + b"B" * 16)
         lines2 = dump2["text"].splitlines()
         self.assertEqual(len(lines2), 2)
         self.assertTrue(lines2[0].startswith("00000000  41 41 41"))
@@ -1970,15 +2047,16 @@ class MainLogicTests(unittest.TestCase):
 
     def test_preview_utf8_and_late_file_results(self):
         raw = ("a" * 65535 + "文字😀").encode()
-        self.assertEqual(app_main._preview_text(raw, False)[-3:], "文字😀")
+        self.assertEqual(file_helpers._preview_text(raw, False)[-3:], "文字😀")
         for missing in (1, 2, 3):
-            self.assertEqual(app_main._preview_text(raw[:-missing], True)[-2:], "文字")
-        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+            self.assertEqual(file_helpers._preview_text(raw[:-missing], True)[-2:], "文字")
+        client = app_base.AgentClientBase.__new__(app_base.AgentClientBase)
+        _mount_components(client)
         client.current_file = {"path": "same.txt", "generation": 3}
         client.file_mode = "hex"
-        client._apply_file_read_result(["file", 2, "text", "stale", None, ""])
+        client.file_io._apply_file_read_result(["file", 2, "text", "stale", None, ""])
         self.assertNotIn("text", client.current_file)
-        client._apply_file_read_result(["file", 3, "text", "new", None, ""])
+        client.file_io._apply_file_read_result(["file", 3, "text", "new", None, ""])
         self.assertEqual(client.current_file["text"], "new")
         self.assertEqual(client.file_mode, "hex")
 
@@ -1987,35 +2065,35 @@ class MainLogicTests(unittest.TestCase):
             path = os.path.join(root, "large.pptx")
             with open(path, "wb") as fp:
                 fp.write(b"PK\x00" + b"x" * 70000)
-            data = app_main._read_file_worker(path, 2, "text", False, 70003)
+            data = file_helpers._read_file_worker(path, 2, "text", False, 70003)
             self.assertEqual(data[3], "PK\ufffd" + "x" * (65536 - 3))
             diff = [b"old", b"new", "\n@@ -1 +1 @@"]
-            with patch.object(app_main.ui, "git_file_diff", return_value=diff, create=True) as git:
-                data = app_main._read_file_worker(path, 3, "text", True, 5000000)
+            with patch.object(ui, "git_file_diff", return_value=diff, create=True) as git:
+                data = file_helpers._read_file_worker(path, 3, "text", True, 5000000)
                 self.assertEqual(data, ["file", 3, "text", "new", "old", diff[2]])
-                app_main._read_file_worker(path, 4, "text", True, 9000000)
-                git.assert_called_once_with(path, app_main.MAX_TEXT_PREVIEW)
-            with patch.object(app_main.ui, "git_file_diff", return_value=[b"", b"new", ""], create=True):
-                data = app_main._read_file_worker(path, 5, "text", True, 100, "U")
+                file_helpers._read_file_worker(path, 4, "text", True, 9000000)
+                git.assert_called_once_with(path, common.MAX_TEXT_PREVIEW)
+            with patch.object(ui, "git_file_diff", return_value=[b"", b"new", ""], create=True):
+                data = file_helpers._read_file_worker(path, 5, "text", True, 100, "U")
                 self.assertEqual(data, ["file", 5, "text", "new", "", ""])
 
     def test_sanitize_editor_text_for_clipboard_safe_binary(self):
         raw = "A\x00B\x01C\n\tD\x7fE\x85F"
-        cleaned = app_main._sanitize_editor_text(raw)
+        cleaned = file_helpers._sanitize_editor_text(raw)
         self.assertEqual(cleaned, "A\ufffdB\ufffdC\n\tD\ufffdE\ufffdF")
-        self.assertEqual(app_main._sanitize_editor_text(None), "")
+        self.assertEqual(file_helpers._sanitize_editor_text(None), "")
 
     def test_geometry_helpers(self):
-        self.assertEqual(app_main._input_top(760), 568)
-        self.assertEqual(app_main._send_x(1080), 324 + (1080 - 336) - 60)
-        self.assertEqual(app_main._nav_hit(30, 64), "nav_file")
-        self.assertEqual(app_main._nav_hit(30, 112), "nav_chat")
-        self.assertEqual(app_main._nav_hit(30, 159), "nav_git")
+        self.assertEqual(common._input_top(760), 568)
+        self.assertEqual(common._send_x(1080), 324 + (1080 - 336) - 60)
+        self.assertEqual(common._nav_hit(30, 64), "nav_file")
+        self.assertEqual(common._nav_hit(30, 112), "nav_chat")
+        self.assertEqual(common._nav_hit(30, 159), "nav_git")
 
 
 class ChatPreviewTests(unittest.TestCase):
     def test_empty(self):
-        self.assertEqual(app_main._chat_parts([], "", [], "", "", None, {}), [])
+        self.assertEqual(chat_render._chat_parts([], "", [], "", "", None, {}), [])
 
     def test_output_cards_and_links(self):
         path = "C:/测试文件/研究院-端侧智能（修订版）.pptx"
@@ -2023,7 +2101,7 @@ class ChatPreviewTests(unittest.TestCase):
         second = ':codex-file-citation{purpose="output" path="C:/报告 [2].pdf"}'
         links = {}
         msg = [{"role": "assistant", "text": "已完成。\n" + token + "\n完毕。"}]
-        parts = app_main._chat_parts(msg, "", [{"text": second}], "", "", None, links)
+        parts = chat_render._chat_parts(msg, "", [{"text": second}], "", "", None, links)
         self.assertEqual(sum(p[0] == "output" for p in parts), 2)
         self.assertIn(["output", "研究院-端侧智能（修订版）.pptx", "agentclient:output/0"], parts)
         self.assertIn(["output", "报告 [2].pdf", "agentclient:output/1"], parts)
@@ -2032,10 +2110,11 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertIn("已完成。", doc)
         self.assertIn("完毕。", doc)
         self.assertEqual(links["agentclient:output/0"], {"kind": "file", "path": path})
-        client = app_main.AgentClientBase.__new__(app_main.AgentClientBase)
+        client = app_base.AgentClientBase.__new__(app_base.AgentClientBase)
+        _mount_components(client)
         client.activity_links = links
         client.chat_image_paths = {}
-        with patch.object(client, "_open_chat_target") as opened:
+        with patch.object(client.chat_history, "_open_chat_target") as opened:
             _click(client, "agentclient:output/0")
             opened.assert_called_once_with(path)
         self.assertIn(token, msg[0]["text"])
@@ -2047,7 +2126,7 @@ class ChatPreviewTests(unittest.TestCase):
                    ("assistant", token.replace("output", "input"))]
         for role, body in samples:
             links = {}
-            parts = app_main._chat_parts([{"role": role, "text": body}], "", [],
+            parts = chat_render._chat_parts([{"role": role, "text": body}], "", [],
                                              "", "", None, links)
             self.assertIn([role, body], parts)
             self.assertFalse(links)
@@ -2056,7 +2135,7 @@ class ChatPreviewTests(unittest.TestCase):
         messages = [{"role": "user", "text": "## 标题\n\n- 列表"},
                     {"role": "assistant", "text": "**回复**"}]
         live = [{"text": "  "}, {"text": "~~~py\n    print(1)"}]
-        parts = app_main._chat_parts(messages, "下一条", live, "运行中", "执行测试", None, {})
+        parts = chat_render._chat_parts(messages, "下一条", live, "运行中", "执行测试", None, {})
         self.assertEqual(parts, [
             ["user", "## 标题\n\n- 列表"], ["assistant", "**回复**"], ["user", "下一条"],
             ["assistant", "~~~py\n    print(1)"], ["status", "运行中"], ["detail", "执行测试"]])
@@ -2065,13 +2144,13 @@ class ChatPreviewTests(unittest.TestCase):
 
     def test_marker_collision(self):
         raw = "~~~\r\n:::\r\n:::assistant\r::::\r\n~~~"
-        parts = app_main._chat_parts([], raw, [], "状态", "", None, {})
+        parts = chat_render._chat_parts([], raw, [], "状态", "", None, {})
         self.assertEqual(parts, [["user", "~~~\n:::\n:::assistant\n::::\n~~~"], ["status", "状态"]])
 
     def test_all_loaded_messages_keep_their_full_text(self):
         messages = [{"role": "assistant", "text": "past-" + str(i)} for i in range(51)]
         messages[-1]["text"] = "字" * 6001
-        parts = app_main._chat_parts(messages, "pending", [], "", "", None, {})
+        parts = chat_render._chat_parts(messages, "pending", [], "", "", None, {})
         doc = _block_text(parts)
         self.assertIn("past-0\n", doc)
         self.assertIn("past-1\n", doc)
@@ -2127,26 +2206,27 @@ class ChatPreviewTests(unittest.TestCase):
         app.messages = [{"role": "user", "text": "First"}]
         app.live_items = []
         app.run_status_text = app.run_status_detail = ""
+        _mount_components(app)
         self.app = app
 
     def test_history_prepend_preserves_scroll_and_rejects_previous_session(self):
         app = self.app
         app.current_session = {"path": "old-session"}
         app.messages = [{"role": "user", "text": "Last" * 300}]
-        app._sync_chat_preview(1080, 760, True)
+        app.chat_history._sync_chat_preview(1080, 760, True)
         app.history_before = 8000
         app.history_busy = True
         self.view.scroll = 26
         distance = self.view.max_scroll - self.view.scroll
         result = ["history", 0, 8000, 4000, [{"role": "user", "text": "First" * 200}]]
-        app._apply_history_page(result)
+        app.chat_history._apply_history_page(result)
         self.assertEqual(self.view.max_scroll - self.view.scroll, distance)
         self.assertEqual(len(app.messages), 2)
-        app._apply_history_page(result)
+        app.chat_history._apply_history_page(result)
         self.assertEqual(len(app.messages), 2)
-        app._reset_history()
+        app.chat_history._reset_history()
         app.history_before = 8000
-        app._apply_history_page(result)
+        app.chat_history._apply_history_page(result)
         self.assertEqual(len(app.messages), 2)
 
     def test_codegraph_calls_expand_independently_and_show_literal_output(self):
@@ -2162,7 +2242,7 @@ class ChatPreviewTests(unittest.TestCase):
         app = self.app
         app.messages = [{"role": "user", "text": "问题",
                          "activity": {"expanded": True, "steps": steps}}]
-        app._sync_chat_preview(1080, 760, True)
+        app.chat_history._sync_chat_preview(1080, 760, True)
         self.assertIn("CodeGraph explore · 2 次调用", self.view.text)
         group = list(app.activity_links)[-1]
         _click(app, group)
@@ -2187,16 +2267,16 @@ class ChatPreviewTests(unittest.TestCase):
         source = "data:image/png;base64,AAAA"
         failed = "data:image/png;base64,broken"
         self.app.messages = [{"role": "user", "text": "问题", "images": [source, source]}]
-        with patch.object(app_main.ui, "picture", create=True, side_effect=[object(), None]) as decode:
-            self.app._sync_chat_preview(1080, 760, True)
+        with patch.object(ui, "picture", create=True, side_effect=[object(), None]) as decode:
+            self.app.chat_history._sync_chat_preview(1080, 760, True)
             self.app.messages[0]["images"].append(failed)
-            self.app._sync_chat_preview(1080, 760, False)
+            self.app.chat_history._sync_chat_preview(1080, 760, False)
             self.assertEqual(decode.call_count, 2)
             self.assertEqual(decode.call_args_list[0].args, (source, 320))
             self.assertEqual(len(self.view.image_sources), 2)
             self.assertIn("![图片 3](attachment:2)", self.view.text)
             self.app.messages = []
-            self.app._sync_chat_preview(1080, 760, True)
+            self.app.chat_history._sync_chat_preview(1080, 760, True)
             self.assertEqual(self.app.chat_thumbnails, {})
             self.assertEqual(self.view.image_sources, {})
 
@@ -2204,8 +2284,8 @@ class ChatPreviewTests(unittest.TestCase):
         self.app.messages = [{"role": "user", "text": "图片", "images": ["data:image/png;base64,AAAA"],
                               "activity": {"expanded": True, "steps": [
                                   {"kind": "image", "expanded": True, "path": "file:///C:/local.png"}]}}]
-        self.app._sync_chat_preview(1080, 760, True)
-        with patch.object(self.app, "_open_picture") as show:
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
+        with patch.object(self.app.chat_history, "_open_picture") as show:
             for alias, source in self.app.chat_image_paths.items():
                 self.assertIn("](" + alias + ")](" + alias + ")", self.view.text)
                 _click(self.app, alias)
@@ -2217,7 +2297,7 @@ class ChatPreviewTests(unittest.TestCase):
         step = {"kind": "command", "label": command, "expanded": True}
         self.app.messages = [{"role": "user", "text": "问题", "activity": {
             "expanded": True, "steps": [step, {"kind": "command", "label": "git diff"}]}}]
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         before = self.view.text
         self.assertIn("[›]", before)
         self.assertNotIn("展开", before)
@@ -2234,7 +2314,7 @@ class ChatPreviewTests(unittest.TestCase):
         step = {"kind": "command", "label": command, "expanded": True}
         self.app.messages = [{"role": "user", "text": "问题", "activity": {
             "expanded": True, "steps": [step]}}]
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         before = self.view.text
         self.assertIn("Get-Location Get-ChildItem", before)
         self.assertNotIn("Get-Location\nGet-ChildItem", before)
@@ -2255,7 +2335,7 @@ class ChatPreviewTests(unittest.TestCase):
                                               "paths": ["中文 file.txt"]}]}}]
             self.app.messages.append({"role": "assistant", "text":
                 ':codex-file-citation{path="中文 file.txt" purpose="output"}'})
-            self.app._sync_chat_preview(1080, 760, True)
+            self.app.chat_history._sync_chat_preview(1080, 760, True)
             url = next(u for u in self.app.activity_links if "/file/" in u)
             output = next(u for u in self.app.activity_links if u.startswith("agentclient:output/"))
             self.assertIn("](" + url + ")", self.view.text)
@@ -2285,7 +2365,7 @@ class ChatPreviewTests(unittest.TestCase):
             {"role": "user", "text": "问题", "activity": a},
             {"role": "assistant", "text": "最终回复"},
             {"role": "user", "text": "问题", "activity": b}]
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         before = self.view.text
         self.assertIn("用时 3 分 7 秒", before)
         self.assertIn("思考过程", before)
@@ -2320,7 +2400,7 @@ class ChatPreviewTests(unittest.TestCase):
         app.messages = [{"role": "user", "text": "问题",
                          "activity": {"expanded": True, "steps": steps}},
                         {"role": "assistant", "text": "结论"}]
-        app._sync_chat_preview(1080, 760, True)
+        app.chat_history._sync_chat_preview(1080, 760, True)
         before = self.view.text
         self.assertIn("已编辑 2 个文件", before)
         self.assertIn("CodeGraph", before)
@@ -2353,28 +2433,28 @@ class ChatPreviewTests(unittest.TestCase):
         run = {"status": "thinking", "status_text": "正在思考…",
                "activity": {"steps": [step]}}
         app.active_run = run
-        app._on_codex_run_event(run)
+        app.chat_run._on_codex_run_event(run)
         self.assertEqual(self.view.text.count("正在思考"), 2)
         self.assertEqual(app.activity_links, {})
         step["text"] = "摘要"
-        app._on_codex_run_event(run)
+        app.chat_run._on_codex_run_event(run)
         link, = app.activity_links
         updates = self.view.text_updates
         step["text"] += "追加"
-        app._on_codex_run_event(run)
+        app.chat_run._on_codex_run_event(run)
         self.assertEqual(self.view.text_updates, updates)
         self.assertNotIn("摘要", self.view.text)
         _click(app, link)
         self.assertIn("摘要追加", self.view.text)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         step["text"] += "完成"
-        app._on_codex_run_event(run)
+        app.chat_run._on_codex_run_event(run)
         self.assertIn("摘要追加完成", self.view.text)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.view.scroll = 10
         run.update(status="replying", status_text="正在生成回复…",
                    live_items=[{"text": "正文"}])
-        app._on_codex_run_event(run)
+        app.chat_run._on_codex_run_event(run)
         self.assertNotIn("正在思考", self.view.text)
         self.assertIn("思考过程", self.view.text)
         _click(app, link)
@@ -2384,23 +2464,23 @@ class ChatPreviewTests(unittest.TestCase):
 
     def test_duration_without_steps_and_live_activity(self):
         links = {}
-        parts = app_main._chat_parts(
+        parts = chat_render._chat_parts(
             [{"role": "user", "text": "U", "activity": {"duration_ms": 2400}}],
             "", [], "", "", None, links)
         self.assertIn(["fold", "用时 2 秒", "", "", False], parts)
         self.assertEqual(links, {})
         run = {"status": "tool", "activity": {"steps": [{"kind": "command"}]}}
-        parts = app_main._chat_parts([], "U", [], "执行命令", "隐藏的输出", run, links)
+        parts = chat_render._chat_parts([], "U", [], "执行命令", "隐藏的输出", run, links)
         doc = _block_text(parts)
         self.assertIn("正在思考", doc)
         self.assertIn("隐藏的输出", doc)
         self.assertEqual(len(links), 1)
 
     def test_first_layout_and_resize(self):
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertEqual((self.view.width, self.view.height), (759, 488))
         self.assertEqual(self.view.scroll, self.view.max_scroll)
-        self.app._sync_chat_preview(980, 700, False)
+        self.app.chat_history._sync_chat_preview(980, 700, False)
         self.assertEqual((self.view.width, self.view.height), (659, 428))
         self.assertEqual(self.view.text_updates, 1)
         self.assertIs(self.app.chat_preview, self.view)
@@ -2408,7 +2488,7 @@ class ChatPreviewTests(unittest.TestCase):
     def test_chat_content_width(self):
         for width in (720, 980, 1037, 1038, 1080, 1440, 1920):
             with self.subTest(width=width):
-                self.app._sync_chat_preview(width, 760, False)
+                self.app.chat_history._sync_chat_preview(width, 760, False)
                 self.assertEqual(self.view.width, width - 321)
                 self.assertGreaterEqual(self.view.pad_x, 18)
                 content = self.view.width - 2 * self.view.pad_x
@@ -2417,41 +2497,41 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertEqual(self.view.text_updates, 1)
 
     def test_stream_follow_and_scrollback(self):
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         self.app.live_items = [{"text": "part"}]
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.view.scroll = 5
         self.view.selection = [0, 5]
         self.app.live_items[0]["text"] += " two"
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertEqual(self.view.scroll, 5)
         self.assertEqual(self.view.selected, "First")
         self.assertIn("part two", self.view.text)
 
     def test_same_length_update_and_selection(self):
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         self.view.selection = [0, 5]
         self.app.messages[0]["text"] = "Other"
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertIsNone(self.view.selection)
         self.assertIn("Other", self.view.text)
 
     def test_reset_on_session_switch(self):
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         self.view.scroll = 1
         self.view.selection = [0, 5]
-        self.app._sync_chat_preview(1080, 760, True)
+        self.app.chat_history._sync_chat_preview(1080, 760, True)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.assertIsNone(self.view.selection)
 
     def test_hidden_and_return(self):
         self.app.nav_mode = "files"
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertFalse(self.view.visible)
         self.assertEqual(self.view.text_updates, 0)
         self.app.nav_mode = "chat"
-        self.app._sync_chat_preview(1080, 760, False)
+        self.app.chat_history._sync_chat_preview(1080, 760, False)
         self.assertTrue(self.view.visible)
         self.assertIn("First", self.view.text)
 

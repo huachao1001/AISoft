@@ -1,11 +1,12 @@
 """文件树、文件读取和文件预览相关的纯函数。"""
 
 import os
+
 import fs
 import ui
+
 import src.codex_data as codex_data
-from src.common import *
-from src.common import _in_rect, _file_type_icon
+import src.common as common
 
 
 def _history_worker(path, before, generation):
@@ -40,9 +41,9 @@ def _git_status_worker(root, generation):
 
 def _read_change_worker(path, generation, base, target, size):
     try:
-        if target is None and size > MAX_TEXT_PREVIEW:
+        if target is None and size > common.MAX_TEXT_PREVIEW:
             return ["file", generation, "text", None, None, ""]
-        diff = ui.git_file_diff(path, MAX_TEXT_PREVIEW, base, target)
+        diff = ui.git_file_diff(path, common.MAX_TEXT_PREVIEW, base, target)
         if diff is not None:
             return ["file", generation, "text", _preview_text(diff[1], False),
                     _preview_text(diff[0], False), diff[2]]
@@ -53,9 +54,9 @@ def _read_change_worker(path, generation, base, target, size):
 def _read_file_worker(path, generation, mode, supported, size, git_kind=""):
     """读取单个文件并保留旧调用者需要的 Git 差异语义。"""
     try:
-        limit = MAX_HEX_PREVIEW
+        limit = common.MAX_HEX_PREVIEW
         if supported:
-            limit = MAX_TEXT_PREVIEW
+            limit = common.MAX_TEXT_PREVIEW
             if size <= limit:
                 diff = ui.git_file_diff(path, limit)
                 if diff is not None:
@@ -81,7 +82,7 @@ def _read_file_worker(path, generation, mode, supported, size, git_kind=""):
 def _read_file_tree_worker(path, generation, mode, supported, size):
     """文件树预览的快速读取任务，只访问工作区文件，不调用 Git。"""
     try:
-        limit = MAX_HEX_PREVIEW if not supported else MAX_TEXT_PREVIEW
+        limit = common.MAX_HEX_PREVIEW if not supported else common.MAX_TEXT_PREVIEW
         raw = fs.read_range(path, 0, limit)
         if raw is not None:
             if mode == "hex":
@@ -237,7 +238,7 @@ def _file_view_key(name):
     return base
 
 def _file_tree_icon(name):
-    return _file_type_icon(name)[0]
+    return common._file_type_icon(name)[0]
 
 def _file_preview_geometry(width, height, sidebar_width=256):
     right = width - 4
@@ -328,7 +329,7 @@ def _file_views(node):
         views.append("photo")
         return views
     if not node["supported"]:
-        if not deleted and ext in IMAGE_EXTS and node["size"] > 0 and node["size"] <= 12 * 1024 * 1024:
+        if not deleted and ext in common.IMAGE_EXTS and node["size"] > 0 and node["size"] <= 12 * 1024 * 1024:
             return ["photo"]
         return []
     if node.get("text") is None:
@@ -384,7 +385,7 @@ def _file_view_buttons(node, width):
 def _file_view_at(node, x, y, width):
     if y >= 41 and y < 71:
         for mode, left in _file_view_buttons(node, width):
-            if _in_rect(x, y, left, 41, 30, 30):
+            if common._in_rect(x, y, left, 41, 30, 30):
                 return mode
     return ""
 

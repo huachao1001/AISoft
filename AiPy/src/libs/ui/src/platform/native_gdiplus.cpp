@@ -1168,6 +1168,11 @@ class GdiplusCanvas : public Canvas {
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
     applyRunFormat(format);
 
+    // GenericTypographic 按含降部的字体行框居中，拉丁小写在框里视觉上偏低；
+    // 与中文一起看也像是贴着下沿。整行上移一点光学补偿（见 textOpticalBias）。
+    const int bias = textOpticalBias(fontSize);
+    const Rect textBox{box.left, box.top - bias, box.right, box.bottom - bias};
+
     if (!hasEmoji(wide)) {
       Gdiplus::Font* font =
           cachedFont(fontSize, bold, mono, false, italic, family);
@@ -1175,20 +1180,20 @@ class GdiplusCanvas : public Canvas {
       // 不裁字：溢出由调用方的 pushClip 管。让 GDI+ 自己截断会把
       // 「最后一行只差一个像素」变成「整个字没了」。
       const Gdiplus::RectF layout(
-          static_cast<Gdiplus::REAL>(box.left),
-          static_cast<Gdiplus::REAL>(box.top),
-          static_cast<Gdiplus::REAL>(box.width()),
-          static_cast<Gdiplus::REAL>(box.height()));
+          static_cast<Gdiplus::REAL>(textBox.left),
+          static_cast<Gdiplus::REAL>(textBox.top),
+          static_cast<Gdiplus::REAL>(textBox.width()),
+          static_cast<Gdiplus::REAL>(textBox.height()));
       graphics_->DrawString(wide.c_str(), static_cast<INT>(wide.size()), font,
                             layout, &format, &brush);
       return;
     }
     const std::vector<TextRun> runs = splitEmojiRuns(wide);
-    int x = box.left;
+    int x = textBox.left;
     for (const TextRun& run : runs) {
       if (run.emoji) {
         const int width = emojiMetrics(run.text, fontSize).width;
-        drawEmojiRun(graphics_, run.text, x, box, color, fontSize, bold,
+        drawEmojiRun(graphics_, run.text, x, textBox, color, fontSize, bold,
                      format);
         x += width;
         continue;
@@ -1198,10 +1203,11 @@ class GdiplusCanvas : public Canvas {
       if (font == nullptr) continue;
       const int width = measureRunWidth(graphics_, run.text, font, format);
       const Gdiplus::RectF layout(
-          static_cast<Gdiplus::REAL>(x), static_cast<Gdiplus::REAL>(box.top),
-          static_cast<Gdiplus::REAL>(std::max(box.width(),
+          static_cast<Gdiplus::REAL>(x),
+          static_cast<Gdiplus::REAL>(textBox.top),
+          static_cast<Gdiplus::REAL>(std::max(textBox.width(),
                                               width + fontSize * 4)),
-          static_cast<Gdiplus::REAL>(box.height()));
+          static_cast<Gdiplus::REAL>(textBox.height()));
       graphics_->DrawString(run.text.c_str(),
                             static_cast<INT>(run.text.size()), font, layout,
                             &format, &brush);
@@ -1250,6 +1256,9 @@ class GdiplusCanvas : public Canvas {
     Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
     applyRunFormat(format);
 
+    const int bias = textOpticalBias(fontSize);
+    const Rect textBox{box.left, box.top - bias, box.right, box.bottom - bias};
+
     // 逐码点走；代理对合成一个字符（一次画两个码元）。
     // emoji 按簇画整张彩色位图（ZWJ 序列/肤色修饰不能被拆开），普通字符仍逐字。
     const std::vector<WideCp> cps = decodeWide(wide);
@@ -1259,7 +1268,8 @@ class GdiplusCanvas : public Canvas {
       if (cpIsEmoji(cps, index)) {
         const std::size_t end = emojiClusterEnd(cps, index);
         const std::wstring part = clusterText(wide, cps, index, end);
-        drawEmojiRun(graphics_, part, x, box, color, fontSize, bold, format);
+        drawEmojiRun(graphics_, part, x, textBox, color, fontSize, bold,
+                     format);
         index = end;
         continue;
       }
@@ -1270,9 +1280,10 @@ class GdiplusCanvas : public Canvas {
         // 可视范围由调用方的 pushClip 控制。
         const Gdiplus::RectF layout(
             static_cast<Gdiplus::REAL>(x),
-            static_cast<Gdiplus::REAL>(box.top),
-            static_cast<Gdiplus::REAL>(std::max(box.width(), fontSize * 4)),
-            static_cast<Gdiplus::REAL>(box.height()));
+            static_cast<Gdiplus::REAL>(textBox.top),
+            static_cast<Gdiplus::REAL>(std::max(textBox.width(),
+                                                fontSize * 4)),
+            static_cast<Gdiplus::REAL>(textBox.height()));
         graphics_->DrawString(wide.c_str() + item.at,
                               static_cast<INT>(item.len), font, layout,
                               &format, &brush);
@@ -2207,6 +2218,14 @@ int lineHeight(int pixelSize, bool bold) {
   // （每次都要建 Bitmap + Graphics）。1.45 倍是微软雅黑在 96 DPI 下的自然行距。
   (void)bold;
   return static_cast<int>(pixelSize * 1.45f + 0.5f);
+}
+
+int textOpticalBias(int pixelSize) {
+  // 微软雅黑的拉丁小写比中文重心低约 0.1em：按字体行框居中时，纯小写文件名、
+  // 英文字段看起来低于行中心，中文也略贴下沿。取约 0.075em（13/14px 时
+  // 为 1px）上移做光学补偿，让中英文混排与行内图标/复选框的视觉中心对齐。
+  if (pixelSize <= 0) return 0;
+  return (pixelSize * 3 + 20) / 40;
 }
 
 // ── 编辑类文本的排版辅助 ──

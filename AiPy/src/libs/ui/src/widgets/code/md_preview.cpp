@@ -4008,12 +4008,13 @@ struct MarkdownPreview::Impl {
         const int w = advanceCached(line.text.substr(a, b - a), line.fontPx,
                                     span.bold, span.mono, span.italic, span.family);
         const int thickness = std::max(1, px(1));
+        const int bias = native::textOpticalBias(line.fontPx);
         if (style.linkUnderline && !span.url.empty() && w > 0) {
-          const int y = top + (line.height + line.fontPx) / 2 + px(1);
+          const int y = top - bias + (line.height + line.fontPx) / 2 + px(1);
           canvas.drawLine(left, y, left + w, y, thickness, paintColor);
         }
         if ((span.kind & kSpanStrike) && w > 0) {
-          const int y = top + line.height / 2;
+          const int y = top - bias + line.height / 2;
           canvas.drawLine(left, y, left + w, y, thickness, span.color);
         }
         return w + 2 * pad;

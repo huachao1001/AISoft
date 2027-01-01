@@ -73,6 +73,8 @@ EXPECTED_ASSET_FILES = {
     "images/nav_git_fill.svg",
     "images/nav_model.svg",
     "images/nav_model_fill.svg",
+    "images/nav_settings.svg",
+    "images/nav_settings_fill.svg",
     "images/view_source.svg",
     "images/view_preview.svg",
     "images/view_split.svg",
@@ -135,6 +137,7 @@ EXPECTED_ASSET_FILES = {
     "layouts/project_menu.xml",
     "layouts/project_row.xml",
     "layouts/tree_context_menu.xml",
+    "layouts/model_provider_menu.xml",
     "layouts/rename_dialog.xml",
     "layouts/delete_confirm.xml",
 }
@@ -595,6 +598,31 @@ def check_assets_and_contract():
         read_text(os.path.join(base, name))
         for base, _dirs, files in os.walk(os.path.join(PROJECT, "src"))
         for name in files if name.endswith(".py"))
+    import_problems = []
+    for base, _dirs, files in os.walk(os.path.join(PROJECT, "src")):
+        for name in sorted(files):
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, PROJECT).replace(os.sep, "/")
+            for lineno, line in enumerate(read_text(path).splitlines(), 1):
+                stripped = line.strip()
+                where = rel + ":" + str(lineno)
+                if not stripped.startswith(("import ", "from ")):
+                    continue
+                if stripped.endswith("(") or " import (" in stripped or stripped.startswith("import ("):
+                    import_problems.append(where + " 多行括号导入")
+                elif stripped.startswith("from ") and " import *" in stripped:
+                    import_problems.append(where + " 星号导入")
+                elif stripped.startswith("from ") and " import " in stripped:
+                    names = stripped.split(" import ", 1)[1].split("#", 1)[0]
+                    if len([part for part in names.split(",") if part.strip()]) > 3:
+                        import_problems.append(where + " 长枚举导入")
+                elif stripped.startswith("import ") and "," in stripped:
+                    import_problems.append(where + " 多模块单行导入")
+    check(not import_problems,
+          "src 导入保持单行、短列表且无星号导入" +
+          ("" if not import_problems else "：" + "; ".join(import_problems[:5])))
     used_text = (source_text + "\n" +
                  read_text(os.path.join(ASSETS, "layouts", "main.xml")) + "\n" +
                  read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml")) + "\n" +
@@ -649,13 +677,13 @@ def check_assets_and_contract():
           "CodeEditor id=\"codeEditor\"" in main_xml and
           "self.file_tree = agentui.file_tree()" in main_py,
           "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
-    check("self.file_tree.row_height = _px(22)" in main_py and
+    check("self.file_tree.row_height = common._px(22)" in main_py and
           "self.file_tree.row_gap = 0" in main_py and
-          "self.file_tree.pad_x = _px(8)" in main_py and
-          "self.file_tree.indent = _px(8)" in main_py and
-          "self.file_tree.font_size = _px(13)" in main_py and
+          "self.file_tree.pad_x = common._px(8)" in main_py and
+          "self.file_tree.indent = common._px(8)" in main_py and
+          "self.file_tree.font_size = common._px(13)" in main_py and
           "self.file_tree.font_family" not in main_py and
-          "self.file_tree.chevron_size = _px(16)" in main_py and
+          "self.file_tree.chevron_size = common._px(16)" in main_py and
           "self.file_tree.vector_chevrons = True" in main_py,
           "文件树对齐 VS Code：行高 22、13px 全局字体、左右 8px 对称内边距、缩进 8、16px 矢量箭头格")
     check("id=\"projectName\"" in main_xml and
@@ -679,7 +707,7 @@ def check_assets_and_contract():
           "左侧导航顺序为文件、会话、源代码管理")
     check('id="navSettings" x="6" y="864"' in main_xml and
           "id=\"titleBar\"" in main_xml and
-          "self.nav_settings.y = _px(max(40, design_h - 56))" in main_py and
+          "self.nav_settings.y = common._px(max(40, design_h - 56))" in main_py and
           main_xml.index('id="navSettings"') > main_xml.index('id="titleBar"'),
           "设置图标固定在左侧栏左下角")
     check('("nav_file", 6, 40, 48, 48)' in main_py and
@@ -687,11 +715,12 @@ def check_assets_and_contract():
           '("nav_git", 6, 152, 48, 48)' in main_py and
           '("nav_model"' not in main_py,
           "左侧导航热区为 48×48，菜单项之间有清晰间距")
+    settings_xml = main_xml.split("id=\"navSettings\"", 1)[1].split("/>", 1)[0]
     check("id=\"navSettings\"" in main_xml and
-          "icon=\"settings\"" in main_xml and
-          "background=\"transparent\"" in
-          main_xml.split("id=\"navSettings\"", 1)[1].split("/>", 1)[0],
-          "设置按钮使用无背景的系统图标")
+          "icon=\"images/nav_settings.svg\"" in settings_xml and
+          "background=\"transparent\"" in settings_xml and
+          "hover_background" not in settings_xml,
+          "设置按钮使用无背景的 SVG 图标且 hover 不加圆角矩形背景")
     check("id=\"navContacts\"" not in main_xml and
           "id=\"navDiscover\"" not in main_xml and
           "id=\"navPin\"" not in main_xml and
@@ -722,15 +751,15 @@ def check_assets_and_contract():
     check("header_h" not in main_py and "文件信息直接排在" not in main_py and
           "p.fill_rect(x, body_y, w, body_h - 8, edit_bg)" in main_py,
           "文件预览无标题/大小栏，正文直接铺满右侧区域")
-    check("self.code_editor.line_height = 0" in main_py and
-          "self.code_editor.font_size = _px(14)" in main_py and
-          "self.code_editor.width = _px(geo[\"w\"])" in main_py and
-          "self.code_editor.height = _px(state[\"view_h\"])" in main_py,
+    check("self.app.code_editor.line_height = 0" in main_py and
+          "self.app.code_editor.font_size = _px(14)" in main_py and
+          "self.app.code_editor.width = _px(geo[\"w\"])" in main_py and
+          "self.app.code_editor.height = _px(state[\"view_h\"])" in main_py,
           "代码编辑器始终铺满右侧预览区并保持 1 倍字号")
     check("_copy_pill_rect" not in main_py and "复制按钮" not in main_py,
           "选中文字后不显示浮动复制按钮")
     check("self.chat_preview.selectable = True" in main_py and
-          "self.chat_preview.selection_color = SELECTION_BG" in main_py and
+          "self.chat_preview.selection_color = common.SELECTION_BG" in main_py and
           "clipboardInput" not in main_xml and "def _selection_rects" not in main_py,
           "聊天选区与复制由原生 MarkdownPreview 管理")
     check("self.code_editor.background = \"transparent\"" in main_py and
@@ -741,17 +770,17 @@ def check_assets_and_contract():
           "HOVER_BG = \"#33A6A6A6\"" in main_py and
           "PRIMARY = \"#2E7CF6\"" in main_py,
           "亚克力主色为 #FBF8F8/55%，hover 为半透明灰，主色为蓝")
-    check("self.win.background = CHROME_BG" in main_py and
+    check("self.win.background = common.CHROME_BG" in main_py and
           "self.win.transparent = True" in main_py and
           "self.win.system_frame = False" in main_py,
           "内容透明交给 AiPy/DWM，系统边框保持启用")
     for token in ("WM_NCHITTEST", "HTTOP", "HTLEFT", "SetCapture", "WM_SIZING"):
         check(token not in main_py,
               "未手写窗口边界拉伸逻辑（无 %s）" % token)
-    check("self.file_tree.row_height = _px(22)" in main_py and
-          "self.file_tree.font_size = _px(13)" in main_py and
+    check("self.file_tree.row_height = common._px(22)" in main_py and
+          "self.file_tree.font_size = common._px(13)" in main_py and
           "self.file_tree.font_family" not in main_py and
-          "self.file_tree.chevron_size = _px(16)" in main_py and
+          "self.file_tree.chevron_size = common._px(16)" in main_py and
           "self.file_tree.vector_chevrons = True" in main_py and
           "self.file_tree.dir_suffix = \"/\"" in main_py and
           "self.file_tree.toggle_on_press = True" in main_py,
@@ -773,17 +802,17 @@ def check_assets_and_contract():
     check("以文本形式打开" in main_py and "以十六进制形式打开" in main_py and
           "该文件格式不支持直接预览" in main_py,
           "不支持格式提供文本/十六进制两种打开方式")
-    check("self.code_editor.read_only = True" in main_py and
-          "self.code_editor.line_numbers = False" in main_py and
-          "self.code_editor.language = _editor_language(node[\"name\"])" in main_py,
+    check("self.app.code_editor.read_only = True" in main_py and
+          "self.app.code_editor.line_numbers = False" in main_py and
+          "self.app.code_editor.language = file_helpers._editor_language(node[\"name\"])" in main_py,
           "文本/十六进制预览均为只读，十六进制隐藏行号，文本按后缀高亮")
     check("def _theme_config_path" in main_py and
-          "self.code_editor.set_highlight(name, rules)" in main_py and
-          "self.code_editor.highlight_colors = colors" in main_py,
+          "self.app.code_editor.set_highlight(name, rules)" in main_py and
+          "self.app.code_editor.highlight_colors = colors" in main_py,
           "支持 theme.json 覆盖全局配色与自定义语言高亮")
-    check("self.codex.start_run(cwd, msg, session_id, choice, \"run\"," in main_py and
-          "session_provider)" in main_py and
-          "self.codex.stop_run(run, False)" in main_py and
+    check("self.app.codex.start_run(cwd, msg, session_id, choice, \"run\"," in main_py and
+          "session_provider, options)" in main_py and
+          "self.app.codex.stop_run(run, False)" in main_py and
           "self.codex.stop_run(run, True)" in main_py and
           "self.codex.cleanup_run(run)" in main_py and
           "app-server" in codex_py and
@@ -802,7 +831,7 @@ def check_assets_and_contract():
           "def _on_process_event" in codex_py,
           "Codex app-server 使用 AiPy 原生 process 管道做 JSON-RPC 2.0 双向通信"
           "（initialize/initialized、审批请求回复、turn/interrupt）")
-    check("self.codex.set_listener(self._on_codex_run_event)" in main_py and
+    check("self.codex.set_listener(self.chat_run._on_codex_run_event)" in main_py and
           "def _on_codex_run_event" in main_py and
           "def _finish_active_run" in main_py and
           "def _finish_model_test" in main_py and

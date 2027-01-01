@@ -1,6 +1,5 @@
 """Codev 的通用常量、绘制适配和几何辅助。"""
 
-import os
 
 
 DESIGN_W = 783
@@ -120,7 +119,7 @@ NAV_ACTIVE_HOVER = "#4A8DF8"
 
 NAV_INACTIVE = "#34363A"
 
-NAV_INACTIVE_HOVER = "#282A2E"
+NAV_INACTIVE_HOVER = PRIMARY
 
 ICON_FILES = [
     "app_icon.png",
@@ -139,6 +138,8 @@ ICON_FILES = [
     "nav_model_fill.svg",
     "nav_git.svg",
     "nav_git_fill.svg",
+    "nav_settings.svg",
+    "nav_settings_fill.svg",
     "icon_refresh.svg",
     "activity_down.svg",
     "activity_right.svg",

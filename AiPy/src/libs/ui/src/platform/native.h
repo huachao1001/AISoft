@@ -201,6 +201,10 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window);
 // 文本度量（布局用；不是脚本可见的能力）
 Size measureText(const std::string& utf8, int pixelSize, bool bold);
 int lineHeight(int pixelSize, bool bold);
+// 单行文字的视觉垂直居中补偿（像素）：编辑类文本路径（drawRun*）把排版框
+// 整体上移这么多，让拉丁小写与中文的视觉重心都落在框中心；行内装饰线等
+// 与文字共位的图形使用同一个值。
+int textOpticalBias(int pixelSize);
 
 // ── 编辑类文本的排版辅助 ──
 

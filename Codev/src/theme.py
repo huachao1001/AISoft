@@ -3,10 +3,11 @@
 import json
 import os
 import os.path
+
 import fs
+
 import src.codex_data as codex_data
 import src.model_store as model_store
-from src.common import *
 
 
 def _highlight_config_path():

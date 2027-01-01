@@ -1,12 +1,13 @@
 """聊天内容转换为 MarkdownPreview 结构化块。"""
 
 import os
+
+import agentui
 import fs
 import ui
-import agentui
+
 import src.codex_data as codex_data
-from src.common import *
-from src.common import _elapsed_text, _truncate_text, _text_width
+import src.common as common
 
 
 def _has_activity(steps):
@@ -52,7 +53,7 @@ def _measure_text(text, size, dpi):
             return width * 96.0 / dpi
         return width
     except Exception:
-        return _text_width(text, size)
+        return common._text_width(text, size)
 
 def _px_design(value, dpi):
     return int(value * dpi / 96) * 96.0 / dpi
@@ -301,7 +302,7 @@ def _activity_parts(parts, activity, links, running, url, images, width, dpi=96)
     ms = activity.get("duration_ms", None)
     title = "正在思考" if running else "思考过程"
     if ms is not None:
-        title = "用时 " + _elapsed_text(ms)
+        title = "用时 " + common._elapsed_text(ms)
     # ChatGPT 把思考摘要和工具活动当成两种不同的消息块。思考摘要默认
     # 收起，命令、工具、文件和图片则保留各自的灰色活动卡片，让用户能
     # 看到这一回合确实做了什么，并按需展开某一组详情。
@@ -392,7 +393,7 @@ def _entry_icons():
     icons = {}
     for name in resources:
         picture = ui.icon(resources[name])
-        icon_value = {"image": picture, "tint": "#00000000" if name in ["down", "right"] else CHAT_HINT}
+        icon_value = {"image": picture, "tint": "#00000000" if name in ["down", "right"] else common.CHAT_HINT}
         if name in ["down", "right"]:
             icon_value["width"] = 14
             icon_value["height"] = 14
@@ -400,7 +401,7 @@ def _entry_icons():
         icons["icon:" + name] = icon_value
         if name in ["command", "files", "tool", "search"]:
             icons["entry:" + name] = {"image": picture, "width": 14, "height": 14,
-                                     "margin_y": 10, "tint": CHAT_HINT}
+                                     "margin_y": 10, "tint": common.CHAT_HINT}
     return icons
 
 def _decode_file_url(text):
@@ -469,7 +470,7 @@ def _chat_picture(source, max_edge=320):
         source = _decode_file_url(source[8:])
     if len(source) < 4 or source[1:3] != ":/" or ":" in source[2:]:
         return None
-    if source.split(".")[-1].lower() not in IMAGE_EXTS:
+    if source.split(".")[-1].lower() not in common.IMAGE_EXTS:
         return None
     if not os.path.isfile(source):
         return None
@@ -629,8 +630,8 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
                             "agentclient:activity/" + str(turn), images, width, dpi)
             turn += 1
     if status_text != "":
-        parts.append(["status", _truncate_text(status_text, 68)])
+        parts.append(["status", common._truncate_text(status_text, 68)])
         if status_detail != "":
-            parts.append(["detail", _truncate_text(status_detail, 108)])
+            parts.append(["detail", common._truncate_text(status_detail, 108)])
 
     return parts

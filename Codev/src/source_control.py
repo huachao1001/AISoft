@@ -2,10 +2,11 @@
 
 import os
 import os.path
+
 import process
 import ui
 
-from src.common import _text_width, _file_type_icon
+from src.common import _file_type_icon, _text_width
 
 
 def git_executable():
@@ -400,13 +401,13 @@ class SourceControl:
         self.cached = entry["cached"]
         self._sync_controls()
         self.host.win.invalidate()
-        self.host.open_change(self.repo, entry["row"], entry["cached"])
+        self.host.git_page.open_change(self.repo, entry["row"], entry["cached"])
 
     def switch(self, cached):
         if cached != self.cached:
             self.cached = cached
             self.render("")
-            self.host.open_change("", None, False)
+            self.host.git_page.open_change("", None, False)
 
     def show_work(self, ev):
         self.work_open = True
@@ -488,7 +489,7 @@ class SourceControl:
                 self.feedback = "Git 操作失败"
                 self.report("Git 操作失败", self.errors + self.lines)
             self.pending = []
-            self.host.on_git_write()
+            self.host.git_page.on_git_write()
             self.run("status", _status_args())
             return
         if not ok:
@@ -500,7 +501,7 @@ class SourceControl:
                 self.staged = []
                 self.feedback = "当前目录不是 Git 仓库或不可读"
                 self.render("")
-                self.host.open_change("", None, False)
+                self.host.git_page.open_change("", None, False)
             else:
                 self.report("Git 查询失败", self.errors)
             return
@@ -543,7 +544,7 @@ class SourceControl:
             if self.index >= 0:
                 self.select(self.index)
             else:
-                self.host.open_change("", None, False)
+                self.host.git_page.open_change("", None, False)
 
     def warn(self, text):
         self.note.text = text
