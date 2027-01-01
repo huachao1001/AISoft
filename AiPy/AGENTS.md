@@ -2086,19 +2086,26 @@ dir   = os.filedialog.folder("选一个目录", "")
 seen  = os.filedialog.reveal("C:\\out\\a.zip")                # 打开所在目录并选中
 ```
 
-**三个「让用户挑路径」加一个「指给用户看」。** 前三个走 `GetOpenFileNameW` /
-`GetSaveFileNameW`；`reveal` 走 `SHOpenFolderAndSelectItems`（打开父目录并把
-目标高亮）。四者没有共用一行代码，但对脚本作者是同一件事：本程序产出了一个
-文件，现在要让用户选一个、或者看见它。分到两个模块里，写代码的人得记两个名字。
+**三个「让用户挑路径」加一个「指给用户看」。** 前三个走现代 COM 对话框
+`IFileOpenDialog` / `IFileSaveDialog`；`reveal` 走
+`SHOpenFolderAndSelectItems`（打开父目录并把目标高亮）。四者没有共用一行
+代码，但对脚本作者是同一件事：本程序产出了一个文件，现在要让用户选一个、
+或者看见它。分到两个模块里，写代码的人得记两个名字。
 
-**不用 `IFileDialog`（COM 版）。** `GetOpenFileNameW` 是老 API，但它不需要
-COM 初始化。AiPy 的交付模型是「一个 exe」，在没有 `CoInitialize` 的进程里调
-`IFileDialog` 得到 `CO_E_NOTINITIALIZED`——症状是「点按钮没反应」，没有任何
-错误消息（与 WIC 那一节同一个坑）。
+**用 `IFileDialog`（COM 版），不用旧的 `GetOpenFileNameW`。** 旧 API 在
+Win10/11 上仍是旧式对话框；`IFileOpenDialog` + `FOS_PICKFOLDERS` 才是资源
+管理器风格、与系统一致的现代窗口。代价是必须处理 COM 初始化：AiPy 交付的
+是单个 exe，进程里不一定调过 `CoInitializeEx`，直接 `CoCreateInstance` 会
+得到 `CO_E_NOTINITIALIZED`（症状是「点按钮没反应」，与 WIC 那一节同一个
+坑）。`filedialog.h` 的 `ComScope` 在每个入口先按 STA 初始化，`S_OK` /
+`S_FALSE` 配对 `CoUninitialize`，遇到 `RPC_E_CHANGED_MODE`（线程已由别处按
+MTA 初始化）不替别人收尾、沿用现有 COM 尝试；失败就返回空值而不是崩。
 
-**选目录也用 `GetOpenFileNameW`，不用 `SHBrowseForFolder`。** 后者是 Win95
-时代的选择框：一棵树、点一下只选中不进去、外观与现在的资源管理器完全不同。
-`OFN_PICKFOLDERS`（`0x00200000`，SDK 里没有公开宏名）用的是同一个系统对话框。
+**选目录也是 `IFileOpenDialog` + `FOS_PICKFOLDERS`，不用
+`SHBrowseForFolder`。** 后者是 Win95 时代的选择框：一棵树、点一下只选中不
+进去、外观与现在的资源管理器完全不同。以前用 `GetOpenFileNameW` 加
+`OFN_PICKFOLDERS`（0x00200000，SDK 里没有公开宏名）并子类化对话框来拦「确认」
+按钮，仍然落回旧式窗口；现在交给系统自己的目录选择模式。
 
 **过滤器是列表、成对出现**（名称、模式、名称、模式…）。不用
 `"文本文件|*.txt"` 那种分隔串：路径里本来就可能出现 `|`，那种写法要求一套

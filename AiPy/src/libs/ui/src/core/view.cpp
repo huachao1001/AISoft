@@ -638,6 +638,12 @@ bool View::dispatchRightClick(int windowX, int windowY) {
   if (!visible || !enabled) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    if (!(*it)->visible) continue;
+    if ((*it)->blocksMouse &&
+        (*it)->absoluteBounds().contains(windowX, windowY)) {
+      (*it)->dispatchRightClick(windowX, windowY);
+      return true;
+    }
     if ((*it)->dispatchRightClick(windowX, windowY)) return true;
   }
   if (onRightClick) {
@@ -651,6 +657,12 @@ bool View::dispatchDoubleClick(int windowX, int windowY) {
   if (!visible || !enabled) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    if (!(*it)->visible) continue;
+    if ((*it)->blocksMouse &&
+        (*it)->absoluteBounds().contains(windowX, windowY)) {
+      (*it)->dispatchDoubleClick(windowX, windowY);
+      return true;
+    }
     if ((*it)->dispatchDoubleClick(windowX, windowY)) return true;
   }
   // ── 绑了 on_double_click：交出去，不当成「再点一次」──
@@ -695,6 +707,25 @@ bool View::dispatchDoubleClick(int windowX, int windowY) {
 
 void View::dispatchMouseMove(int windowX, int windowY) {
   if (!visible) return;
+
+  // 声明 blocks_mouse 的视图（弹出卡片、菜单等）吸收指针移动：命中它时只把
+  // 移动交给它自己，不再广播给被遮挡的兄弟，并清掉兄弟残留的悬停态。
+  for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    const ViewPtr& child = *it;
+    if (!child->visible || !child->blocksMouse) continue;
+    if (!child->absoluteBounds().contains(windowX, windowY)) continue;
+    for (const ViewPtr& other : children_) {
+      if (other != child) other->dispatchMouseLeave();
+    }
+    if (hovered) {
+      hovered = false;
+      if (onMouseLeave) onMouseLeave(Value());
+      invalidate();
+    }
+    child->dispatchMouseMove(windowX, windowY);
+    return;
+  }
+
   const bool inside = absoluteBounds().contains(windowX, windowY);
   const bool continuing = !inside && continuesGestureOutsideWindow();
 
@@ -785,6 +816,12 @@ bool View::dispatchWheel(int windowX, int windowY, int delta) {
   if (!visible) return false;
   if (!absoluteBounds().contains(windowX, windowY)) return false;
   for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+    if (!(*it)->visible) continue;
+    if ((*it)->blocksMouse &&
+        (*it)->absoluteBounds().contains(windowX, windowY)) {
+      (*it)->dispatchWheel(windowX, windowY, delta);
+      return true;
+    }
     if ((*it)->dispatchWheel(windowX, windowY, delta)) return true;
   }
   // 子视图都不吃时才轮到自己。绑了回调就吃掉这次滚轮——不吃的话窗口会把
@@ -829,7 +866,8 @@ bool View::acceptsClick(int localX, int localY) const {
 }
 
 bool View::takesPress() const {
-  return onMouseDown || onMouseUp || onClick || takesFocus() || !role.empty();
+  return onMouseDown || onMouseUp || onClick || takesFocus() || !role.empty() ||
+         blocksMouse;
 }
 
 // 默认什么都不做：`role` 的默认外观只对 Button 有意义（那是一个按钮的
@@ -1018,6 +1056,8 @@ bool View::setProperty(const std::string& name, const Value& value) {
     enabled = value.toBool();
   } else if (name == "hold_gesture") {
     holdGesture = value.toBool();
+  } else if (name == "blocks_mouse") {
+    blocksMouse = value.toBool();
   } else if (name == "dragable") {
     dragable = value.toBool();
   } else if (name == "resize") {
@@ -1143,6 +1183,7 @@ Value View::getProperty(const std::string& name) const {
   if (name == "visible") return Value(visible);
   if (name == "enabled") return Value(enabled);
   if (name == "hold_gesture") return Value(holdGesture);
+  if (name == "blocks_mouse") return Value(blocksMouse);
   // 三个交互状态，只读。为什么暴露出来：自动化测试点不动真实鼠标（脚本层
   // 没有截图能力），而 `win.mouse_move(x, y)` 之后「这个控件现在算不算悬停」
   // 是唯一能断言的东西。它们也是排查「悬停没反应」的第一处读数。

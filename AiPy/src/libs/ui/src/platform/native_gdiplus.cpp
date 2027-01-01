@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -121,16 +122,35 @@ Gdiplus::Color toGdi(Color color) {
 
 BYTE alphaOf(Color color) { return static_cast<BYTE>((color >> 24) & 0xFF); }
 
-// 字体族：优先线条圆润的中文界面字体，退回系统默认。
+// 字体族：全局只保留一套按操作系统选择的界面字体栈，所有未显式指定
+// font_family 的控件（标签、输入框、列表、文件树、Markdown 正文）统一
+// 走这里，中英文共享同一字体，避免每个平台/控件各挑一套导致字形与度量漂移。
 //
-// 为什么写死几个候选：`FontFamily(L"Segoe UI")` 在只装了中文语言包的机器上
-// 建不出来（GDI+ 会返回失败，字体退化成默认），字号看起来偏小。微软雅黑
-// 笔画方正硬朗；等线（Windows 10 起自带）笔画末端与转折更圆润、粗细均匀，
-// 小字号观感更柔和。等线缺失时再退回雅黑。
+// Windows 中英文统一用微软雅黑 UI：它在 12~14px 下有完整的微调（hinting）
+// 与均匀的字重，接近网页渲染的观感；等线（DengXian）笔画更圆但小字号偏细，
+// 只作为兜底候选保留。macOS / Linux 使用各自系统自带的中文界面字体。
 const wchar_t* pickFamily() {
-  static const wchar_t* kCandidates[] = {L"DengXian", L"Microsoft YaHei UI",
+#if defined(_WIN32)
+  static const wchar_t* kCandidates[] = {L"Microsoft YaHei UI",
                                          L"Microsoft YaHei", L"Segoe UI",
-                                         L"SimSun"};
+                                         L"DengXian", L"SimSun"};
+  static const wchar_t* kFallback = L"Segoe UI";
+#elif defined(__APPLE__)
+  static const wchar_t* kCandidates[] = {L"PingFang SC", L"Hiragino Sans GB",
+                                         L"Helvetica Neue", L"Arial"};
+  static const wchar_t* kFallback = L"PingFang SC";
+#elif defined(__linux__)
+  static const wchar_t* kCandidates[] = {L"Noto Sans CJK SC",
+                                         L"Noto Sans SC",
+                                         L"Source Han Sans SC",
+                                         L"WenQuanYi Micro Hei",
+                                         L"DejaVu Sans", L"Liberation Sans"};
+  static const wchar_t* kFallback = L"DejaVu Sans";
+#else
+  static const wchar_t* kCandidates[] = {L"Microsoft YaHei UI",
+                                         L"Segoe UI", L"Arial"};
+  static const wchar_t* kFallback = L"Segoe UI";
+#endif
   static const wchar_t* chosen = nullptr;
   if (chosen != nullptr) return chosen;
   for (const wchar_t* candidate : kCandidates) {
@@ -140,18 +160,29 @@ const wchar_t* pickFamily() {
       return chosen;
     }
   }
-  chosen = L"Segoe UI";
+  chosen = kFallback;
   return chosen;
 }
 
-// 等宽字体族：代码编辑器用。对齐 VS Code 在 Windows 上的默认字体栈
-// （Consolas, 'Courier New', monospace）；未装 Consolas 时依次尝试常见的
-// 第三方编程字体与 Cascadia，最后兜底界面字体，保证不会画不出字。
+// 等宽字体族：代码编辑器、行内代码等使用，按操作系统给默认字体栈；
+// 最后兜底界面字体，保证不会画不出字。
 const wchar_t* pickMonoFamily() {
+#if defined(_WIN32)
   static const wchar_t* kCandidates[] = {
       L"Consolas",      L"Cascadia Mono", L"Cascadia Code",
       L"JetBrains Mono", L"Fira Code",    L"Source Code Pro",
       L"Courier New"};
+#elif defined(__APPLE__)
+  static const wchar_t* kCandidates[] = {
+      L"SF Mono",     L"Menlo",           L"Monaco",
+      L"JetBrains Mono", L"Fira Code",    L"Courier New"};
+#elif defined(__linux__)
+  static const wchar_t* kCandidates[] = {
+      L"JetBrains Mono", L"Fira Code",     L"Source Code Pro",
+      L"Noto Sans Mono", L"DejaVu Sans Mono", L"Liberation Mono"};
+#else
+  static const wchar_t* kCandidates[] = {L"Consolas", L"Courier New"};
+#endif
   static const wchar_t* chosen = nullptr;
   static bool probed = false;
   if (probed) return chosen;
@@ -173,6 +204,7 @@ const wchar_t* pickMonoFamily() {
 // MDL2。两个都试，挑第一个装了的。**都不在时返回 nullptr**——那是
 // `drawGlyph` 说「画不了」的唯一条件，调用方据此退回手搓矢量。
 const wchar_t* pickIconFamily() {
+#if defined(_WIN32)
   static const wchar_t* kCandidates[] = {L"Segoe Fluent Icons",
                                           L"Segoe MDL2 Assets"};
   static const wchar_t* chosen = nullptr;
@@ -186,13 +218,23 @@ const wchar_t* pickIconFamily() {
       return chosen;
     }
   }
+#endif
   return nullptr;
 }
 
 // Emoji 字体：正文/等宽字体里没有彩色表情字形，遇到 emoji 码点回退到它。
-// 候选里不放 Segoe UI Symbol：那个字体把很多 emoji 画成单色符号，观感不对。
+// 按操作系统选择系统彩色 emoji 字体；不放单色符号字体，观感不对。
 const wchar_t* pickEmojiFamily() {
+#if defined(_WIN32)
   static const wchar_t* kCandidates[] = {L"Segoe UI Emoji"};
+#elif defined(__APPLE__)
+  static const wchar_t* kCandidates[] = {L"Apple Color Emoji"};
+#elif defined(__linux__)
+  static const wchar_t* kCandidates[] = {L"Noto Color Emoji", L"Noto Emoji",
+                                         L"Twemoji Mozilla"};
+#else
+  static const wchar_t* kCandidates[] = {L"Segoe UI Emoji"};
+#endif
   static const wchar_t* chosen = nullptr;
   static bool probed = false;
   if (probed) return chosen;
@@ -926,11 +968,15 @@ class GdiplusCanvas : public Canvas {
  public:
   // `trackOpaque` 用于透明窗口的 alpha 合成：整窗都画在带 alpha 的位图上，
   // 文字默认灰度抗锯齿。只铺过不透明底色的区域（面板、编辑器、聊天区）才切回
-  // ClearType，否则 12~14px 的中文在 100% 缩放下发虚；透明/半透明区域仍用
-  // 灰度抗锯齿，避免亚像素彩边在亚克力模糊背景上变成颗粒。
-  explicit GdiplusCanvas(Gdiplus::Graphics* graphics, bool trackOpaque = false)
+  // ClearType；透明/半透明区域仍用灰度抗锯齿，避免亚像素彩边在亚克力模糊
+  // 背景上变成颗粒。但纯透明区域（例如标题栏）直接走灰度 GridFit 仍会比
+  // ClearType 发虚：那里用 `backdrop` 估算亚克力模糊后的底色，把 ClearType
+  // 的按通道覆盖率编码成预乘 alpha 位图再合成回去，见 `drawTransparentClearType`。
+  explicit GdiplusCanvas(Gdiplus::Graphics* graphics, bool trackOpaque = false,
+                         Color backdrop = 0xFFC0C0C0)
       : graphics_(graphics),
         trackOpaque_(trackOpaque),
+        backdrop_(backdrop),
         clip_{INT_MIN / 2, INT_MIN / 2, INT_MAX / 2, INT_MAX / 2} {}
 
   void fillRect(const Rect& area, Color color) override {
@@ -938,7 +984,7 @@ class GdiplusCanvas : public Canvas {
     Gdiplus::SolidBrush brush(toGdi(color));
     graphics_->FillRectangle(&brush, area.left, area.top, area.width(),
                              area.height());
-    recordOpaque(area, color);
+    recordFill(area, color);
   }
 
   void fillRoundRect(const Rect& area, int radius, Color color) override {
@@ -953,7 +999,7 @@ class GdiplusCanvas : public Canvas {
     Gdiplus::GraphicsPath path;
     addRoundRect(path, area, arc);
     graphics_->FillPath(&brush, &path);
-    recordOpaque(area, color);
+    recordFill(area, color);
   }
 
   void strokeRoundRect(const Rect& area, int radius, int thickness,
@@ -1009,6 +1055,10 @@ class GdiplusCanvas : public Canvas {
       format.SetAlignment(align == 1 ? Gdiplus::StringAlignmentCenter
                                      : (align == 2 ? Gdiplus::StringAlignmentFar
                                                    : Gdiplus::StringAlignmentNear));
+      if (drawTransparentClearType(wide, box, color, fontSize, align, font,
+                                   format)) {
+        return;
+      }
       const Gdiplus::RectF layout(
           static_cast<Gdiplus::REAL>(box.left),
           static_cast<Gdiplus::REAL>(box.top),
@@ -1083,6 +1133,10 @@ class GdiplusCanvas : public Canvas {
                                                  : Gdiplus::StringAlignmentNear));
     Gdiplus::Font* font = cachedFont(fontSize, bold, false, false, false, family);
     if (font == nullptr) return;
+    if (drawTransparentClearType(wide, box, color, fontSize, align, font,
+                                 format)) {
+      return;
+    }
     const Gdiplus::RectF layout(
         static_cast<Gdiplus::REAL>(box.left),
         static_cast<Gdiplus::REAL>(box.top),
@@ -1576,10 +1630,21 @@ class GdiplusCanvas : public Canvas {
   // 透明窗口里文字改回 ClearType 的前提是背后有一块不透明底色。只有真的
   // 铺过 alpha=255 的填充才算数；记下来后，文本绘制时按命中与否切渲染提示。
   // 坐标存窗口坐标（把 translate 的累积偏移算进去，再裁到当前 clip）。
-  void recordOpaque(const Rect& area, Color color) {
-    if (!trackOpaque_ || alphaOf(color) != 255) return;
+  //
+  // 半透明填充也记下来：纯透明区域可以用下面的 alpha 编码路径近似 ClearType，
+  // 但半透明浮层（例如深色提示条）背后的实际底色不是亚克力，估算的 backdrop
+  // 会错位，所以那里仍退回普通灰度 AA。
+  void recordFill(const Rect& area, Color color) {
+    if (!trackOpaque_) return;
+    const BYTE alpha = alphaOf(color);
+    if (alpha == 0) return;
     const Rect box = area.moved(offsetX_, offsetY_).intersect(clip_);
-    if (!box.isEmpty()) opaqueRects_.push_back(box);
+    if (box.isEmpty()) return;
+    if (alpha == 255) {
+      opaqueRects_.push_back(box);
+    } else {
+      translucentRects_.push_back(box);
+    }
   }
 
   bool coversOpaque(const Rect& box) const {
@@ -1596,6 +1661,200 @@ class GdiplusCanvas : public Canvas {
       }
     }
     return false;
+  }
+
+  bool touchesTranslucent(const Rect& box) const {
+    const Rect target = box.moved(offsetX_, offsetY_).intersect(clip_);
+    if (target.isEmpty()) return false;
+    for (auto it = translucentRects_.rbegin(); it != translucentRects_.rend();
+         ++it) {
+      if (it->left < target.right && it->right > target.left &&
+          it->top < target.bottom && it->bottom > target.top) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ── 纯透明区域里的 ClearType ──
+  //
+  // 透明窗口的位图是逐像素 alpha 的，GDI+ 的 ClearType 直接画上去会把每个
+  // 像素写成 alpha=255 的亚像素彩边（还按黑底混合），所以以前只能退回灰度
+  // GridFit，12~14px 文字在标题栏上明显比面板里虚。
+  //
+  // 做法：先在临时不透明位图上用 ClearType 画出同样的文字，颜色 T 画在每通道
+  // 取反的已知底色 B 上；逐通道反解出亚像素覆盖率 cov_c = (B - C)/(B - T)。
+  // 再把覆盖率编码成一张预乘 ARGB 位图：
+  //   A = max(cov_R, cov_G, cov_B)
+  //   S_c = T_c * cov_c + D_c * (A - cov_c)
+  // 其中 D 是按 Window::background 叠在中灰上估算的亚克力底色。这样画回
+  // 主画布时，相对真实底色近似得到 ClearType 的覆盖率，又只改像素 alpha，
+  // 不会把透明区域变成不透明块。覆盖率向灰度混 20%，降低模糊底色与估算值
+  // 不完全一致时的彩边敏感度。
+  bool drawTransparentClearType(const std::wstring& text, const Rect& box,
+                                Color color, int fontSize, int align,
+                                Gdiplus::Font* font,
+                                const Gdiplus::StringFormat& format) {
+    if (!trackOpaque_ || alphaOf(color) != 255) return false;
+    if (font == nullptr || text.empty()) return false;
+    if (coversOpaque(box) || touchesTranslucent(box)) return false;
+
+    // 量出自然文本宽度（不换行、不裁剪），用于决定临时位图范围；文本比
+    // box 宽时会溢出 box，不能只按 box 大小建临时位图，否则会被硬裁。
+    Gdiplus::RectF measured;
+    const Gdiplus::RectF measureLayout(
+        0.0f, 0.0f, 1000000.0f,
+        static_cast<Gdiplus::REAL>(std::max(1, box.height())));
+    const bool measuredOk =
+        graphics_->MeasureString(text.c_str(), static_cast<INT>(text.size()),
+                                 font, measureLayout, &format,
+                                 &measured) == Gdiplus::Ok;
+    const float textW =
+        measuredOk ? measured.Width : static_cast<float>(box.width());
+    const float textH =
+        measuredOk ? measured.Height : static_cast<float>(box.height());
+    const float pad = static_cast<float>(std::max(4, fontSize + 4));
+
+    float left = static_cast<float>(box.left);
+    float right = static_cast<float>(box.right);
+    if (align == 1) {
+      const float center = (left + right) * 0.5f;
+      left = std::min(left, center - textW * 0.5f);
+      right = std::max(right, center + textW * 0.5f);
+    } else if (align == 2) {
+      left = std::min(left, right - textW);
+    } else {
+      right = std::max(right, left + textW);
+    }
+    float top = static_cast<float>(box.top);
+    float bottom = static_cast<float>(box.bottom);
+    if (textH > static_cast<float>(box.height())) {
+      const float center = (top + bottom) * 0.5f;
+      top = std::min(top, center - textH * 0.5f);
+      bottom = std::max(bottom, center + textH * 0.5f);
+    }
+    Rect region{
+        static_cast<int>(std::floor(left - pad)),
+        static_cast<int>(std::floor(top - pad)),
+        static_cast<int>(std::ceil(right + pad)),
+        static_cast<int>(std::ceil(bottom + pad))};
+    region = region.intersect(clip_.moved(-offsetX_, -offsetY_));
+    if (region.isEmpty()) return true;
+    const int width = region.width();
+    const int height = region.height();
+    if (width <= 0 || height <= 0) return true;
+    // 异常长的文本/极端裁剪下宁可退回灰度，也不分配过大的临时位图。
+    if (static_cast<long long>(width) * static_cast<long long>(height) >
+        4000000LL) {
+      return false;
+    }
+
+    const int tR = colorRed(color);
+    const int tG = colorGreen(color);
+    const int tB = colorBlue(color);
+    // 每个通道都选离前景色最远的端点做底：既保证反解时除数足够大，也避免
+    // 浅色/白色文字在纯白底上算不出覆盖率。
+    const int bgR = tR > 127 ? 0 : 255;
+    const int bgG = tG > 127 ? 0 : 255;
+    const int bgB = tB > 127 ? 0 : 255;
+
+    Gdiplus::Bitmap temp(width, height, PixelFormat32bppARGB);
+    if (temp.GetLastStatus() != Gdiplus::Ok) return false;
+    {
+      Gdiplus::Graphics tempGraphics(&temp);
+      tempGraphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+      tempGraphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+      tempGraphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+      tempGraphics.Clear(Gdiplus::Color(255, static_cast<BYTE>(bgR),
+                                        static_cast<BYTE>(bgG),
+                                        static_cast<BYTE>(bgB)));
+      tempGraphics.SetTextRenderingHint(
+          Gdiplus::TextRenderingHintClearTypeGridFit);
+      Gdiplus::SolidBrush brush(toGdi(color));
+      const Gdiplus::RectF layout(
+          static_cast<Gdiplus::REAL>(box.left - region.left),
+          static_cast<Gdiplus::REAL>(box.top - region.top),
+          static_cast<Gdiplus::REAL>(box.width()),
+          static_cast<Gdiplus::REAL>(box.height()));
+      if (tempGraphics.DrawString(text.c_str(),
+                                  static_cast<INT>(text.size()), font, layout,
+                                  &format, &brush) != Gdiplus::Ok) {
+        return false;
+      }
+    }
+
+    Gdiplus::BitmapData source{};
+    const Gdiplus::Rect lockRect(0, 0, width, height);
+    if (temp.LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                      PixelFormat32bppARGB,
+                      &source) != Gdiplus::Ok) {
+      return false;
+    }
+
+    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width) *
+                                      static_cast<std::size_t>(height));
+    const double invR = 1.0 / static_cast<double>(bgR - tR);
+    const double invG = 1.0 / static_cast<double>(bgG - tG);
+    const double invB = 1.0 / static_cast<double>(bgB - tB);
+    const double backdropR = static_cast<double>(colorRed(backdrop_));
+    const double backdropG = static_cast<double>(colorGreen(backdrop_));
+    const double backdropB = static_cast<double>(colorBlue(backdrop_));
+    constexpr double kFringeKeep = 0.8;
+    auto clamp01 = [](double value) {
+      return value < 0.0 ? 0.0 : (value > 1.0 ? 1.0 : value);
+    };
+    auto toByte = [](double value) {
+      return static_cast<int>(value + 0.5);
+    };
+    const auto* sourcePixels = static_cast<const std::uint8_t*>(source.Scan0);
+    for (int y = 0; y < height; ++y) {
+      const auto* row =
+          sourcePixels + static_cast<std::ptrdiff_t>(y) * source.Stride;
+      auto* destination =
+          pixels.data() + static_cast<std::size_t>(y) * width;
+      for (int x = 0; x < width; ++x) {
+        const std::uint8_t* p = row + static_cast<std::size_t>(x) * 4u;
+        // LockBits(PixelFormat32bppARGB) 在小端上按 B,G,R,A 排列。
+        double covR = clamp01((bgR - static_cast<double>(p[2])) * invR);
+        double covG = clamp01((bgG - static_cast<double>(p[1])) * invG);
+        double covB = clamp01((bgB - static_cast<double>(p[0])) * invB);
+        const double mean = (covR + covG + covB) / 3.0;
+        covR = mean + (covR - mean) * kFringeKeep;
+        covG = mean + (covG - mean) * kFringeKeep;
+        covB = mean + (covB - mean) * kFringeKeep;
+        const double alpha = std::max(covR, std::max(covG, covB));
+        const int a = toByte(alpha * 255.0);
+        if (a <= 0) {
+          destination[x] = 0;
+          continue;
+        }
+        int r = toByte(static_cast<double>(tR) * covR +
+                       backdropR * (alpha - covR));
+        int g = toByte(static_cast<double>(tG) * covG +
+                       backdropG * (alpha - covG));
+        int b = toByte(static_cast<double>(tB) * covB +
+                       backdropB * (alpha - covB));
+        r = std::min(a, std::min(255, std::max(0, r)));
+        g = std::min(a, std::min(255, std::max(0, g)));
+        b = std::min(a, std::min(255, std::max(0, b)));
+        destination[x] = (static_cast<std::uint32_t>(a) << 24) |
+                         (static_cast<std::uint32_t>(r) << 16) |
+                         (static_cast<std::uint32_t>(g) << 8) |
+                         static_cast<std::uint32_t>(b);
+      }
+    }
+    temp.UnlockBits(&source);
+
+    Gdiplus::Bitmap result(width, height, width * 4, PixelFormat32bppPARGB,
+                           reinterpret_cast<BYTE*>(pixels.data()));
+    if (result.GetLastStatus() != Gdiplus::Ok) return false;
+    const Gdiplus::GraphicsState state = graphics_->Save();
+    graphics_->SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+    graphics_->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    graphics_->SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    graphics_->DrawImage(&result, region.left, region.top, width, height);
+    graphics_->Restore(state);
+    return true;
   }
 
   void prepareTextHint(const Rect& box) {
@@ -1642,12 +1901,14 @@ class GdiplusCanvas : public Canvas {
 
   Gdiplus::Graphics* graphics_;
   bool trackOpaque_ = false;
+  Color backdrop_ = 0xFFC0C0C0;
   int offsetX_ = 0;
   int offsetY_ = 0;
   Rect clip_;
   std::vector<Gdiplus::GraphicsState> states_;
   std::vector<Rect> clipStack_;
   std::vector<Rect> opaqueRects_;
+  std::vector<Rect> translucentRects_;
 };
 
 // ── 离屏目标 ──
@@ -1759,6 +2020,19 @@ Gdiplus::Bitmap* ensureTransparentBitmap(Offscreen* offscreen) {
   return bitmap;
 }
 
+// 透明窗口未铺底色的区域由 DWM Acrylic 呈现：Window::background 作为着色
+// 色叠在模糊后的桌面背景上。亚克力实际透出的亮度取决于桌面，这里用中灰作
+// 中性估计，只用于把文字覆盖率编码成预乘 alpha 时估算边缘底色。
+Color acrylicBackdrop(Color tint) {
+  const int alpha = colorAlpha(tint);
+  const int inverse = 255 - alpha;
+  auto mix = [alpha, inverse](int channel) {
+    return (channel * alpha + 128 * inverse + 127) / 255;
+  };
+  return makeColor(mix(colorRed(tint)), mix(colorGreen(tint)),
+                   mix(colorBlue(tint)));
+}
+
 }  // namespace
 
 void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) {
@@ -1806,7 +2080,8 @@ void presentOffscreen(Offscreen* offscreen, void* windowHandle, Window* window) 
           graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
           graphics.ResetClip();
         }
-        GdiplusCanvas canvas(&graphics, true);
+        GdiplusCanvas canvas(&graphics, true,
+                              acrylicBackdrop(window->background));
         window->paintInto(canvas);
       }
       Gdiplus::BitmapData data{};

@@ -1771,7 +1771,7 @@ class CodexClient:
             box = str(options.get("sandbox", "") or "")
             if box != "":
                 sandbox = box
-        if reasoning != "":
+        if reasoning != "" and reasoning != "default":
             overrides = overrides + ["-c", "model_reasoning_effort=" + json.dumps(reasoning)]
         cli_args = overrides + ["app-server", "--stdio"]
         run["args"] = cli_args

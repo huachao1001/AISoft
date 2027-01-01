@@ -13,30 +13,39 @@
 #include "filedialog.h"
 
 #include <string>
-#include <vector>
 
 namespace {
 
 aipy::Value openImpl(const aipy::Value* args, int count) {
   if (count < 4) return aipy::Value();
 #if defined(_WIN32)
-  const std::wstring title = aipy::filedialog::toWide(args[0].toString());
-  const std::wstring filters = aipy::filedialog::buildFilterString(args[1]);
-  const std::wstring startDir = aipy::filedialog::toWide(args[2].toString());
+  using namespace aipy::filedialog;
+  using Microsoft::WRL::ComPtr;
+
+  const std::wstring title = toWide(args[0].toString());
+  const FilterList filters = buildFilters(args[1]);
+  const std::wstring startDir = toWide(args[2].toString());
   const bool multi = args[3].toBool();
 
-  std::vector<wchar_t> buffer(aipy::filedialog::kPathBufferChars, L'\0');
-  OPENFILENAMEW ofn{};
-  aipy::filedialog::fillCommon(&ofn, title, startDir);
-  ofn.lpstrFilter = filters.c_str();
-  ofn.lpstrFile = buffer.data();
-  ofn.nMaxFile = aipy::filedialog::kPathBufferChars;
-  ofn.Flags |= OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-  if (multi) ofn.Flags |= OFN_ALLOWMULTISELECT;
+  ComScope com;
+  if (!com.ok()) return aipy::Value();
 
-  if (!GetOpenFileNameW(&ofn)) return aipy::Value();
-  if (multi) return aipy::filedialog::multiResult(buffer.data());
-  return aipy::filedialog::singleResult(buffer.data());
+  ComPtr<IFileOpenDialog> dialog;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                              CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(&dialog)))) {
+    return aipy::Value();
+  }
+
+  DWORD flags = FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
+                FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+  if (multi) flags |= FOS_ALLOWMULTISELECT;
+  applyCommon(dialog.Get(), title, startDir, flags);
+  applyFilters(dialog.Get(), filters);
+
+  if (!showDialog(dialog.Get())) return aipy::Value();
+  if (multi) return multiResult(dialog.Get());
+  return singleResult(dialog.Get());
 #else
   return aipy::Value();
 #endif

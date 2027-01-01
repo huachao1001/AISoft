@@ -16,7 +16,7 @@ import src.model_store as model_store
 import src.source_control as source_control
 
 from src.common import *
-from src.common import _px, _ScaledPainter, _truncate_text, _clamp, _char_width, _text_width, _in_rect, _input_top, _input_width, _send_x, _nav_items, _nav_hit, _tool_items, _tool_hit, _elapsed_text, _AgentClientGeometry
+from src.common import _px, _ScaledPainter, _truncate_text, _fit_text_px, _clamp, _char_width, _text_width, _in_rect, _input_top, _input_width, _send_x, _nav_items, _nav_hit, _tool_items, _tool_hit, _elapsed_text, _AgentClientGeometry
 from src.file_helpers import *
 from src.file_helpers import _history_worker, _preview_text, _git_status_worker, _read_change_worker, _read_file_worker, _file_ext, _is_text_name, _editor_language, _file_tree_icon, _file_preview_geometry, _hex_dump_model, _has_long_line, _file_views, _file_display, _file_view_buttons, _file_view_at, _file_preview_state, _sanitize_editor_text, _file_notice_buttons, _file_view_key
 from src.theme import *
@@ -456,6 +456,7 @@ class AgentClientApp(AgentClientBase):
             mi = 0
         self.model_selected_model = mi
         self.model_model_scroll = 0
+        self._sync_reasoning_levels()
 
     def _model_page_button_at(self, x, y, width, height):
         g = _model_page_geometry(width, height, self._model_area_x())
@@ -636,6 +637,7 @@ class AgentClientApp(AgentClientBase):
                 pid = provider.get("id", "")
                 model_store.delete_provider(self.model_store, pid)
                 self._ensure_model_selection()
+                self._sync_reasoning_levels()
                 self.show_toast("Provider 已删除")
         elif kind == "confirm_model":
             provider = self._provider_at_selection()
@@ -644,6 +646,7 @@ class AgentClientApp(AgentClientBase):
                 model_store.delete_model(self.model_store, provider.get("id", ""),
                                          model.get("id", ""))
                 self._ensure_model_selection()
+                self._sync_reasoning_levels()
                 self.show_toast("模型已删除")
         self._close_model_modal()
 
@@ -835,6 +838,7 @@ class AgentClientApp(AgentClientBase):
                 count = model_store.replace_models(
                     self.model_store, pid, models)
                 self._ensure_model_selection()
+                self._sync_reasoning_levels()
                 self._select_provider_index(
                     model_store.find_provider(self.model_store, pid))
                 self.model_refresh_state = "ok"
@@ -866,6 +870,7 @@ class AgentClientApp(AgentClientBase):
             message = model_store.sanitize_text(
                 result.get("message", "导入完成"), self.model_store)
             self._ensure_model_selection()
+            self._sync_reasoning_levels()
             self.win.invalidate()
             self.show_toast(message)
             return
@@ -920,7 +925,7 @@ class AgentClientApp(AgentClientBase):
                 return
             model_store.set_current(self.model_store, provider.get("id", ""),
                                     model.get("id", ""))
-            self.show_toast("已设为当前模型")
+            self._sync_reasoning_levels()
             self.win.invalidate()
             return
         if key == "model_test":
@@ -955,27 +960,31 @@ class AgentClientApp(AgentClientBase):
             if self.hover == "tool_" + item[0]:
                 p.fill_round_rect(item[1] + 4, item[2] + 4, item[3] - 8,
                                   item[4] - 8, 6, HOVER_BG)
-        rr = _reasoning_rect(iy, ix, iw)
-        ar = _access_rect(iy, ix, iw)
-        reason_text = "推理 · " + self.reasoning_labels[self.reasoning_index]
-        access_text = "权限 · " + self.access_labels[self.access_index]
-        p.fill_round_rect(rr[0], rr[1], rr[2], rr[3], 6,
-                          "#E8F0FF" if self.hover == "reasoning" else "#F1F3F7")
-        p.text(reason_text, rr[0], rr[1], rr[2], rr[3], 11, "#4B5563", "center")
-        p.fill_round_rect(ar[0], ar[1], ar[2], ar[3], 6,
-                          "#E8F0FF" if self.hover == "access" else "#F1F3F7")
-        p.text(access_text, ar[0], ar[1], ar[2], ar[3], 11, "#4B5563", "center")
-
-        # 输入框下方的当前模型选择条。
-        sel = self._model_selector_rect(height)
-        if self.hover == "model_selector" or self.model_selector_open:
-            p.fill_round_rect(sel[0] - 4, sel[1] - 2, sel[2] + 8,
-                              sel[3] + 4, 6, "#F1F5FB")
-        model_text = "模型  " + self._model_label()
-        p.text(_truncate_text(model_text, 52), sel[0], sel[1],
-               sel[2] - 18, sel[3], 12, "#666B73", "left")
-        p.text("▾", sel[0] + sel[2] - 18, sel[1], 16, sel[3], 11,
-               "#8A8F98", "center")
+        rects = self._selector_rects(height)
+        texts = self._selector_texts()
+        model_label, reason_label = self._model_chip_segments()
+        active = (self.hover == "model_selector" or self.model_selector_open,
+                  self.hover == "access" or self.access_open)
+        icon_names = ("selector_model.png", "selector_access.png")
+        for i in range(2):
+            r = rects[i]
+            p.fill_round_rect(r[0], r[1], r[2], r[3], 6,
+                              "#E8F0FF" if active[i] else "#F1F3F7")
+            icon = self.icons.get(icon_names[i], None)
+            if icon is not None:
+                p.draw_image(icon, r[0] + 10, r[1] + 7, 14, 14, 0)
+            if i == 0 and reason_label != "":
+                mx = r[0] + 29
+                mw = self._selector_text_width(model_label)
+                rw = self._selector_text_width(reason_label)
+                p.text(model_label, mx, r[1], mw + 2, r[3], 11, PRIMARY,
+                       "left")
+                p.text("·", mx + mw, r[1], 14, r[3], 17, PRIMARY, "center")
+                p.text(reason_label, mx + mw + 14, r[1], rw + 2, r[3], 11,
+                       PRIMARY, "left")
+            else:
+                p.text(texts[i], r[0] + 29, r[1], r[2] - 36, r[3], 11,
+                       PRIMARY, "left")
 
         by = iy + 116
         running = (self.active_run is not None and
@@ -1064,17 +1073,13 @@ class AgentClientApp(AgentClientBase):
         if _in_rect(x, y, sx, input_top + 116, 48, 27):
             return "send"
 
-        rr = _reasoning_rect(input_top, self.composer_box_x,
-                             self.composer_box_width)
-        if _in_rect(x, y, rr[0], rr[1], rr[2], rr[3]):
-            return "reasoning"
-        ar = _access_rect(input_top, self.composer_box_x,
-                          self.composer_box_width)
-        if _in_rect(x, y, ar[0], ar[1], ar[2], ar[3]):
-            return "access"
-        sel = self._model_selector_rect(height)
+        rects = self._selector_rects(height)
+        sel = rects[0]
         if _in_rect(x, y, sel[0], sel[1], sel[2], sel[3]):
             return "model_selector"
+        ar = rects[1]
+        if _in_rect(x, y, ar[0], ar[1], ar[2], ar[3]):
+            return "access"
 
         tool = _tool_hit(x, y, input_top, sx, self.composer_box_x - 7)
         if tool != "":
@@ -1654,6 +1659,7 @@ class AgentClientApp(AgentClientBase):
                 self.file_tree.selected = -1
             self.nav_mode = mode
             self._close_model_selector()
+            self._close_access_popup()
             if self.search_text != "":
                 self.search_input.text = ""
                 self.search_text = ""
@@ -1680,9 +1686,7 @@ class AgentClientApp(AgentClientBase):
         self.icon_search.visible = chat_active
         self.icon_plus.visible = chat_active
         self.icon_chat_menu.visible = chat_active
-        self.tool_folder.visible = chat_active
         self.tool_mic.visible = chat_active
-        self.tool_voice.visible = chat_active
         self.chat_preview.selection = None
         chat_icon = "nav_chat_fill.svg" if chat_active else "nav_chat.svg"
         file_icon = "nav_file_fill.svg" if file_active else "icon_folder.svg"
@@ -1830,14 +1834,21 @@ class AgentClientApp(AgentClientBase):
                 self.on_composer_submit(self.composer_input.text)
             return
 
-        sel = self._model_selector_rect(height)
+        rects = self._selector_rects(height)
+        sel = rects[0]
         if _in_rect(x, y, sel[0], sel[1], sel[2], sel[3]):
+            self._close_access_popup()
             pi = model_store.find_provider(
                 self.model_store, self.model_store.get("current_provider", ""))
             if pi < 0:
                 pi = 0
             self.model_popup_provider = pi
+            self.reasoning_hover = -1
+            self.model_popup_hover_side = ""
+            self.model_popup_hover_row = -1
             self.model_selector_open = True
+            self.hover = ""
+            self.hide_file_tip()
             self.model_popup_view.visible = True
             self.model_popup_view.x = 0
             self.model_popup_view.y = 0
@@ -1847,34 +1858,14 @@ class AgentClientApp(AgentClientBase):
             self.win.invalidate()
             return
 
-        rr = _reasoning_rect(input_top, self.composer_box_x,
-                             self.composer_box_width)
-        if _in_rect(x, y, rr[0], rr[1], rr[2], rr[3]):
-            nxt = self.reasoning_index + 1
-            if nxt >= len(self.reasoning_labels):
-                nxt = 0
-            self.reasoning_index = nxt
-            self.show_toast("推理难度：" + self.reasoning_labels[self.reasoning_index])
-            self.win.invalidate()
-            return
-        ar = _access_rect(input_top, self.composer_box_x,
-                          self.composer_box_width)
+        ar = rects[1]
         if _in_rect(x, y, ar[0], ar[1], ar[2], ar[3]):
-            nxt = self.access_index + 1
-            if nxt >= len(self.access_labels):
-                nxt = 0
-            self.access_index = nxt
-            self.show_toast("访问权限：" + self.access_labels[self.access_index])
-            self.win.invalidate()
+            self._open_access_popup()
             return
 
         tool = _tool_hit(x, y, input_top, sx, self.composer_box_x - 7)
-        if tool == "folder":
-            self.show_toast("拖拽文件或文件夹到输入框即可添加")
-        elif tool == "mic":
+        if tool == "mic":
             self.show_toast("按住说话")
-        elif tool == "voice":
-            self.show_toast("语音输入")
 
     def on_close(self, ev):
         if self.closing:

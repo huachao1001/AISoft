@@ -91,12 +91,8 @@
   <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
              icon="images/icon_refresh.svg" fit="contain" foreground="#565658"/>
 
-  <ImageView id="toolFolder" x="408" y="716" width="20" height="20"
-             icon="images/icon_folder.svg" fit="contain" foreground="#565658"/>
-  <ImageView id="toolMic" x="495" y="716" width="16" height="20"
+  <ImageView id="toolMic" x="1118" y="848" width="16" height="20"
              icon="images/icon_mic.svg" fit="contain" foreground="#565658"/>
-  <ImageView id="toolVoice" x="974" y="716" width="20" height="20"
-             icon="images/icon_voice.svg" fit="contain" foreground="#565658"/>
 
   <!-- 文件预览正文：AiPy 原生 CodeEditor，自带行号、语法高亮与滚动。 -->
   <CodeEditor id="codeEditor" x="317" y="80" width="759" height="676"

@@ -6,7 +6,7 @@
     {
       "type": "tag",
       "regex": "<\\??/?[A-Za-z][A-Za-z0-9:_-]*|/?>|\\?>",
-      "color": "#800000"
+      "color": "#0000FF"
     },
     {
       "type": "attribute",
@@ -22,12 +22,12 @@
     {
       "type": "string",
       "regex": "\"(?:\\\\.|[^\"\\\\])*\"",
-      "color": "#0000FF"
+      "color": "#800000"
     },
     {
       "type": "string",
       "regex": "'(?:\\\\.|[^'\\\\])*'",
-      "color": "#0000FF"
+      "color": "#800000"
     },
     {
       "type": "number",

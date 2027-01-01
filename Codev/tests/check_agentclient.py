@@ -64,6 +64,8 @@ EXPECTED_ASSET_FILES = {
     "images/icon_refresh.svg",
     "images/icon_search.svg",
     "images/icon_voice.svg",
+    "images/selector_access.png",
+    "images/selector_model.png",
     "images/nav_chat.svg",
     "images/nav_chat_fill.svg",
     "images/nav_file_fill.svg",
@@ -607,8 +609,9 @@ def check_assets_and_contract():
 
     pngs = sorted(name for name in actual
                   if name.startswith("images/") and name.endswith(".png"))
-    check(pngs == ["images/app_icon.png", "images/nav_glow.png"],
-          "仅保留应用图标与预合成柔光位图，功能图标全部为 SVG")
+    check(pngs == ["images/app_icon.png", "images/nav_glow.png",
+                   "images/selector_access.png", "images/selector_model.png"],
+          "仅保留应用图标、预合成柔光位图与选择器图标，其余功能图标为 SVG")
     svgs = sorted(name for name in actual if name.endswith(".svg"))
     check(len(svgs) >= 11 and all("<svg" in read_text(os.path.join(ASSETS, name))
                                   for name in svgs),
@@ -648,13 +651,13 @@ def check_assets_and_contract():
           "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
     check("self.file_tree.row_height = _px(22)" in main_py and
           "self.file_tree.row_gap = 0" in main_py and
-          "self.file_tree.pad_x = _px(2)" in main_py and
+          "self.file_tree.pad_x = _px(8)" in main_py and
           "self.file_tree.indent = _px(8)" in main_py and
           "self.file_tree.font_size = _px(13)" in main_py and
-          "self.file_tree.font_family = \"Segoe UI\"" in main_py and
+          "self.file_tree.font_family" not in main_py and
           "self.file_tree.chevron_size = _px(16)" in main_py and
           "self.file_tree.vector_chevrons = True" in main_py,
-          "文件树对齐 VS Code：行高 22、13px Segoe UI、缩进 8、16px 矢量箭头格")
+          "文件树对齐 VS Code：行高 22、13px 全局字体、左右 8px 对称内边距、缩进 8、16px 矢量箭头格")
     check("id=\"projectName\"" in main_xml and
           "id=\"projectSwitch\"" in main_xml and 'text="切换项目"' in main_xml and
           "icon=\"chevron-down\"" in main_xml and
@@ -671,16 +674,18 @@ def check_assets_and_contract():
           "源代码管理页不显示顶部项目栏，面板上移到标题栏下方")
     check(main_xml.index("id=\"navFile\"") <
           main_xml.index("id=\"navChat\"") <
-          main_xml.index("id=\"navModel\"") < main_xml.index("id=\"navGit\""),
-          "左侧导航顺序为文件、会话、模型、源代码管理")
-    check('id="navSettings" x="1186" y="0"' in main_xml and
+          main_xml.index("id=\"navGit\"") and
+          "id=\"navModel\"" not in main_xml,
+          "左侧导航顺序为文件、会话、源代码管理")
+    check('id="navSettings" x="6" y="864"' in main_xml and
           "id=\"titleBar\"" in main_xml and
+          "self.nav_settings.y = _px(max(40, design_h - 56))" in main_py and
           main_xml.index('id="navSettings"') > main_xml.index('id="titleBar"'),
-          "设置图标位于标题栏最小化按钮左侧")
+          "设置图标固定在左侧栏左下角")
     check('("nav_file", 6, 40, 48, 48)' in main_py and
           '("nav_chat", 6, 96, 48, 48)' in main_py and
-          '("nav_model", 6, 152, 48, 48)' in main_py and
-          '("nav_git", 6, 208, 48, 48)' in main_py,
+          '("nav_git", 6, 152, 48, 48)' in main_py and
+          '("nav_model"' not in main_py,
           "左侧导航热区为 48×48，菜单项之间有清晰间距")
     check("id=\"navSettings\"" in main_xml and
           "icon=\"settings\"" in main_xml and
@@ -745,7 +750,7 @@ def check_assets_and_contract():
               "未手写窗口边界拉伸逻辑（无 %s）" % token)
     check("self.file_tree.row_height = _px(22)" in main_py and
           "self.file_tree.font_size = _px(13)" in main_py and
-          "self.file_tree.font_family = \"Segoe UI\"" in main_py and
+          "self.file_tree.font_family" not in main_py and
           "self.file_tree.chevron_size = _px(16)" in main_py and
           "self.file_tree.vector_chevrons = True" in main_py and
           "self.file_tree.dir_suffix = \"/\"" in main_py and
@@ -753,10 +758,14 @@ def check_assets_and_contract():
           "文件树运行时属性与 VS Code 风格配置一致")
     tree_native = read_text(os.path.join(PROJECT, "src", "native", "file_tree_view.cpp"))
     check("rowHeight = 22;" in tree_native and "fontSize = 13;" in tree_native and
+          "treePadX = 8;" in tree_native and "kTreeRightPadding = 8;" in tree_native and
           "fontFamily = kTreeFontFamily;" in tree_native and
+          'const char* const kTreeFontFamily = "";' in tree_native and
+          "splitFontRuns" not in tree_native and "kTreeCjkFamily" not in tree_native and
           "chevronSize = kTreeIconSize;" in tree_native and
-          "vectorChevrons = true;" in tree_native,
-          "原生文件树默认行高/字号/字体/箭头与 VS Code 风格一致")
+          "vectorChevrons = true;" in tree_native and
+          "Segoe UI" not in tree_native,
+          "原生文件树左右内边距对称并跟随全局界面字体")
     check("dir_" in tree_native and "!dir_ && icon_" in tree_native,
           "目录行隐藏文件夹图标，由折叠尖括号充当目录图标")
     check("def _compact_dir" in codex_py and "labels.append" in codex_py,
@@ -1350,7 +1359,7 @@ def check_startup_size(hwnd):
     check((width, height) == sp(WINDOW_W, WINDOW_H),
           "默认客户区为 1360×920，按显示器 DPI 缩放")
     check(send_hit_test_client(hwnd, *sp(WINDOW_W - 68, 10)) == HTMAXBUTTON and
-          send_hit_test_client(hwnd, *sp(30, WINDOW_H - 30)) == HTCAPTION,
+          send_hit_test_client(hwnd, *sp(30, 300)) == HTCAPTION,
           "大窗口的最大化按钮和左侧拖动区域位置正确")
     # 输入区与聊天正文共用 736px 最大宽度，发送按钮随居中的输入区移动。
     content_x = 317

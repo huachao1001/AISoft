@@ -633,7 +633,7 @@ set(AIPY_SYSTEM_LIBRARY_SOURCES
   # os.filedialog：系统文件对话框、定位与默认程序打开（只有 Windows）
   #
   # 每个函数各占一个编译单元：只调 `reveal` 的脚本不该把三个对话框
-  # （连带 comdlg32 的导入表）拖进产物。
+  # （连带 ole32 / shell32 / uuid 的导入表）拖进产物。
   src/libs/os_filedialog/src/module.cpp
   src/libs/os_filedialog/src/fn_open.cpp
   src/libs/os_filedialog/src/fn_save.cpp

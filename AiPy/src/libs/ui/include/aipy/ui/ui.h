@@ -934,6 +934,9 @@ class View : public std::enable_shared_from_this<View> {
   // 脚本自绘控件声明「当前手势需要跨窗口继续」；窗口移出时不取消手势，
   // 并把窗口外坐标继续交给 on_mouse_move。
   bool holdGesture = false;
+  // 命中此视图时吸收鼠标移动、右键和滚轮，不再透传给下层的兄弟视图；
+  // 用于弹出卡片/菜单，避免遮挡下面的链接仍然出现悬停效果。
+  bool blocksMouse = false;
   // 悬停 / 按下（事件分发维护；控件绘制时读）
   bool hovered = false;
   bool pressed = false;

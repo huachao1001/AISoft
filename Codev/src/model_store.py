@@ -15,6 +15,75 @@ import fs
 DEFAULT_CONTEXT = 200000
 DEFAULT_OUTPUT = 32000
 
+REASONING_LEVEL_ORDER = [
+    "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+    "ultra", "persistent",
+]
+REASONING_LEVEL_INFO = {
+    "default": ("默认", "使用模型默认推理强度"),
+    "none": ("关闭", "不启用额外推理"),
+    "minimal": ("极低", "最小推理，优先响应速度"),
+    "low": ("低", "快速响应，适合简单任务"),
+    "medium": ("中", "平衡速度与质量，适合日常任务"),
+    "high": ("高", "深入思考，适合复杂任务"),
+    "xhigh": ("极高", "更深推理，适合高难度任务"),
+    "max": ("最高", "最大推理强度，耗时较长"),
+    "ultra": ("极致", "极致推理强度，适合最难任务"),
+    "persistent": ("持续", "持续深入推理"),
+}
+
+
+def normalize_reasoning_levels(raw):
+    if not isinstance(raw, list):
+        return []
+    result = []
+    seen = {}
+    for item in raw:
+        key = str(item).strip().lower()
+        if key in REASONING_LEVEL_INFO and not seen.get(key, False):
+            seen[key] = True
+            result.append(key)
+    return result
+
+
+def reasoning_levels_for(model):
+    levels = []
+    if isinstance(model, dict):
+        explicit = normalize_reasoning_levels(
+            model.get("reasoning_levels", None))
+        if len(explicit) > 0:
+            levels = explicit
+    if len(levels) == 0:
+        model_id = ""
+        model_name = ""
+        if isinstance(model, dict):
+            model_id = str(model.get("id", "") or "")
+            model_name = str(model.get("name", "") or "")
+        key = (model_id + " " + model_name).lower()
+        if "deepseek-v4.1-flash" in key:
+            levels = ["minimal", "low", "medium", "high", "xhigh"]
+        elif "glm-5.3" in key or "glm-5.2" in key:
+            levels = ["low", "medium", "high"]
+        elif "qwen3.8" in key:
+            levels = ["low", "high"]
+        else:
+            levels = ["low", "medium", "high"]
+    result = []
+    result.append("default")
+    i = 0
+    while i < len(levels):
+        if levels[i] != "default":
+            result.append(levels[i])
+        i = i + 1
+    return result
+
+
+def reasoning_level_info(level):
+    info = REASONING_LEVEL_INFO.get(str(level), None)
+    if info is None:
+        return (str(level), "")
+    return info
+
 
 def data_dir():
     override = os.getenv("CODEV_DATA_DIR", "")
@@ -167,12 +236,16 @@ def normalize_model(raw, model_id):
                       DEFAULT_CONTEXT)
     output = _as_int(limit.get("output", raw.get("output", 0)),
                      DEFAULT_OUTPUT)
-    return {
+    model = {
         "id": model_id,
         "name": _model_name(raw, model_id),
         "context": context,
         "output": output,
     }
+    levels = normalize_reasoning_levels(raw.get("reasoning_levels", None))
+    if len(levels) > 0:
+        model["reasoning_levels"] = levels
+    return model
 
 
 def normalize_provider(raw, provider_id):
@@ -337,6 +410,10 @@ def merge_providers(store, imported):
                 old["name"] = model.get("name", old.get("name", ""))
                 old["context"] = model.get("context", old.get("context", DEFAULT_CONTEXT))
                 old["output"] = model.get("output", old.get("output", DEFAULT_OUTPUT))
+                levels = normalize_reasoning_levels(
+                    model.get("reasoning_levels", None))
+                if len(levels) > 0:
+                    old["reasoning_levels"] = levels
     ensure_current(store)
     return added
 
@@ -456,6 +533,11 @@ def upsert_model(store, provider_id, model_id, name, context, output):
         "context": _as_int(context, DEFAULT_CONTEXT),
         "output": _as_int(output, DEFAULT_OUTPUT),
     }
+    if mi >= 0:
+        levels = normalize_reasoning_levels(
+            provider["models"][mi].get("reasoning_levels", None))
+        if len(levels) > 0:
+            item["reasoning_levels"] = levels
     if mi < 0:
         provider["models"].append(item)
     else:
@@ -617,11 +699,8 @@ def current_label(store):
     choice = current_choice(store)
     if choice is None:
         return "未设置模型"
-    provider = choice["provider"]
     model = choice["model"]
-    name = provider.get("name", provider.get("id", ""))
-    model_name = model.get("name", model.get("id", ""))
-    return str(name) + " / " + str(model_name)
+    return str(model.get("name", model.get("id", "")))
 
 
 def sanitize_text(text, store):

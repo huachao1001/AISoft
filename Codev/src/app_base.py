@@ -65,10 +65,9 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.file_tree.min_height = 0
         self.file_tree.row_height = _px(22)
         self.file_tree.row_gap = 0
-        self.file_tree.pad_x = _px(2)
+        self.file_tree.pad_x = _px(8)
         self.file_tree.indent = _px(8)
         self.file_tree.font_size = _px(13)
-        self.file_tree.font_family = "Segoe UI"
         self.file_tree.chevron_size = _px(16)
         self.file_tree.vector_chevrons = True
         self.file_tree.dir_suffix = "/"
@@ -96,9 +95,7 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.icon_search = self.root.find("iconSearch")
         self.icon_plus = self.root.find("iconPlus")
         self.icon_chat_menu = self.root.find("iconChatMenu")
-        self.tool_folder = self.root.find("toolFolder")
         self.tool_mic = self.root.find("toolMic")
-        self.tool_voice = self.root.find("toolVoice")
         self.chat_preview = agentui.chat_preview()
         self.chat_preview.x = _px(317)
         self.chat_preview.y = _px(80)
@@ -189,9 +186,24 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.model_popup_view.visible = False
         self.model_popup_view.background = "transparent"
         self.model_popup_view.border_width = 0
+        self.model_popup_view.blocks_mouse = True
         self.model_popup_view.on_paint = self.paint_model_selector_popup
         self.model_popup_view.on_click = self.on_model_selector_popup_click
+        self.model_popup_view.on_mouse_down = self.on_model_selector_popup_down
+        self.model_popup_view.on_mouse_up = self.on_model_selector_popup_up
+        self.model_popup_view.on_mouse_move = self.on_model_selector_popup_move
+        self.model_popup_view.on_mouse_leave = self.on_model_selector_popup_leave
         self.root.add(self.model_popup_view)
+        self.access_popup_view = ui.view()
+        self.access_popup_view.visible = False
+        self.access_popup_view.background = "transparent"
+        self.access_popup_view.border_width = 0
+        self.access_popup_view.blocks_mouse = True
+        self.access_popup_view.on_paint = self.paint_access_popup
+        self.access_popup_view.on_click = self.on_access_popup_click
+        self.access_popup_view.on_mouse_move = self.on_access_popup_move
+        self.access_popup_view.on_mouse_leave = self.on_access_popup_leave
+        self.root.add(self.access_popup_view)
         self.project_menu = ui.load("layouts/project_menu")
         self.project_menu.on_click = self.close_project_menu
         self.project_popup = self.project_menu.find("projectPopup")
@@ -329,19 +341,33 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.model_refresh_provider_id = ""
         self.model_refresh_key = ""
         self.model_selector_open = False
+        self.reason_slider_drag = False
         self.model_popup_provider = 0
-        self.reasoning_labels = ["低", "中", "高"]
-        self.reasoning_values = ["low", "medium", "high"]
-        self.reasoning_index = 1
+        self.model_popup_hover_side = ""
+        self.model_popup_hover_row = -1
+        self.reasoning_hover = -1
+        self.reasoning_labels = ["默认", "低", "中", "高"]
+        self.reasoning_descriptions = ["使用模型默认推理强度",
+                                       "快速响应，适合简单任务",
+                                       "平衡速度与质量，适合日常任务",
+                                       "深入思考，适合复杂任务"]
+        self.reasoning_values = ["default", "low", "medium", "high"]
+        self.reasoning_index = 0
         self.access_labels = ["只读", "工作区", "完全访问"]
+        self.access_descriptions = ["仅查看文件，不修改项目内容",
+                                    "可读写当前项目工作区文件",
+                                    "可读写任意文件并执行命令"]
         self.access_policies = ["never", "on-request", "never"]
         self.access_sandboxes = ["read-only", "workspace-write", "danger-full-access"]
         self.access_index = 1
+        self.access_open = False
+        self.access_hover = -1
         self.unread_sessions = {}
         self.running_session_id = ""
         self.status_frame = 0
         self.status_timer_on = False
         self._sync_model_selection()
+        self._sync_reasoning_levels()
 
         self.chat_list.row_factory = self.make_list_row
         self.chat_list.count_source = self.list_count
@@ -457,10 +483,8 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         choice = model_store.current_choice(self.model_store)
         if choice is None:
             return "Codex 默认模型"
-        provider = choice["provider"]
         model = choice["model"]
-        return str(provider.get("name", provider.get("id", ""))) + " / " + str(
-            model.get("name", model.get("id", "")))
+        return str(model.get("name", model.get("id", "")))
 
     def _current_project_cwd(self):
         path = self.project.get("path", "")
@@ -583,10 +607,9 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.file_tree.width = _px(self._sidebar_value())
         self.file_tree.row_height = _px(22)
         self.file_tree.row_gap = 0
-        self.file_tree.pad_x = _px(2)
+        self.file_tree.pad_x = _px(8)
         self.file_tree.indent = _px(8)
         self.file_tree.font_size = _px(13)
-        self.file_tree.font_family = "Segoe UI"
         self.file_tree.chevron_size = _px(16)
         self.file_tree.vector_chevrons = True
 
@@ -644,13 +667,9 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.icon_plus.width = _px(22)
         self.icon_plus.height = _px(22)
 
-        for control, x, w, h in (
-                (self.tool_folder, self._content_x() + 11, 20, 20),
-                (self.tool_mic, self._content_x() + 52, 16, 20),
-                (self.tool_voice, WINDOW_W - 4 - 110, 20, 20)):
-            control.x = _px(x)
-            control.width = _px(w)
-            control.height = _px(h)
+        self.tool_mic.x = _px(WINDOW_W - 242)
+        self.tool_mic.width = _px(16)
+        self.tool_mic.height = _px(20)
 
         self.title_bar.height = _px(32)
         if self.title_logo is not None:
@@ -942,16 +961,17 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.composer_input.height = _px(113)
 
         tool_y = _input_top(height) + 120
-        self.tool_folder.x = _px(self.composer_box_x + 11)
-        self.tool_folder.y = _px(tool_y)
-        self.tool_mic.x = _px(self.composer_box_x + 52)
+        # 麦克风紧贴发送按钮左侧，输入框内不再显示文件夹与喇叭图标。
+        self.tool_mic.x = _px(self.composer_box_x + self.composer_box_width - 86)
         self.tool_mic.y = _px(tool_y)
-        self.tool_voice.x = _px(self.composer_box_x + self.composer_box_width - 86)
-        self.tool_voice.y = _px(tool_y)
         self.model_popup_view.x = 0
         self.model_popup_view.y = 0
         self.model_popup_view.width = _px(width)
         self.model_popup_view.height = _px(height)
+        self.access_popup_view.x = 0
+        self.access_popup_view.y = 0
+        self.access_popup_view.width = _px(width)
+        self.access_popup_view.height = _px(height)
 
         self._sync_chat_preview(width, height, False)
         self.picture_panel.width = _px(width)
@@ -1398,7 +1418,9 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
         self.picture_panel.image = picture
 
     def on_window_key(self, ev):
-        if self.model_selector_open and ev[0] == "Escape":
+        if self.access_open and ev[0] == "Escape":
+            self._close_access_popup()
+        elif self.model_selector_open and ev[0] == "Escape":
             self._close_model_selector()
         elif self.picture_panel.visible and ev[0] == "Escape":
             self.picture_panel.image = None
@@ -1688,7 +1710,7 @@ class AgentClientBase(_AgentClientGeometry, _AgentClientExtras, _PreviewExtras, 
             self.win.invalidate()
 
     def update_file_tip(self, target, x, y, width):
-        if not target.startswith("file_view_"):
+        if not target or not target.startswith("file_view_"):
             self.hide_file_tip()
             return
         mode = target[10:]

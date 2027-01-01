@@ -129,6 +129,8 @@ ICON_FILES = [
     "icon_html.svg",
     "icon_folder.svg",
     "icon_voice.svg",
+    "selector_model.png",
+    "selector_access.png",
     "activity_image.svg",
     "nav_chat.svg",
     "nav_chat_fill.svg",
@@ -440,9 +442,7 @@ def _tool_items(input_top, send_x, content_x=317):
     ix = content_x + 7
     iy = input_top
     return [
-        ("folder", ix + 4, iy + 113, 34, 34),
-        ("mic", ix + 44, iy + 113, 32, 34),
-        ("voice", send_x - 42, iy + 113, 36, 34),
+        ("mic", send_x - 34, iy + 113, 32, 34),
     ]
 
 def _tool_hit(x, y, input_top, send_x, content_x=317):
@@ -452,11 +452,16 @@ def _tool_hit(x, y, input_top, send_x, content_x=317):
             return item[0]
     return ""
 
-def _reasoning_rect(input_top, box_x, box_width):
-    return [box_x + 90, input_top + 115, 112, 28]
+def _reasoning_rect(input_top, box_x, box_width, model_width=0):
+    if model_width > 0:
+        x = box_x + 14 + model_width
+    else:
+        x = box_x + 20
+    return [x, input_top + 115, 62, 28]
 
-def _access_rect(input_top, box_x, box_width):
-    return [box_x + 208, input_top + 115, 132, 28]
+def _access_rect(input_top, box_x, box_width, model_width=0):
+    r = _reasoning_rect(input_top, box_x, box_width, model_width)
+    return [r[0] + r[2], input_top + 115, 82, 28]
 
 def _elapsed_text(ms):
     if ms < 1000:

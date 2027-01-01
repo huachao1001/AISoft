@@ -79,11 +79,11 @@ std::string foldTitle(const Value::List& row) {
 
 ChatPreview::ChatPreview() {
   setStyle(dict({
-      {"link_underline", false}, {"font_family", "DengXian"},
+      {"link_underline", false},
       {"body", kText}, {"strong", kText}, {"link", kHint},
       {"link_hover", kText}, {"inline_code", kText},
       {"code_text", kText}, {"code_bg", "#E9EAEB"}, {"code_border", "#D5D9DE"},
-      {"inline_code_font", "Consolas"}, {"inline_code_bg", "#E9EAEB"},
+      {"inline_code_bg", "#E9EAEB"},
       {"inline_code_border", "#D5D9DE"}, {"inline_code_border_width", 1},
       {"inline_code_radius", 5}, {"quote_bar", "#E7E9EB"}, {"quote_bar_width", 1},
       {"quote_indent", 17}, {"quote_text", kHint}, {"quote_bottom_gap", 0},

@@ -1626,7 +1626,7 @@ class ModelStoreTests(unittest.TestCase):
         self.assertTrue(model_store.set_current(
             store, "deepseek", "deepseek-v4.1-flash"))
         self.assertEqual(model_store.current_label(store),
-                         "DeepSeek / DeepSeek Flash")
+                         "DeepSeek Flash")
         self.assertIn("••••", model_store.mask_api_key(provider["api_key"]))
         self.assertNotIn("sk-opencode-secret",
                          model_store.mask_api_key(provider["api_key"]))
@@ -1641,7 +1641,7 @@ class ModelStoreTests(unittest.TestCase):
         self.assertTrue(model_store.set_current(store, pid, "local-1"))
         again = model_store.load_store()
         self.assertEqual(model_store.current_label(again),
-                         "Local API / Local One")
+                         "Local One")
         self.assertEqual(len(again["providers"]), 2)
         local = again["providers"][model_store.find_provider(again, pid)]
         self.assertEqual(local["models"][0]["context"], 64000)

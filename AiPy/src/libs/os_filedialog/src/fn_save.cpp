@@ -8,44 +8,67 @@
 // 靠「末尾有没有扩展名」去猜，而目录名可以是 `docs.v2` 这种东西——猜错的
 // 症状是「打开保存框时文件名框里填的是一个目录名」。
 //
-// ── 为什么不像 `open` 那样要 `OFN_FILEMUSTEXIST` ──
+// ── 为什么不像 `open` 那样要 `FOS_FILEMUSTEXIST` ──
 //
-// 那个文件还不存在。但要 `OFN_OVERWRITEPROMPT`：覆盖已有文件前必须问一次，
+// 那个文件还不存在。但要 `FOS_OVERWRITEPROMPT`：覆盖已有文件前必须问一次，
 // 这是系统的规矩，也是用户唯一的机会。
 #include "filedialog.h"
 
 #include <string>
-#include <vector>
 
 namespace {
+
+#if defined(_WIN32)
+// `name` 可能带目录（旧实现整串写进 `lpstrFile`，系统据此同时定目录与文件名）。
+// 这里同样拆开：有分隔符时目录覆盖 `start_dir`、最后一段作文件名。
+void splitSuggested(const std::wstring& suggested, std::wstring* folder,
+                    std::wstring* name) {
+  if (suggested.empty()) return;
+  const std::size_t sep = suggested.find_last_of(L"\\/");
+  if (sep == std::wstring::npos) {
+    *name = suggested;
+    return;
+  }
+  if (sep + 1 >= suggested.size()) {
+    *name = suggested;
+    return;
+  }
+  *folder = suggested.substr(0, sep + 1);
+  *name = suggested.substr(sep + 1);
+}
+#endif
 
 aipy::Value saveImpl(const aipy::Value* args, int count) {
   if (count < 4) return aipy::Value();
 #if defined(_WIN32)
-  const std::wstring title = aipy::filedialog::toWide(args[0].toString());
-  const std::wstring filters = aipy::filedialog::buildFilterString(args[1]);
-  const std::wstring startDir = aipy::filedialog::toWide(args[2].toString());
-  const std::wstring suggested = aipy::filedialog::toWide(args[3].toString());
+  using namespace aipy::filedialog;
+  using Microsoft::WRL::ComPtr;
 
-  std::vector<wchar_t> buffer(aipy::filedialog::kPathBufferChars, L'\0');
-  if (!suggested.empty()) {
-    const std::size_t copy =
-        suggested.size() < aipy::filedialog::kPathBufferChars - 1
-            ? suggested.size()
-            : aipy::filedialog::kPathBufferChars - 1;
-    std::wmemcpy(buffer.data(), suggested.c_str(), copy);
-    buffer[copy] = L'\0';
+  const std::wstring title = toWide(args[0].toString());
+  const FilterList filters = buildFilters(args[1]);
+  std::wstring startDir = toWide(args[2].toString());
+  const std::wstring suggested = toWide(args[3].toString());
+  std::wstring fileName;
+  splitSuggested(suggested, &startDir, &fileName);
+
+  ComScope com;
+  if (!com.ok()) return aipy::Value();
+
+  ComPtr<IFileSaveDialog> dialog;
+  if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr,
+                              CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(&dialog)))) {
+    return aipy::Value();
   }
 
-  OPENFILENAMEW ofn{};
-  aipy::filedialog::fillCommon(&ofn, title, startDir);
-  ofn.lpstrFilter = filters.c_str();
-  ofn.lpstrFile = buffer.data();
-  ofn.nMaxFile = aipy::filedialog::kPathBufferChars;
-  ofn.Flags |= OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+  applyCommon(dialog.Get(), title, startDir,
+              FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST |
+                  FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+  applyFilters(dialog.Get(), filters);
+  if (!fileName.empty()) dialog->SetFileName(fileName.c_str());
 
-  if (!GetSaveFileNameW(&ofn)) return aipy::Value();
-  return aipy::filedialog::singleResult(buffer.data());
+  if (!showDialog(dialog.Get())) return aipy::Value();
+  return singleResult(dialog.Get());
 #else
   return aipy::Value();
 #endif

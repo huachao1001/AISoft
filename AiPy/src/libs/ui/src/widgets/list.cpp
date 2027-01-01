@@ -27,16 +27,18 @@ namespace {
 
 // 悬停高亮的内缩量（相对项框）。
 //
-// ── 为什么交叉轴上是 0 ──
+// ── 为什么两个方向都是 0 ──
 //
 // 纵向列表的「交叉轴」是宽度：早先左右各缩 4px，画出来是一条比列表窄一圈
 // 的药丸，左右两边露出列表底色——看起来像「高亮没对齐列表」，而它每行都
 // 一样宽，用户第一眼就会注意那条缝。资源管理器的悬停是一条**通栏**横带，
 // 这里照它的样子来。
 //
-// 主轴（纵向列表里是高度）仍然缩 2px：相邻两行紧贴时，两条高亮会连成一片，
-// 分不清鼠标在哪一行。这是纯视觉呼吸，与宽度无关。
-constexpr int kHoverInsetMain = 2;
+// 主轴（纵向列表里是高度）也铺满整行：悬停与选中的底色高度必须一致，
+// 否则同一行在两种状态间切换时底色会上下跳 2px（22px ↔ 18px），看起来
+// 像两套控件。相邻行同时悬停只可能有一行（指针只在一行上），不需要
+// 额外内缩来区分。
+constexpr int kHoverInsetMain = 0;
 constexpr int kHoverInsetCross = 0;
 
 }  // namespace
@@ -521,7 +523,7 @@ void RecyclerView::drawSelf(Canvas& canvas) {
       // 画面上就是「高亮比列表窄一圈、两边各露一条白」。
       //
       // 资源管理器里悬停是一条通栏横带，这里照它的样子：横向从控件内框的
-      // 左右边缘起，纵向仍按行的矩形（含 `kHoverInsetMain` 的呼吸）。
+      // 左右边缘起，纵向与选中项一样铺满整行（`kHoverInsetMain = 0`）。
       const int along = scale(horizontal() ? kHoverInsetCross : kHoverInsetMain);
       const int across = scale(horizontal() ? kHoverInsetMain : kHoverInsetCross);
       const Rect band = horizontal()
