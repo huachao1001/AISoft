@@ -1,6 +1,7 @@
 """模型服务页供应商/模型卡片与状态绘制。"""
 
 import src.common as common
+import src.model_store as model_store
 import src.ui_utils as ui_utils
 from src.pages.model.model_geometry import MODEL_MODEL_ROW_H
 from src.pages.model.model_geometry import MODEL_PROVIDER_ROW_H, _model_page_geometry
@@ -218,9 +219,10 @@ class ModelPaint:
                 name_w = g["col_w"] - 47 - 14
             p.text(common._fit_text_px(name, 13, name_w), text_x, card_y + 4,
                    name_w, 18, 13, common.TEXT_DARK, "left")
-            id_w = g["col_w"] - 47 - 14
-            p.text(common._fit_text_px(str(model.get("id", "")), 11, id_w),
-                   text_x, card_y + 21, id_w, 16, 11, "#8C93A0", "left")
+            # 模型卡片副标题展示推理/上下文/输出能力，避免与名称重复显示 ID。
+            subtitle = model_store.model_pick_subtitle(model)
+            p.text(common._fit_text_px(subtitle, 11, name_w),
+                   text_x, card_y + 21, name_w, 16, 11, "#8C93A0", "left")
         p.pop_clip()
 
         p.fill_rect(g["p_x"] - 8, g["status_y"] - 6, g["w"] - 16, 1,

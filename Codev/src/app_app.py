@@ -188,6 +188,13 @@ class AgentClientApp(AgentClientBase):
             except Exception:
                 pass
             self.model_refresh_proc = None
+        catalog_proc = self.model_catalog_proc
+        if catalog_proc is not None:
+            try:
+                catalog_proc.terminate()
+            except Exception:
+                pass
+            self.model_catalog_proc = None
         try:
             self.codex.shutdown()
         except Exception:

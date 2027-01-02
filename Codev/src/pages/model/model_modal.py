@@ -108,7 +108,10 @@ class ModelModal:
                    mg["input_w"], 16, 11, "#6B7280", "left")
             p.text("显示名称（可选）", mg["input_x"], mg["input2_y"] - 20,
                    mg["input_w"], 16, 11, "#6B7280", "left")
-            for y in (mg["input1_y"], mg["input2_y"]):
+            p.text("最大上下文（可选，不超过模型支持上限）",
+                   mg["input_x"], mg["input3_y"] - 20,
+                   mg["input_w"], 16, 11, "#6B7280", "left")
+            for y in (mg["input1_y"], mg["input2_y"], mg["input3_y"]):
                 paint_input_box(p, mg["input_x"], y, mg["input_w"],
                                 mg["input_h"])
         else:
@@ -280,7 +283,7 @@ class ModelModal:
                 check.background = "#FFFFFF"
                 check.border_color = "#C5CCD8"
         name = str(model.get("name", model.get("id", "")))
-        mid = str(model.get("id", ""))
+        subtitle = model_store.model_pick_subtitle(model)
         text_w = 440
         width = int(self.app.model_pick_list.width)
         if width > 120:
@@ -291,7 +294,7 @@ class ModelModal:
         if title is not None:
             title.text = name
             title.width = text_w
-            if name == mid:
+            if subtitle == "":
                 title.y = 9
                 title.height = 20
             else:
@@ -299,11 +302,12 @@ class ModelModal:
                 title.height = 17
         sub = view.find("pickId")
         if sub is not None:
-            if name == mid:
+            if subtitle == "":
                 sub.visible = False
+                sub.text = ""
             else:
                 sub.visible = True
-                sub.text = mid
+                sub.text = subtitle
                 sub.width = text_w
 
     def on_model_pick_select(self, index):
@@ -352,6 +356,8 @@ class ModelModal:
             return
         checked[index] = not bool(checked[index])
         self.app.model_modal_error = ""
+        if checked[index]:
+            self.app.model_refresh._schedule_pick_catalog_refresh()
         list_view = self.app.model_pick_list
         list_view.selected = -1
         list_view.notify()
@@ -370,6 +376,8 @@ class ModelModal:
             checked[i] = target
             i = i + 1
         self.app.model_modal_error = ""
+        if target:
+            self.app.model_refresh._schedule_pick_catalog_refresh()
         list_view = self.app.model_pick_list
         list_view.selected = -1
         list_view.notify()
@@ -393,6 +401,17 @@ class ModelModal:
             self.app.model_modal_error = "模型服务已不存在"
             self.app.win.invalidate()
             return
+        selected_ids = []
+        index = self.app.model_catalog_index
+        use_catalog = (self.app.model_catalog_loaded and
+                       isinstance(index, dict) and len(index) > 0)
+        i = 0
+        while i < len(selected):
+            if use_catalog:
+                selected[i] = model_store.enrich_model_with_catalog(
+                    selected[i], index)
+            selected_ids.append(str(selected[i].get("id", "")))
+            i = i + 1
         count = model_store.replace_models(
             self.app.model_store, pid, selected)
         self._close_model_modal()
@@ -404,6 +423,9 @@ class ModelModal:
         self.app.model_refresh_state = "ok"
         self.app.model_refresh_message = "已选择 " + str(count) + " 个模型"
         self.app.show_toast(self.app.model_refresh_message)
+        # 只针对刚勾选保存的模型后台刷新推理/上下文能力，不阻塞确认操作。
+        self.app.model_refresh._schedule_saved_catalog_refresh(
+            pid, selected_ids)
         self.app.win.invalidate()
 
     def _model_modal_button_at(self, x, y, width, height):
@@ -457,6 +479,7 @@ class ModelModal:
             positions = [
                 (self.app.model_model_id_input, mg["input1_y"], 0),
                 (self.app.model_model_name_input, mg["input2_y"], 0),
+                (self.app.model_context_input, mg["input3_y"], 0),
             ]
         for control, y, reserve in positions:
             control.x = common._px(mg["input_x"] + 10)
@@ -494,6 +517,7 @@ class ModelModal:
         elif kind == "model":
             self.app.model_model_id_input.cue = "例如：gpt-5-codex"
             self.app.model_model_name_input.cue = "可选，默认同 Model ID"
+            self.app.model_context_input.cue = "例如：200K、1M；不超过模型支持上限"
             if action == "edit":
                 model = self.app.model_state._model_at_selection()
                 if model is None:
@@ -503,6 +527,12 @@ class ModelModal:
                 self.app.model_edit_model_id = str(model.get("id", ""))
                 self.app.model_model_id_input.text = str(model.get("id", ""))
                 self.app.model_model_name_input.text = str(model.get("name", ""))
+                user_context = model_store._as_int(
+                    model.get("user_context", None), 0)
+                if user_context > 0:
+                    self.app.model_context_input.text = str(user_context)
+                else:
+                    self.app.model_context_input.text = ""
         size = self.app.design_client_size()
         self._sync_model_inputs(size[0], size[1])
         self.app.win.layout()
@@ -580,7 +610,27 @@ class ModelModal:
                 self.app.model_modal_error = "请输入 Model ID"
                 self.app.win.invalidate()
                 return
+            context_text = str(self.app.model_context_input.text).strip()
+            user_context = model_store.parse_token_limit(context_text)
+            if user_context < 0:
+                self.app.model_modal_error = "最大上下文格式无效，例如 200K、1M 或 200000"
+                self.app.win.invalidate()
+                return
             provider_id = provider.get("id", "")
+            current_model = None
+            if (self.app.model_modal_action == "edit" and
+                    self.app.model_edit_model_id != ""):
+                found = model_store.find_model(provider,
+                                               self.app.model_edit_model_id)
+                if found >= 0:
+                    current_model = provider["models"][found]
+            supported = model_store.model_supported_context(current_model)
+            if user_context > supported:
+                self.app.model_modal_error = (
+                    "最大上下文不能超过模型支持上限 "
+                    + model_store.format_token_limit(supported))
+                self.app.win.invalidate()
+                return
             if (self.app.model_modal_action == "edit" and
                     self.app.model_edit_model_id != ""):
                 if (model_id != self.app.model_edit_model_id and
@@ -590,13 +640,15 @@ class ModelModal:
                     return
                 if not model_store.update_model(
                         self.app.model_store, provider_id,
-                        self.app.model_edit_model_id, model_id, model_name):
+                        self.app.model_edit_model_id, model_id, model_name,
+                        user_context):
                     self.app.model_modal_error = "模型不存在或更新失败"
                     self.app.win.invalidate()
                     return
             else:
                 model_store.upsert_model(self.app.model_store, provider_id,
-                                         model_id, model_name, 200000, 32000)
+                                         model_id, model_name, 200000, 32000,
+                                         user_context)
             self._close_model_modal()
             self.app.model_state._select_model_by_ids(provider_id, model_id)
             self.app.chat_model_picker._sync_codex_model_change()

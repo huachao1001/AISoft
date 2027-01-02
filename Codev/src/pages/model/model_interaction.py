@@ -30,6 +30,13 @@ class ModelInteraction:
             if modal_key != "":
                 return "mbtn_" + modal_key
             return ""
+        # 设置分类卡片始终位于左侧，优先于模型页内部控件命中。
+        page = self.app.settings_page
+        category = page.category_at(x, y)
+        if category != "":
+            return "settings_cat_" + category
+        if page._category_key() != "model":
+            return page.settings_hover_target(x, y, width, height)
         page_key = self._model_page_button_at(x, y, width, height)
         if page_key != "":
             return "mbtn_" + page_key
@@ -68,6 +75,16 @@ class ModelInteraction:
                 self.app.model_dialog._toggle_model_pick_all()
             self.app.win.invalidate()
             return
+        page = self.app.settings_page
+        category = page.category_at(x, y)
+        if category != "":
+            page.set_category(category)
+            self.app.win.invalidate()
+            return
+        if page._category_key() != "model":
+            if page.handle_settings_click(x, y, width, height):
+                self.app.win.invalidate()
+            return
         key = self._model_page_button_at(x, y, width, height)
         if key != "":
             self.app.model_actions._on_model_page_button(key)
@@ -95,6 +112,10 @@ class ModelInteraction:
         if delta == 0:
             return
         if self.app.model_modal != "":
+            return
+        if self.app.settings_page._category_key() != "model":
+            if self.app.settings_page.handle_settings_wheel(delta, x, y, width, height):
+                self.app.win.invalidate()
             return
         if x < self.app._model_area_x() or x >= width - 4 or y < 80 or y >= height - 4:
             return

@@ -15,6 +15,42 @@ class ChatSessions:
 
     def __init__(self, app):
         self.app = app
+        # 会话切换频繁，按文件大小缓存已解析的首页；同一会话来回切不重复解析。
+        self.page_cache = {}
+
+    def _cache_session_page(self, path, size, messages, before):
+        if path == "" or size < 0:
+            return
+        if path not in self.page_cache and len(self.page_cache) >= 6:
+            self.page_cache = {}
+        self.page_cache[path] = [size, messages, before]
+
+    def _remember_current_page(self):
+        session = self.app.current_session
+        if session is None:
+            return
+        path = session.get("path", "")
+        if path == "":
+            return
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            return
+        self._cache_session_page(path, size, self.app.messages,
+                                 self.app.history_before)
+
+    def _cached_session_page(self, path):
+        size = -1
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            size = -1
+        entry = self.page_cache.get(path, None)
+        if entry is not None and size >= 0 and entry[0] == size:
+            return entry[1], entry[2]
+        messages, before = codex_data.load_session_page(path)
+        self._cache_session_page(path, size, messages, before)
+        return messages, before
 
     def on_search_input(self, text):
         if text is None:
@@ -32,7 +68,7 @@ class ChatSessions:
         path = self.app.current_session.get("path", "")
         if path != "":
             try:
-                self.app.messages, self.app.history_before = codex_data.load_session_page(path)
+                self.app.messages, self.app.history_before = self._cached_session_page(path)
             except Exception:
                 self.app.messages = []
         latest = ""
@@ -78,6 +114,7 @@ class ChatSessions:
         return self._load_project_sessions(select_id, fallback_new)
 
     def _load_project_sessions(self, select_id, keep_new):
+        self.app.chat_history._save_scroll()
         self.app.sessions = codex_data.project_sessions(self.app.all_sessions, self.app.project["path"])
         index = self._find_session_index(select_id)
         if index < 0 and not keep_new and self.app.sessions:
@@ -94,6 +131,7 @@ class ChatSessions:
                 not self.app.active_run.get("finished", False)):
             self.app.show_toast("Codex 正在运行，请先停止或等待完成")
             return
+        self.app.chat_history._save_scroll()
         self.app.new_session = True
         self.app.current = -1
         self.app.current_session = None
@@ -191,6 +229,7 @@ class ChatSessions:
             return
         data_idx = self.app.filtered[index]
         self.app.chat_list.selected = -1
+        self.app.chat_history._save_scroll()
         self.app.current = data_idx
         self.app.current_session = self.app.sessions[data_idx]
         sid = str(self.app.current_session.get("id", ""))

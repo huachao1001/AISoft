@@ -899,6 +899,71 @@ class SessionScanTests(unittest.TestCase):
         self.assertEqual(all_messages, codex_data.parse_session_messages(text))
         self.assertEqual(all_messages[0]["activity"]["duration_ms"], 10000)
 
+    def test_compact_rollout_lines_match_full_session_parse(self):
+        def timed(row_type, payload, ordinal):
+            return {"timestamp": "2026-12-26T10:01:00Z", "ordinal": ordinal,
+                    "type": row_type, "payload": payload}
+
+        command_item = {
+            "type": "CommandExecution", "id": "call-1", "process_id": "62643",
+            "command": ["pwsh", "-Command", "Get-ChildItem -Force"],
+            "cwd": "file:///E:/AISoft",
+            "parsed_cmd": [{"type": "unknown", "cmd": "private-command"}],
+            "source": "unified_exec_startup", "status": "failed",
+            "aggregated_output": "PRIVATE_OUTPUT" * 20000,
+            "exit_code": 1, "duration": {"secs": 1, "nanos": 500000000},
+        }
+        rows = [
+            rollout_rows("sess-timed", self.project1, timestamp="2026-12-26T10:00:00Z")[0],
+            timed("event_msg", {"type": "task_started", "started_at": 10}, 0),
+            message_row("user", "问题", "2026-12-26T10:01:00Z"),
+            {"timestamp": "2026-12-26T10:01:01Z", "ordinal": 1,
+             "type": "response_item", "metadata": {"hidden": "PRIVATE_META"},
+             "payload": {"type": "reasoning", "id": "rs-1",
+                         "summary": [{"type": "summary_text", "text": "公开摘要"}],
+                         "content": [{"type": "text", "text": "PRIVATE_REASON" * 20000}],
+                         "encrypted_content": "PRIVATE_ENCRYPT" * 20000}},
+            timed("event_msg", {"type": "item_completed", "thread_id": "t", "turn_id": "u",
+                 "item": {"type": "Reasoning", "text": "PRIVATE_EVENT" * 20000},
+                 "started_at_ms": 1, "completed_at_ms": 2}, 2),
+            timed("event_msg", {"type": "item_completed", "thread_id": "t", "turn_id": "u",
+                 "item": command_item, "started_at_ms": 3, "completed_at_ms": 4}, 3),
+            timed("response_item", {"type": "function_call_output", "call_id": "c",
+                 "output": "PRIVATE_CALL_OUTPUT" * 20000}, 4),
+            timed("response_item", {"type": "reasoning", "summary": [],
+                 "content": [{"type": "text", "text": "PRIVATE_HIDDEN" * 20000}],
+                 "encrypted_content": "PRIVATE_ENC" * 20000}, 5),
+            message_row("assistant", "内部摘要", "2026-12-26T10:01:02Z"),
+            timed("compacted", {
+                "message": "自动压缩\n内部摘要",
+                "replacement_history": [{"secret": "PRIVATE_HISTORY" * 20000}],
+                "replacement_history_metadata": {"secret": "PRIVATE_SNAPSHOT" * 20000},
+                "window_number": 1}, 6),
+            message_row("assistant", "最终回复", "2026-12-26T10:01:03Z"),
+            timed("event_msg", {"type": "task_complete", "duration_ms": 1500,
+                 "started_at": 10, "completed_at": 20}, 7),
+            timed("token_usage_record", {"secret": "PRIVATE_USAGE" * 20000}, 8),
+            message_row("user", "第二轮", "2026-12-26T10:02:00Z"),
+            message_row("assistant", "第二轮回复", "2026-12-26T10:02:01Z"),
+        ]
+        rows[0] = dict(rows[0])
+        rows[0]["ordinal"] = -1
+        text = "\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+                         for row in rows) + "\n"
+        path = os.path.join(self.sessions_dir, "rollout-timed.jsonl")
+        write_text(path, text)
+        expected = codex_data.parse_session_messages(text)
+        loaded = codex_data.load_session_page(path, -1, 20)[0]
+        self.assertEqual(loaded, expected)
+        self.assertEqual([m["text"] for m in loaded],
+                         ["问题", "最终回复", "第二轮", "第二轮回复"])
+        self.assertEqual(loaded[0]["activity"]["steps"], [
+            {"kind": "summary", "text": "公开摘要"},
+            {"kind": "command", "label": "Get-ChildItem -Force",
+             "duration_ms": 1500, "failed": True},
+            {"kind": "compact"}])
+        self.assertNotIn("PRIVATE", str(loaded))
+
 
 class FileTreeTests(unittest.TestCase):
     def setUp(self):
@@ -1349,6 +1414,14 @@ class CodexClientTests(unittest.TestCase):
             a.startswith('model_providers."weird.id".base_url=')
             for a in args3))
         self.assertFalse(any("experimental_bearer_token" in a for a in args3))
+        limited = {"id": "deepseek-v4.1-flash", "name": "DS",
+                   "context": 1000000, "user_context": 200000}
+        args4 = codex_data._config_overrides("custom", provider, limited)
+        self.assertIn("model_context_window=200000", args4)
+        capped = {"id": "deepseek-v4.1-flash", "name": "DS",
+                  "context": 200000, "user_context": 1000000}
+        args5 = codex_data._config_overrides("custom", provider, capped)
+        self.assertIn("model_context_window=200000", args5)
         self.assertEqual(codex_data._config_overrides("", provider,
                                                       {"id": ""}), [])
         self.assertEqual(codex_data._cmd_quote("a b"), '"a b"')
@@ -1806,10 +1879,13 @@ class ModelStoreTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="ac_model_")
         self._saved = {k: os.environ.get(k) for k in (
             "CODEV_DATA_DIR", "CODEV_OPENCODE_CONFIG", "CODEV_CODEX_HOME",
-            "AGENTCLIENT_CODEX_HOME")}
+            "AGENTCLIENT_CODEX_HOME", "CODEV_MODEL_CATALOG_PATH",
+            "CODEV_MODEL_CATALOG_URL")}
         os.environ["CODEV_DATA_DIR"] = os.path.join(self.root, "data")
         os.environ.pop("CODEV_CODEX_HOME", None)
         os.environ.pop("AGENTCLIENT_CODEX_HOME", None)
+        os.environ.pop("CODEV_MODEL_CATALOG_PATH", None)
+        os.environ.pop("CODEV_MODEL_CATALOG_URL", None)
         self.opencode_path = os.path.join(self.root, "opencode.json")
         os.environ["CODEV_OPENCODE_CONFIG"] = self.opencode_path
 
@@ -1840,14 +1916,160 @@ class ModelStoreTests(unittest.TestCase):
         self.assertEqual([m["id"] for m in provider["models"]], ["m1", "m2"])
         self.assertEqual(provider["models"][0]["context"], 128000)
         self.assertEqual(provider["models"][0]["output"], 8192)
-        self.assertEqual(provider["models"][1]["context"],
-                         model_store.DEFAULT_CONTEXT)
+        # 配置未提供上限时不写入默认值，避免刷新目录时覆盖成通用值。
+        self.assertNotIn("context", provider["models"][1])
+        self.assertNotIn("output", provider["models"][1])
         list_provider = model_store.normalize_provider({
             "wire_api": "chat",
             "models": [{"id": "x", "name": "X"}, {"name": "no id"}],
         }, "p2")
         self.assertEqual(list_provider["wire_api"], "chat")
         self.assertEqual([m["id"] for m in list_provider["models"]], ["x"])
+
+    def test_model_pick_metadata_from_api(self):
+        models = model_store.parse_models_payload(json.dumps({"data": [
+            {"id": "deepseek-v4.1-flash", "context_length": 1000000,
+             "max_output_tokens": 393216},
+            {"id": "gpt-image-2", "context_length": 10000,
+             "input_modalities": "text,image", "output_modalities": "image"},
+            {"id": "custom", "reasoning_levels": ["low", "high"]},
+        ]}))
+        self.assertEqual(models[0]["context"], 1000000)
+        self.assertEqual(models[0]["output"], 393216)
+        self.assertEqual(models[1]["context"], 10000)
+        self.assertNotIn("output", models[1])
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[0]),
+            "推理 低/中/高 · 上下文 1M · 最大输出 393K")
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[1]),
+            "推理 低/中/高 · 上下文 10K · 最大输出 32K")
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[2]),
+            "推理 低/高 · 上下文 200K · 最大输出 32K")
+        self.assertEqual(model_store.format_token_limit(1500000), "1.5M")
+
+    def test_model_catalog_enriches_metadata(self):
+        catalog = {
+            "opencode": {"models": {
+                "deepseek-v4.1-flash": {
+                    "id": "deepseek-v4.1-flash",
+                    "name": "DeepSeek V4.1 Flash",
+                    "reasoning": True,
+                    "reasoning_options": [
+                        {"type": "toggle"},
+                        {"type": "effort", "values": ["low", "high", "max"]},
+                    ],
+                    "limit": {"context": 1000000, "output": 384000},
+                },
+                "gpt-6.3-astra": {
+                    "id": "openai/gpt-6.3-astra",
+                    "name": "GPT-6.3 Astra",
+                    "reasoning": True,
+                    "reasoning_options": [
+                        {"type": "effort",
+                         "values": ["low", "medium", "high", "xhigh", "max"]},
+                    ],
+                    "limit": {"context": 1050000, "output": 128000},
+                },
+                "gpt-image-2": {
+                    "id": "gpt-image-2",
+                    "name": "GPT-Image-2",
+                    "reasoning": False,
+                    "limit": {"context": 0, "output": 0},
+                },
+            }},
+        }
+        index = model_store.build_model_catalog_index(catalog)
+        catalog_path = os.path.join(self.root, "catalog.json")
+        write_text(catalog_path, json.dumps(catalog))
+        os.environ["CODEV_MODEL_CATALOG_PATH"] = catalog_path
+        self.assertEqual(len(model_store.load_model_catalog_index()), len(index))
+        models = model_store.enrich_models_with_catalog(
+            model_store.parse_models_payload(json.dumps({"data": [
+                {"id": "deepseek-v4.1-flash", "context_length": 1000000,
+                 "max_output_tokens": 393216},
+                {"id": "gpt-6.3-astra"},
+                {"id": "gpt-image-2", "context_length": 10000},
+            ]})), index)
+        # 服务端明确返回的上下文/输出优先，缺失部分由目录补齐。
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[0]),
+            "推理 低/高/最高 · 上下文 1M · 最大输出 393K")
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[1]),
+            "推理 低/中/高/极高/最高 · 上下文 1M · 最大输出 128K")
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[2]),
+            "上下文 10K · 最大输出 32K")
+        self.assertFalse(models[2]["reasoning"])
+
+    def test_user_context_capped_by_model_limit(self):
+        self.assertEqual(model_store.parse_token_limit(""), 0)
+        self.assertEqual(model_store.parse_token_limit("200K"), 200000)
+        self.assertEqual(model_store.parse_token_limit("1M"), 1000000)
+        self.assertEqual(model_store.parse_token_limit("1.5m"), 1500000)
+        self.assertEqual(model_store.parse_token_limit("200000"), 200000)
+        self.assertEqual(model_store.parse_token_limit("abc"), -1)
+        self.assertEqual(model_store.parse_token_limit("0"), -1)
+        lower = {"id": "m", "name": "M", "context": 1000000,
+                 "output": 32000, "user_context": 200000}
+        higher = {"id": "m", "name": "M", "context": 200000,
+                  "output": 32000, "user_context": 1000000}
+        # 选择的上限低于模型支持时生效，高于模型支持时回落到模型上限。
+        self.assertEqual(model_store.model_effective_context(lower), 200000)
+        self.assertEqual(model_store.model_effective_context(higher), 200000)
+        self.assertIn("上下文 200K", model_store.model_pick_subtitle(higher))
+        self.assertIn("上下文 200K", model_store.model_pick_subtitle(lower))
+        model = model_store.normalize_model(higher, "m")
+        self.assertEqual(model["context"], 200000)
+        self.assertNotIn("user_context", model)
+        lower_model = model_store.normalize_model(lower, "m")
+        self.assertEqual(lower_model["user_context"], 200000)
+        # 目录刷新只补模型能力，不会清掉用户设置的最大上下文。
+        enriched = model_store.enrich_model_with_catalog(lower_model, {})
+        self.assertEqual(enriched["user_context"], 200000)
+        # 档位最高档固定为模型支持上限，不能超过模型支持范围。
+        tiers = model_store.model_context_tiers(lower)
+        self.assertEqual(tiers[-1], 1000000)
+        self.assertTrue(all(value <= 1000000 for value in tiers))
+        self.assertEqual(tiers[0], 32000)
+        custom = model_store.model_context_tiers(
+            {"id": "m", "context": 1000000, "user_context": 300000})
+        self.assertIn(300000, custom)
+        self.assertEqual(custom[-1], 1000000)
+        self.assertEqual(model_store.model_context_tiers(
+            {"id": "m", "context": 1000000}), tiers)
+
+    def test_catalog_does_not_override_explicit_provider_limits(self):
+        catalog = {
+            "opencode": {"models": {
+                "deepseek-v4.1-flash": {
+                    "id": "deepseek-v4.1-flash",
+                    "reasoning": True,
+                    "reasoning_options": [
+                        {"type": "effort", "values": ["low", "high"]},
+                    ],
+                    "limit": {"context": 1000000, "output": 393216},
+                },
+            }},
+        }
+        index = model_store.build_model_catalog_index(catalog)
+        # 供应商只给了 200K/8K 的明确限制时，通用目录不能把它改成 1M。
+        models = model_store.enrich_models_with_catalog(
+            model_store.parse_models_payload(json.dumps({"data": [
+                {"id": "deepseek-v4.1-flash", "context_length": 200000,
+                 "max_output_tokens": 8192},
+            ]})), index)
+        self.assertEqual(models[0]["context"], 200000)
+        self.assertEqual(models[0]["output"], 8192)
+        self.assertEqual(models[0]["reasoning_levels"], ["low", "high"])
+        # 旧配置里保存的明确上限同样保留。
+        legacy = {"id": "deepseek-v4.1-flash", "name": "DeepSeek",
+                  "context": 200000, "output": 8192}
+        enriched = model_store.enrich_model_with_catalog(legacy, index)
+        self.assertEqual(enriched["context"], 200000)
+        self.assertEqual(enriched["output"], 8192)
 
     def test_import_opencode_and_crud(self):
         write_text(self.opencode_path, json.dumps({
@@ -2076,6 +2298,19 @@ class ModelStoreTests(unittest.TestCase):
         self.assertEqual(models[1]["name"], "Old")
         self.assertEqual(models[1]["context"], 64000)
         models, checked = model_store.model_pick_candidates(
+            existing, [{"id": "old", "name": "Fetched Old", "context": 128000,
+                        "output": 16000, "reasoning_levels": ["low", "high"]}])
+        self.assertEqual(models[0]["id"], "old")
+        self.assertEqual(models[0]["name"], "Old")
+        # 供应商接口明确返回的上限和推理档位用于刷新旧配置。
+        self.assertEqual(models[0]["context"], 128000)
+        self.assertEqual(models[0]["output"], 16000)
+        self.assertEqual(models[0]["reasoning_levels"], ["low", "high"])
+        models, checked = model_store.model_pick_candidates(
+            existing, [{"id": "old", "name": "Fetched Old"}])
+        self.assertEqual(models[0]["context"], 64000)
+        self.assertEqual(models[0]["output"], 4096)
+        models, checked = model_store.model_pick_candidates(
             existing, [{"id": "new", "name": "New"}])
         self.assertEqual([m["id"] for m in models], ["new", "old"])
         self.assertEqual(checked, [False, True])
@@ -2134,8 +2369,12 @@ class MainLogicTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="ac_theme_")
         self._saved_data = os.environ.get("CODEV_DATA_DIR")
         self._saved_codex_home = os.environ.get("CODEV_CODEX_HOME")
+        self._saved_catalog_path = os.environ.get("CODEV_MODEL_CATALOG_PATH")
+        self._saved_catalog_url = os.environ.get("CODEV_MODEL_CATALOG_URL")
         os.environ["CODEV_DATA_DIR"] = self.root
         os.environ["CODEV_CODEX_HOME"] = os.path.join(self.root, "codex")
+        os.environ.pop("CODEV_MODEL_CATALOG_PATH", None)
+        os.environ.pop("CODEV_MODEL_CATALOG_URL", None)
 
     def tearDown(self):
         if self._saved_data is None:
@@ -2146,6 +2385,14 @@ class MainLogicTests(unittest.TestCase):
             os.environ.pop("CODEV_CODEX_HOME", None)
         else:
             os.environ["CODEV_CODEX_HOME"] = self._saved_codex_home
+        if self._saved_catalog_path is None:
+            os.environ.pop("CODEV_MODEL_CATALOG_PATH", None)
+        else:
+            os.environ["CODEV_MODEL_CATALOG_PATH"] = self._saved_catalog_path
+        if self._saved_catalog_url is None:
+            os.environ.pop("CODEV_MODEL_CATALOG_URL", None)
+        else:
+            os.environ["CODEV_MODEL_CATALOG_URL"] = self._saved_catalog_url
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_project_picker_cancel_and_add(self):
@@ -2275,6 +2522,72 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(theme["colors"]["keyword"], "#123456")
         self.assertEqual(theme["languages"]["demo"]["keywords"], ["xx"])
         self.assertEqual(theme["colors"]["plain"], "#1F2328")
+
+    def test_theme_choices_and_save_selection(self):
+        os.makedirs(os.path.join(self.root, "themes"), exist_ok=True)
+        write_text(os.path.join(self.root, "themes", "midnight.json"),
+                   json.dumps({"name": "Midnight", "type": "dark",
+                               "colors": {"editor_background": "#101010",
+                                          "keyword": "#FF00AA"}}))
+        choices = theme_mod.theme_choices()
+        keys = [item["key"] for item in choices]
+        self.assertEqual(keys[:4], ["vscode-light", "vscode-dark",
+                                    "monokai", "solarized-light"])
+        self.assertIn("midnight", keys)
+        custom = choices[keys.index("midnight")]
+        self.assertTrue(custom["custom"])
+        self.assertEqual(custom["name"], "Midnight")
+        self.assertTrue(theme_mod.save_theme_selection("monokai"))
+        self.assertEqual(theme_mod.current_theme_key(), "monokai")
+        self.assertEqual(theme_mod._load_theme_config()["name"], "Monokai")
+        self.assertFalse(theme_mod.save_theme_selection("missing-theme"))
+        self.assertEqual(theme_mod.current_theme_key(), "monokai")
+
+    def test_settings_general_and_about_pages_clickable(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        app.win = types.SimpleNamespace(layout=lambda: None,
+                                        invalidate=lambda: None)
+        app.settings_category = "model"
+        app.settings_theme_scroll = 0
+        app.hover = ""
+        app.model_modal = ""
+        app.model_store = {}
+        app.model_selected_provider = -1
+        app.model_selected_model = -1
+        app.sidebar_width = 256
+        app.model_state = types.SimpleNamespace(
+            _model_label=lambda: "Demo 模型")
+        toasts = []
+        app.show_toast = lambda message: toasts.append(message)
+        page = app.settings_page
+        self.assertEqual(page.header_title(), "模型服务")
+        self.assertEqual(
+            app.model_interaction.model_page_hover_target(100, 180, 1080, 760),
+            "settings_cat_general")
+        # 点击左侧设置分类切换到通用页。
+        app.model_interaction.handle_model_surface_click(100, 180, 1080, 760)
+        self.assertEqual(app.settings_category, "general")
+        self.assertEqual(page.header_title(), "通用")
+        g, rows = page._theme_rows(1080, 760)
+        row = rows[1]
+        with patch.object(app.file_editor, "_load_highlight_config") as reload_theme:
+            app.model_interaction.handle_model_surface_click(
+                g["list_x"] + 20, row["y"] + 20, 1080, 760)
+        reload_theme.assert_called_once_with()
+        self.assertEqual(theme_mod.current_theme_key(), row["choice"]["key"])
+        self.assertTrue(len(toasts) > 0)
+        # 点击关于页的按钮打开配置目录。
+        app.model_interaction.handle_model_surface_click(100, 260, 1080, 760)
+        self.assertEqual(app.settings_category, "about")
+        self.assertEqual(page.header_title(), "关于")
+        button = page._about_open_button(1080, 760)
+        with patch.object(os, "launch", return_value=True) as launcher:
+            app.model_interaction.handle_model_surface_click(
+                button["x"] + 10, button["y"] + 10, 1080, 760)
+        launcher.assert_called_once()
+        self.assertEqual(launcher.call_args[0][0], "explorer.exe")
+        self.assertIn(model_store.data_dir(), launcher.call_args[0][1])
 
     def test_language_detection(self):
         cases = {
@@ -2477,6 +2790,18 @@ class MainLogicTests(unittest.TestCase):
         client.model_edit_model_id = ""
         client.model_refresh_state = ""
         client.model_refresh_message = ""
+        client.model_refresh_proc = None
+        client.model_refresh_output = ""
+        client.model_refresh_error = ""
+        client.model_refresh_provider_id = ""
+        client.model_refresh_key = ""
+        client.model_refresh_urls = []
+        client.model_refresh_index = 0
+        client.model_catalog_proc = None
+        client.model_catalog_index = {}
+        client.model_catalog_loaded = False
+        client.model_catalog_attempted = True
+        client.model_catalog_saved_targets = {}
         client.model_pick_provider_id = ""
         client.model_pick_models = []
         client.model_pick_checked = []
@@ -2493,6 +2818,83 @@ class MainLogicTests(unittest.TestCase):
         client.model_pick_list.on_activate = client.model_dialog.on_model_pick_select
         return client, pid
 
+    def test_model_modal_sets_user_context(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        app.win = types.SimpleNamespace(layout=lambda: None,
+                                        invalidate=lambda: None)
+        app.design_client_size = lambda: [1080, 760]
+        app.nav_mode = "model"
+        app.hover = ""
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "m1", "M1", 200000, 32000)
+        app.model_store = store
+        app.model_selected_provider = 0
+        app.model_selected_model = 0
+        app.model_modal = ""
+        app.model_modal_action = ""
+        app.model_modal_error = ""
+        app.model_edit_provider_id = ""
+        app.model_edit_model_id = ""
+        app.toasts = []
+        app.show_toast = lambda message: app.toasts.append(message)
+        controls = {}
+        for name in ("name", "base", "key", "model_id", "model_name",
+                     "context"):
+            controls[name] = types.SimpleNamespace(
+                text="", cue="", visible=False, password=False)
+        app.model_name_input = controls["name"]
+        app.model_base_input = controls["base"]
+        app.model_key_input = controls["key"]
+        app.model_model_id_input = controls["model_id"]
+        app.model_model_name_input = controls["model_name"]
+        app.model_context_input = controls["context"]
+        app.model_inputs = list(controls.values())
+        app.model_pick_list = types.SimpleNamespace(
+            selected=-1, scroll=0, visible=False, notify=lambda: None)
+        app.model_state._model_at_selection = lambda: store["providers"][0][
+            "models"][0]
+        app.model_dialog._open_model_modal("model", "edit")
+        self.assertEqual(controls["context"].text, "")
+        controls["context"].text = "128K"
+        app.model_dialog._save_model_modal()
+        again = model_store.load_store()
+        provider = again["providers"][
+            model_store.find_provider(again, pid)]
+        model = provider["models"][0]
+        self.assertEqual(model["context"], 200000)
+        self.assertEqual(model["user_context"], 128000)
+        self.assertEqual(
+            model_store.model_pick_subtitle(model),
+            "推理 低/中/高 · 上下文 128K · 最大输出 32K")
+        # 不能超过模型支持上限。
+        app.model_selected_provider = 0
+        app.model_selected_model = 0
+        app.model_store = again
+        app.model_state._model_at_selection = lambda: model
+        app.model_dialog._open_model_modal("model", "edit")
+        self.assertEqual(controls["context"].text, "128000")
+        controls["context"].text = "1M"
+        app.model_dialog._save_model_modal()
+        self.assertIn("不能超过模型支持上限", app.model_modal_error)
+        # 留空保存时清除用户自定义值，回到模型自身上限。
+        app.model_selected_provider = 0
+        app.model_selected_model = 0
+        app.model_store = model_store.load_store()
+        app.model_dialog._open_model_modal("model", "edit")
+        controls["context"].text = ""
+        app.model_dialog._save_model_modal()
+        cleared = model_store.load_store()["providers"][0]["models"][0]
+        self.assertNotIn("user_context", cleared)
+        # 非法格式不会保存。
+        app.model_store = model_store.load_store()
+        app.model_dialog._open_model_modal("model", "edit")
+        controls["context"].text = "bad"
+        app.model_dialog._save_model_modal()
+        self.assertIn("格式无效", app.model_modal_error)
+
     def test_model_page_has_single_fetch_button(self):
         g = model_geometry._model_page_geometry(1360, 920, 317)
         self.assertEqual([b["key"] for b in g["model_buttons"]],
@@ -2503,6 +2905,181 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(fetch["h"], add["h"])
         self.assertEqual(fetch["w"], add["w"])
         self.assertEqual(fetch["text"], "获取模型列表")
+
+    def test_model_refresh_opens_picker_without_catalog_fetch(self):
+        client, pid = self._model_pick_app()
+        client.model_refresh_provider_id = pid
+        client.model_refresh_output = json.dumps({"data": [
+            {"id": "fresh-model", "context_length": 128000,
+             "max_output_tokens": 16000}]})
+        client.model_refresh_urls = ["http://127.0.0.1:9000/v1/models"]
+        client.model_refresh_index = 0
+        client.model_catalog_attempted = False
+        client.model_refresh._on_model_refresh_event(
+            {"event": "exit", "code": 0, "text": "", "pid": 1})
+        # 获取模型列表只请求供应商接口，立即打开勾选弹窗，不等待能力目录。
+        self.assertEqual(client.model_modal, "pick_models")
+        self.assertEqual(client.model_refresh_state, "ok")
+        self.assertIsNone(client.model_catalog_proc)
+        self.assertFalse(client.model_catalog_attempted)
+        self.assertEqual(client.model_pick_models[0]["id"], "fresh-model")
+
+    def test_model_pick_selection_refreshes_catalog_background(self):
+        client, pid = self._model_pick_app()
+        catalog_path = os.path.join(tempfile.mkdtemp(prefix="ac_catalog_"),
+                                    "catalog.json")
+        write_text(catalog_path, json.dumps({"opencode": {"models": {
+            "deepseek-v4.1-flash": {
+                "id": "deepseek-v4.1-flash",
+                "reasoning": True,
+                "reasoning_options": [
+                    {"type": "effort", "values": ["low", "high", "max"]}],
+                "limit": {"context": 1000000, "output": 384000},
+            },
+        }}}))
+        saved = os.environ.get("CODEV_MODEL_CATALOG_PATH")
+        os.environ["CODEV_MODEL_CATALOG_PATH"] = catalog_path
+        try:
+            fetched = [
+                {"id": "deepseek-v4.1-flash",
+                 "name": "deepseek-v4.1-flash"},
+                {"id": "other-model", "name": "Other"},
+            ]
+            self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+            client.model_catalog_attempted = False
+            client.model_catalog_loaded = False
+            client.model_catalog_index = {}
+            launched = []
+
+            class _Proc:
+                def pid(self):
+                    return 1234
+
+            def fake_open(command, args, cwd="", env=None, on_event=None):
+                launched.append(list(args))
+                return _Proc()
+
+            with patch("src.pages.model.model_refresh.process.open",
+                       side_effect=fake_open):
+                client.model_dialog.on_model_pick_select(0)
+            # 勾选模型后才启动后台目录请求，并且不改变当前勾选弹窗状态。
+            self.assertEqual(len(launched), 1)
+            self.assertTrue(client.model_catalog_attempted)
+            self.assertEqual(client.model_modal, "pick_models")
+            client.model_catalog_proc = None
+            client.model_refresh._finish_catalog_refresh(False)
+        finally:
+            if saved is None:
+                os.environ.pop("CODEV_MODEL_CATALOG_PATH", None)
+            else:
+                os.environ["CODEV_MODEL_CATALOG_PATH"] = saved
+        models = client.model_pick_models
+        # 只补全勾选的模型，未勾选的候选模型保持接口原值。
+        self.assertEqual(models[0]["context"], 1000000)
+        self.assertEqual(models[0]["output"], 384000)
+        self.assertEqual(models[0]["reasoning_levels"], ["low", "high", "max"])
+        self.assertEqual(models[1].get("context", model_store.DEFAULT_CONTEXT),
+                         model_store.DEFAULT_CONTEXT)
+        self.assertNotIn("reasoning_levels", models[1])
+        self.assertEqual(
+            model_store.model_pick_subtitle(models[0]),
+            "推理 低/高/最高 · 上下文 1M · 最大输出 384K")
+
+    def test_model_pick_confirm_refreshes_saved_selection(self):
+        client, pid = self._model_pick_app()
+        catalog_path = os.path.join(tempfile.mkdtemp(prefix="ac_catalog_"),
+                                    "catalog.json")
+        write_text(catalog_path, json.dumps({"opencode": {"models": {
+            "selected-model": {
+                "id": "selected-model",
+                "reasoning": True,
+                "reasoning_options": [
+                    {"type": "effort", "values": ["low", "high"]}],
+                "limit": {"context": 128000, "output": 8192},
+            },
+        }}}))
+        saved = os.environ.get("CODEV_MODEL_CATALOG_PATH")
+        os.environ["CODEV_MODEL_CATALOG_PATH"] = catalog_path
+        try:
+            fetched = [
+                {"id": "selected-model", "name": "Selected"},
+                {"id": "skipped-model", "name": "Skipped"},
+            ]
+            self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+            client.model_catalog_attempted = False
+            client.model_catalog_loaded = False
+            client.model_catalog_index = {}
+            client.model_pick_checked = [True, False, False]
+            launched = []
+
+            class _Proc:
+                def pid(self):
+                    return 4321
+
+            def fake_open(command, args, cwd="", env=None, on_event=None):
+                launched.append(list(args))
+                return _Proc()
+
+            with patch("src.pages.model.model_refresh.process.open",
+                       side_effect=fake_open):
+                client.model_dialog._confirm_model_pick()
+            self.assertEqual(len(launched), 1)
+            self.assertEqual(client.model_modal, "")
+            client.model_catalog_proc = None
+            client.model_refresh._finish_catalog_refresh(False)
+        finally:
+            if saved is None:
+                os.environ.pop("CODEV_MODEL_CATALOG_PATH", None)
+            else:
+                os.environ["CODEV_MODEL_CATALOG_PATH"] = saved
+        stored = model_store.load_store()
+        provider = stored["providers"][model_store.find_provider(stored, pid)]
+        self.assertEqual([m["id"] for m in provider["models"]],
+                         ["selected-model"])
+        model = provider["models"][0]
+        self.assertEqual(model["context"], 128000)
+        self.assertEqual(model["output"], 8192)
+        self.assertEqual(model["reasoning_levels"], ["low", "high"])
+        # 已保存到配置中的模型也会同步到内存并持久化。
+        memory_provider = client.model_store["providers"][
+            model_store.find_provider(client.model_store, pid)]
+        self.assertEqual(memory_provider["models"][0]["context"], 128000)
+
+    def test_model_page_card_shows_capability_subtitle(self):
+        client, _ = self._model_pick_app()
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        provider = store["providers"][model_store.find_provider(store, pid)]
+        provider["models"] = [
+            {"id": "deepseek-v4.1-flash", "name": "DeepSeek",
+             "context": 1000000, "output": 393216,
+             "reasoning_levels": ["low", "high"]},
+        ]
+        client.model_store = store
+        client.model_selected_provider = 0
+        client.model_selected_model = 0
+        client.model_provider_scroll = 0
+        client.model_model_scroll = 0
+        client.hover = ""
+        client.model_modal = ""
+        client.model_refresh_state = ""
+        client.model_refresh_message = ""
+        client.model_test_state = ""
+        client.model_test_message = ""
+        texts = []
+
+        class _Painter:
+            def text(self, value, x, y, w, h, size, color, align):
+                texts.append(str(value))
+
+            def __getattr__(self, name):
+                return lambda *args, **kwargs: None
+
+        client.model_paint.paint_model_page(_Painter(), 1360, 920)
+        self.assertIn("DeepSeek", texts)
+        self.assertIn("推理 低/高 · 上下文 1M · 最大输出 393K", texts)
+        self.assertNotIn("deepseek-v4.1-flash", texts)
 
     def test_model_pick_open_toggle_and_confirm(self):
         client, pid = self._model_pick_app()
@@ -2598,7 +3175,11 @@ class MainLogicTests(unittest.TestCase):
 
     def test_model_pick_row_binds_checkbox_and_labels(self):
         client, pid = self._model_pick_app()
-        fetched = [{"id": "same"}, {"id": "id-two", "name": "Two"}]
+        fetched = [
+            {"id": "same", "context": 1000000, "output": 393216,
+             "reasoning_levels": ["minimal", "low", "medium", "high", "xhigh"]},
+            {"id": "id-two", "name": "Two"},
+        ]
         self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
 
         class _Part:
@@ -2630,8 +3211,11 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(check.background, "#FFFFFF")
         self.assertEqual(check.border_color, "#C5CCD8")
         self.assertEqual(title.text, "same")
-        self.assertFalse(sub.visible)
-        self.assertEqual(title.y, 9)
+        self.assertEqual(title.y, 3)
+        self.assertTrue(sub.visible)
+        self.assertEqual(
+            sub.text,
+            "推理 极低/低/中/高/极高 · 上下文 1M · 最大输出 393K")
         self.assertEqual(title.width, client.model_pick_list.width - 56)
         client.model_dialog.on_model_pick_select(0)
         client.model_dialog.bind_model_pick_row(row, 0, "same")
@@ -2640,7 +3224,8 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(check.border_color, common.PRIMARY)
         client.model_dialog.bind_model_pick_row(row, 1, "id-two")
         self.assertTrue(sub.visible)
-        self.assertEqual(sub.text, "id-two")
+        self.assertEqual(sub.text,
+                         "推理 低/中/高 · 上下文 200K · 最大输出 32K")
         self.assertEqual(title.text, "Two")
         self.assertEqual(title.y, 3)
         self.assertEqual(sub.width, client.model_pick_list.width - 56)
@@ -2751,6 +3336,109 @@ class MainLogicTests(unittest.TestCase):
         selection = model_store.read_codex_selection()
         self.assertEqual(selection["provider"], pid)
         self.assertEqual(selection["model"], "m2")
+
+    def test_model_selector_context_tiers_and_persist(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "m1", "Model One", 1000000,
+                                 393216)
+        model_store.set_current(store, pid, "m1")
+        app.model_store = store
+        app.model_selector_open = True
+        app.model_popup_provider = 0
+        app.reason_slider_drag = False
+        app.context_slider_drag = False
+        app.model_popup_hover_side = ""
+        app.model_popup_hover_row = -1
+        app.reasoning_hover = -1
+        app.reasoning_labels = []
+        app.reasoning_index = 0
+        app.reasoning_values = []
+        app.context_values = []
+        app.context_labels = []
+        app.context_descriptions = []
+        app.context_index = 0
+        app.access_labels = ["请求批准", "帮我批准", "完全访问权限"]
+        app.access_index = 1
+        app.composer_box_x = 328
+        app.win = types.SimpleNamespace(invalidate=lambda: None)
+        app.design_client_size = lambda: [1080, 760]
+        app.design_pos = lambda ev: [ev[0], ev[1]]
+        app.model_popup_view = types.SimpleNamespace(visible=True)
+        app.project = {"path": self.root}
+        app.current_session = None
+        app.home = self.root
+        app.active_run = None
+        connections = []
+        app.codex = types.SimpleNamespace(
+            start_connection=lambda choice, cwd: connections.append(
+                [choice, cwd]))
+        app.model_state = types.SimpleNamespace(
+            _model_label=lambda: "Model One",
+            _select_model_by_ids=lambda provider_id, model_id: None)
+        app.chat_model_picker._sync_reasoning_levels()
+        self.assertEqual(app.context_values[-1], 1000000)
+        self.assertEqual(app.context_values[0], 32000)
+        self.assertEqual(app.context_index, len(app.context_values) - 1)
+        g = app.chat_model_picker._model_popup_geometry(1080, 760)
+        self.assertGreaterEqual(g["context_y"], g["y"] + g["top_h"])
+        self.assertLessEqual(g["context_slider_y"] + g["slider_h"],
+                             g["y"] + g["h"])
+        index = app.context_values.index(128000)
+        span = g["slider_w"] - 48
+        x = g["slider_x"] + 24 + span * index // (
+            len(app.context_values) - 1)
+        y = g["context_slider_y"] + g["slider_h"] // 2
+        app.chat_model_picker.on_model_selector_popup_down([x, y])
+        self.assertTrue(app.context_slider_drag)
+        app.chat_model_picker.on_model_selector_popup_up([x, y])
+        self.assertFalse(app.context_slider_drag)
+        self.assertEqual(app.context_index, index)
+        saved = model_store.load_store()["providers"][0]["models"][0]
+        self.assertEqual(saved["user_context"], 128000)
+        self.assertIn("上下文 128K", model_store.model_pick_subtitle(saved))
+        self.assertEqual(app.context_values[-1], 1000000)
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(connections[0][0]["model"]["user_context"], 128000)
+        # 选择最高档时清除用户限制，回到模型支持的最大上下文。
+        x_max = g["slider_x"] + g["slider_w"] - 24
+        app.chat_model_picker.on_model_selector_popup_click([x_max, y])
+        self.assertTrue(app.model_selector_open)
+        self.assertEqual(app.context_index, len(app.context_values) - 1)
+        cleared = model_store.load_store()["providers"][0]["models"][0]
+        self.assertNotIn("user_context", cleared)
+        self.assertIn("上下文 1M", model_store.model_pick_subtitle(cleared))
+
+    def test_context_tiers_follow_model_switch(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "big", "Big", 1000000, 393216)
+        model_store.upsert_model(store, pid, "small", "Small", 64000, 8192)
+        model_store.set_current(store, pid, "big")
+        model_store.set_model_context_limit(store, pid, "big", 200000)
+        app.model_store = store
+        app.reasoning_index = 0
+        app.reasoning_values = ["default", "low", "medium", "high"]
+        app.context_values = []
+        app.context_labels = []
+        app.context_descriptions = []
+        app.context_index = 0
+        app.chat_model_picker._sync_reasoning_levels()
+        self.assertEqual(app.context_values[-1], 1000000)
+        self.assertEqual(app.context_values[app.context_index], 200000)
+        model_store.set_current(store, pid, "small")
+        app.chat_model_picker._sync_reasoning_levels()
+        self.assertEqual(app.context_values[-1], 64000)
+        self.assertEqual(app.context_index, len(app.context_values) - 1)
+        model_store.set_current(store, pid, "big")
+        app.chat_model_picker._sync_reasoning_levels()
+        self.assertEqual(app.context_values[app.context_index], 200000)
 
     def test_model_switch_defers_reconnect_during_active_run(self):
         app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
@@ -3295,6 +3983,22 @@ class ChatPreviewTests(unittest.TestCase):
         app.chat_composer.paint_run_status(stopped, 1080, 760)
         self.assertEqual(stopped.calls, [])
 
+        # 正文流式回复时聊天区已有内容，顶部不再重复显示“正在生成回复”。
+        app.run_status_text = "正在生成回复…"
+        app.run_status_detail = ""
+        app.active_run = {"status": "replying", "finished": False,
+                          "activity": {"steps": []},
+                          "status_text": "正在生成回复…"}
+        replying = Painter()
+        app.chat_composer.paint_run_status(replying, 1080, 760)
+        self.assertEqual(replying.calls, [])
+        # 停止操作仍然给出反馈。
+        app.run_status_text = "正在停止…"
+        stopping = Painter()
+        app.chat_composer.paint_run_status(stopping, 1080, 760)
+        self.assertEqual(len(stopping.calls), 1)
+        self.assertIn("正在停止…", stopping.calls[0][0])
+
     def test_error_bubble_stays_above_composer_and_hides_while_running(self):
         app = self.app
         app.composer_box_x = 324
@@ -3443,6 +4147,8 @@ class ChatPreviewTests(unittest.TestCase):
         app.active_run = None
         app.reasoning_index = 0
         app.reasoning_values = ["medium"]
+        app.context_index = 0
+        app.context_values = [200000]
         app.hover = ""
         app.status_frame = 0
         app.composer_input = types.SimpleNamespace(text="")
@@ -3484,6 +4190,7 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertEqual(captured[0].get("approval"), "on-request")
         self.assertEqual(captured[0].get("reviewer"), "user")
         self.assertEqual(captured[0].get("permissions"), ":workspace")
+        self.assertEqual(captured[0].get("context"), 200000)
         self.assertEqual(captured[1].get("approval"), "on-request")
         self.assertEqual(captured[1].get("reviewer"), "auto_review")
         self.assertEqual(captured[1].get("permissions"), ":workspace")
@@ -3523,7 +4230,8 @@ class ChatPreviewTests(unittest.TestCase):
         app.chat_list = types.SimpleNamespace(notify=lambda: None)
         app.chat_sessions._refresh_sessions = lambda *args: None
         app.chat_sessions._refresh_filtered = lambda: None
-        app.show_toast = lambda message: None
+        toasts = []
+        app.show_toast = lambda message: toasts.append(message)
         run = {"finished": True, "cancelled": False, "error_text": "连接被重置",
                "activity": {"steps": []}, "cwd": "", "messages": [],
                "exit_code": -2, "thread_id": ""}
@@ -3533,12 +4241,14 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertIsNone(app.active_run)
 
         app.chat_error_text = "执行失败：旧错误"
+        toasts = []
         ok_run = {"finished": True, "cancelled": False, "error_text": "",
                   "activity": {"steps": []}, "cwd": "", "messages": [],
                   "exit_code": 0, "thread_id": ""}
         app.active_run = ok_run
         app.chat_run._finish_active_run(ok_run)
         self.assertEqual(app.chat_error_text, "")
+        self.assertNotIn("Codex 已完成", toasts)
 
     def test_first_layout_and_resize(self):
         self.app.chat_history._sync_chat_preview(1080, 760, False)
@@ -3588,6 +4298,61 @@ class ChatPreviewTests(unittest.TestCase):
         self.app.chat_history._sync_chat_preview(1080, 760, True)
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.assertIsNone(self.view.selection)
+
+    def test_session_switch_reuses_page_and_restores_scroll(self):
+        app = self.app
+        root = tempfile.mkdtemp(prefix="ac_switch_")
+        try:
+            first = os.path.join(root, "first.jsonl")
+            second = os.path.join(root, "second.jsonl")
+            write_text(first, json.dumps(message_row("user", "甲" * 400),
+                                         ensure_ascii=False) + "\n")
+            write_text(second, json.dumps(message_row("user", "乙" * 500),
+                                          ensure_ascii=False) + "\n")
+            app.win = types.SimpleNamespace(layout=lambda: None, invalidate=lambda: None)
+            app.composer_input = types.SimpleNamespace(text="")
+            app.composer_text = ""
+            app.composer_active = False
+            app.chat_list = types.SimpleNamespace(selected=-1, notify=lambda: None)
+            app.filtered = [0, 1]
+            app.unread_sessions = {}
+            app.sessions = [
+                {"id": "first", "path": first, "title": "一", "preview": ""},
+                {"id": "second", "path": second, "title": "二", "preview": ""},
+            ]
+            app.current = 0
+            app.current_session = app.sessions[0]
+            app.chat_sessions._load_current_messages()
+            app.chat_history._sync_chat_preview(1080, 760, True)
+            self.assertGreater(self.view.max_scroll, 40)
+            self.view.scroll = 12
+            with patch.object(codex_data, "load_session_page",
+                              wraps=codex_data.load_session_page) as loader:
+                app.chat_sessions.on_list_select(1)
+                self.assertEqual(loader.call_count, 1)
+                self.assertEqual(self.view.scroll, self.view.max_scroll)
+                self.view.scroll = 25
+                app.chat_sessions.on_list_select(0)
+                self.assertEqual(loader.call_count, 1)
+                self.assertEqual(self.view.scroll, 12)
+                app.messages[0]["expanded_marker"] = True
+                app.chat_sessions.on_list_select(1)
+                self.assertEqual(loader.call_count, 1)
+                self.assertEqual(self.view.scroll, 25)
+                app.chat_sessions.on_list_select(0)
+                self.assertEqual(loader.call_count, 1)
+                self.assertEqual(self.view.scroll, 12)
+                self.assertTrue(app.messages[0].get("expanded_marker", False))
+                # 文件追加后大小变化，缓存必须失效并读取新内容。
+                with open(first, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(message_row("assistant", "新回复")) + "\n")
+                app.chat_sessions.on_list_select(1)
+                app.chat_sessions.on_list_select(0)
+                self.assertEqual(loader.call_count, 2)
+                self.assertEqual(app.messages[-1]["text"], "新回复")
+                self.assertEqual(self.view.scroll, 12)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
     def test_hidden_and_return(self):
         self.app.nav_mode = "files"

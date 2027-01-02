@@ -48,6 +48,33 @@ class ChatModelPicker:
             self.app.reasoning_index = values.index("medium")
         else:
             self.app.reasoning_index = len(values) // 2
+        self._sync_context_levels()
+
+    def _sync_context_levels(self):
+        # 最大上下文档位只跟随当前模型支持上限；切换模型时自动刷新。
+        choice = model_store.current_choice(self.app.model_store)
+        model = None
+        if choice is not None:
+            model = choice["model"]
+        values = model_store.model_context_tiers(model)
+        labels = []
+        descriptions = []
+        i = 0
+        while i < len(values):
+            labels.append(model_store.format_token_limit(values[i]))
+            descriptions.append(
+                model_store.context_tier_description(values[i], model))
+            i = i + 1
+        self.app.context_values = values
+        self.app.context_labels = labels
+        self.app.context_descriptions = descriptions
+        effective = model_store.model_effective_context(model)
+        if effective in values:
+            self.app.context_index = values.index(effective)
+        elif len(values) > 0:
+            self.app.context_index = len(values) - 1
+        else:
+            self.app.context_index = 0
 
     def _model_chip_segments(self):
         model_label = common._fit_text_px(self.app.model_state._model_label(), 11, 280)
@@ -107,31 +134,37 @@ class ChatModelPicker:
         if pw > width - 20:
             pw = width - 20
         px = min(max(10, sel[0]), width - pw - 10)
-        reason_h = 112
-        ph = 270 + reason_h
+        reason_h = 72
+        context_h = 72
+        extra_h = reason_h + context_h
+        ph = 270 + extra_h
         py = sel[1] - ph - 8
         if py < 86:
             py = 86
         ph = sel[1] - py - 8
-        if ph < 150 + reason_h:
-            ph = 150 + reason_h
+        if ph < 150 + extra_h:
+            ph = 150 + extra_h
         left_w = 160
-        top_h = ph - reason_h
+        top_h = ph - extra_h
         list_y = py + 34
         row_h = 32
         reason_y = py + top_h
+        context_y = reason_y + reason_h
         return {
             "x": px, "y": py, "w": pw, "h": ph,
             "left_w": left_w, "list_y": list_y, "row_h": row_h,
             "mx": px + left_w + 8,
             "mw": pw - left_w - 16,
             "top_h": top_h,
+            "reason_h": reason_h,
             "reason_y": reason_y,
             "slider_x": px + 24,
             "slider_y": reason_y + 38,
             "slider_w": pw - 48,
             "slider_h": 24,
-            "reason_info_y": reason_y + 74,
+            "context_h": context_h,
+            "context_y": context_y,
+            "context_slider_y": context_y + 38,
         }
 
     def _close_model_selector(self):
@@ -142,6 +175,7 @@ class ChatModelPicker:
         self.app.model_popup_hover_side = ""
         self.app.model_popup_hover_row = -1
         self.app.reason_slider_drag = False
+        self.app.context_slider_drag = False
         self.app.model_popup_view.visible = False
         self.app.win.invalidate()
 
@@ -274,23 +308,13 @@ class ChatModelPicker:
                           common.PRIMARY)
             i = i + 1
         p.pop_clip()
-        p.text("推理难度", g["x"] + 14, g["reason_y"] + 8, g["w"] - 28, 20, 11,
-               common.TEXT_MUTED, "left")
-        count = len(self.app.reasoning_labels)
-        if count == 0:
-            p.text("当前模型不支持调整推理难度", g["x"] + 16,
-                   g["reason_y"] + 48, g["w"] - 32, 24, 11, common.TEXT_MUTED,
-                   "center")
-            return
-        index = self.app.reasoning_index
-        if index < 0 or index >= count:
-            index = 0
-        p.text(self.app.reasoning_labels[index], g["x"] + g["w"] - 74,
-               g["reason_y"] + 8, 60, 20, 12, common.PRIMARY, "right")
-        track_x = g["slider_x"]
-        track_y = g["slider_y"]
-        track_w = g["slider_w"]
-        track_h = g["slider_h"]
+        self._paint_reasoning_slider(p, g)
+        p.fill_rect(g["x"] + 12, g["context_y"], g["w"] - 24, 1,
+                    "#EEF1F5")
+        self._paint_context_slider(p, g)
+
+    def _paint_popup_slider(self, p, track_x, track_y, track_w, track_h,
+                            count, index):
         p.fill_round_rect(track_x, track_y, track_w, track_h,
                           track_h // 2, "#E8EBEF")
         if count == 1:
@@ -318,10 +342,40 @@ class ChatModelPicker:
         p.ellipse(tx, ty + 1, 32, 32, "#12000000")
         p.ellipse(tx, ty, 32, 32, "#D9DEE7")
         p.ellipse(tx + 1, ty + 1, 30, 30, "#FFFFFF")
-        if index < len(self.app.reasoning_descriptions):
-            p.text(self.app.reasoning_descriptions[index], g["x"] + 16,
-                   g["reason_info_y"], g["w"] - 32, 22, 11, common.TEXT_MUTED,
-                   "center")
+
+    def _paint_reasoning_slider(self, p, g):
+        p.text("推理难度", g["x"] + 14, g["reason_y"] + 8, g["w"] - 28, 20,
+               11, common.TEXT_MUTED, "left")
+        count = len(self.app.reasoning_labels)
+        if count == 0:
+            p.text("当前模型不支持调整推理难度", g["x"] + 16,
+                   g["reason_y"] + 48, g["w"] - 32, 24, 11,
+                   common.TEXT_MUTED, "center")
+            return
+        index = self.app.reasoning_index
+        if index < 0 or index >= count:
+            index = 0
+        p.text(self.app.reasoning_labels[index], g["x"] + g["w"] - 74,
+               g["reason_y"] + 8, 60, 20, 12, common.PRIMARY, "right")
+        self._paint_popup_slider(p, g["slider_x"], g["slider_y"],
+                                 g["slider_w"], g["slider_h"], count, index)
+
+    def _paint_context_slider(self, p, g):
+        p.text("最大上下文", g["x"] + 14, g["context_y"] + 8,
+               g["w"] - 28, 20, 11, common.TEXT_MUTED, "left")
+        count = len(self.app.context_labels)
+        if count == 0:
+            p.text("当前模型暂无上下文上限信息", g["x"] + 16,
+                   g["context_y"] + 48, g["w"] - 32, 24, 11,
+                   common.TEXT_MUTED, "center")
+            return
+        index = self.app.context_index
+        if index < 0 or index >= count:
+            index = 0
+        p.text(self.app.context_labels[index], g["x"] + g["w"] - 120,
+               g["context_y"] + 8, 106, 20, 12, common.PRIMARY, "right")
+        self._paint_popup_slider(p, g["slider_x"], g["context_slider_y"],
+                                 g["slider_w"], g["slider_h"], count, index)
 
     def _reason_slider_index_for_x(self, x, g):
         count = len(self.app.reasoning_labels)
@@ -339,11 +393,51 @@ class ChatModelPicker:
         return int(ratio * (count - 1) + 0.5)
 
     def _reason_slider_index_at(self, x, y, g):
-        if y < g["slider_y"] - 14 or y > g["slider_y"] + g["slider_h"] + 14:
+        if y < g["slider_y"] - 12 or y > g["slider_y"] + g["slider_h"] + 10:
             return -1
         if x < g["slider_x"] - 4 or x > g["slider_x"] + g["slider_w"] + 4:
             return -1
         return self._reason_slider_index_for_x(x, g)
+
+    def _context_slider_index_for_x(self, x, g):
+        count = len(self.app.context_labels)
+        if count == 0:
+            return -1
+        if count == 1:
+            return 0
+        start_x = g["slider_x"] + 24
+        end_x = g["slider_x"] + g["slider_w"] - 24
+        ratio = (x - start_x) / float(end_x - start_x)
+        if ratio < 0.0:
+            ratio = 0.0
+        if ratio > 1.0:
+            ratio = 1.0
+        return int(ratio * (count - 1) + 0.5)
+
+    def _context_slider_index_at(self, x, y, g):
+        if y < g["context_slider_y"] - 12 or y > g["context_slider_y"] + g["slider_h"] + 10:
+            return -1
+        if x < g["slider_x"] - 4 or x > g["slider_x"] + g["slider_w"] + 4:
+            return -1
+        return self._context_slider_index_for_x(x, g)
+
+    def _set_context_index(self, index, persist):
+        if index < 0 or index >= len(self.app.context_values):
+            return
+        changed = index != self.app.context_index
+        self.app.context_index = index
+        if persist:
+            choice = model_store.current_choice(self.app.model_store)
+            if choice is not None:
+                tokens = self.app.context_values[index]
+                model = choice["model"]
+                model_store.set_model_context_limit(
+                    self.app.model_store, choice["provider_id"],
+                    choice["model_id"], tokens)
+                self._sync_context_levels()
+                self._sync_codex_model_change()
+        if changed:
+            self.app.win.invalidate()
 
     def _model_popup_hover_at(self, x, y, g):
         side = ""
@@ -365,15 +459,23 @@ class ChatModelPicker:
         size = self.app.design_client_size()
         g = self._model_popup_geometry(size[0], size[1])
         index = self._reason_slider_index_at(pos[0], pos[1], g)
-        if index < 0:
+        if index >= 0:
+            self.app.reason_slider_drag = True
+            if self.app.model_popup_hover_row != -1 or self.app.model_popup_hover_side != "":
+                self.app.model_popup_hover_side = ""
+                self.app.model_popup_hover_row = -1
+            if index != self.app.reasoning_index:
+                self.app.reasoning_index = index
+            self.app.win.invalidate()
             return
-        self.app.reason_slider_drag = True
-        if self.app.model_popup_hover_row != -1 or self.app.model_popup_hover_side != "":
-            self.app.model_popup_hover_side = ""
-            self.app.model_popup_hover_row = -1
-        if index != self.app.reasoning_index:
-            self.app.reasoning_index = index
-        self.app.win.invalidate()
+        context_index = self._context_slider_index_at(pos[0], pos[1], g)
+        if context_index >= 0:
+            self.app.context_slider_drag = True
+            if self.app.model_popup_hover_row != -1 or self.app.model_popup_hover_side != "":
+                self.app.model_popup_hover_side = ""
+                self.app.model_popup_hover_row = -1
+            self._set_context_index(context_index, False)
+            self.app.win.invalidate()
 
     def on_model_selector_popup_move(self, ev):
         if not self.app.model_selector_open:
@@ -387,6 +489,11 @@ class ChatModelPicker:
                 self.app.reasoning_index = index
                 self.app.win.invalidate()
             return
+        if self.app.context_slider_drag:
+            index = self._context_slider_index_for_x(pos[0], g)
+            if index >= 0:
+                self._set_context_index(index, False)
+            return
         side, row = self._model_popup_hover_at(pos[0], pos[1], g)
         if (side != self.app.model_popup_hover_side or
                 row != self.app.model_popup_hover_row):
@@ -395,10 +502,16 @@ class ChatModelPicker:
             self.app.win.invalidate()
 
     def on_model_selector_popup_up(self, ev):
-        if not self.app.model_selector_open or not self.app.reason_slider_drag:
+        if not self.app.model_selector_open:
             return
-        self.app.reason_slider_drag = False
-        self.app.win.invalidate()
+        if self.app.reason_slider_drag:
+            self.app.reason_slider_drag = False
+            self.app.win.invalidate()
+            return
+        if self.app.context_slider_drag:
+            self.app.context_slider_drag = False
+            self._set_context_index(self.app.context_index, True)
+            self.app.win.invalidate()
 
     def on_model_selector_popup_leave(self, ev):
         if (self.app.model_popup_hover_side != "" or
@@ -426,6 +539,11 @@ class ChatModelPicker:
             if slider_index != self.app.reasoning_index:
                 self.app.reasoning_index = slider_index
                 self.app.win.invalidate()
+            return
+        context_index = self._context_slider_index_at(x, y, g)
+        if context_index >= 0:
+            self._set_context_index(context_index, True)
+            self.app.win.invalidate()
             return
         if y >= g["y"] + g["top_h"]:
             return

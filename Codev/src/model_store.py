@@ -49,28 +49,44 @@ def normalize_reasoning_levels(raw):
     return result
 
 
+def reasoning_levels_from_options(raw):
+    # 兼容 models.dev 的 reasoning_options 结构，只取 effort 档位列表。
+    levels = []
+    if not isinstance(raw, list):
+        return levels
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type", "") != "effort":
+            continue
+        values = item.get("values", None)
+        if not isinstance(values, list):
+            continue
+        parsed = normalize_reasoning_levels(values)
+        i = 0
+        while i < len(parsed):
+            levels.append(parsed[i])
+            i = i + 1
+    return normalize_reasoning_levels(levels)
+
+
 def reasoning_levels_for(model):
     levels = []
+    reasoning_flag = None
     if isinstance(model, dict):
+        reasoning_flag = model.get("reasoning", None)
+        # 明确的非推理模型只保留默认档，避免给图像等模型编造推理档位。
+        if isinstance(reasoning_flag, bool) and not reasoning_flag:
+            return ["default"]
         explicit = normalize_reasoning_levels(
             model.get("reasoning_levels", None))
         if len(explicit) > 0:
             levels = explicit
+        elif isinstance(reasoning_flag, bool) and reasoning_flag:
+            # 目录只说明支持推理但未给具体档位时，不猜测中间档位。
+            return ["default"]
     if len(levels) == 0:
-        model_id = ""
-        model_name = ""
-        if isinstance(model, dict):
-            model_id = str(model.get("id", "") or "")
-            model_name = str(model.get("name", "") or "")
-        key = (model_id + " " + model_name).lower()
-        if "deepseek-v4.1-flash" in key:
-            levels = ["minimal", "low", "medium", "high", "xhigh"]
-        elif "glm-5.3" in key or "glm-5.2" in key:
-            levels = ["low", "medium", "high"]
-        elif "qwen3.8" in key:
-            levels = ["low", "high"]
-        else:
-            levels = ["low", "medium", "high"]
+        levels = ["low", "medium", "high"]
     result = []
     result.append("default")
     i = 0
@@ -86,6 +102,379 @@ def reasoning_level_info(level):
     if info is None:
         return (str(level), "")
     return info
+
+
+def format_token_limit(value):
+    # 模型列表一行空间有限，用 K/M 展示上下文与输出上限，避免长数字挤压信息。
+    try:
+        tokens = int(value)
+    except Exception:
+        tokens = 0
+    if tokens <= 0:
+        return ""
+    if tokens >= 1000000:
+        tenths = tokens * 10 // 1000000
+        whole = tenths // 10
+        frac = tenths % 10
+        if frac == 0:
+            return str(whole) + "M"
+        return str(whole) + "." + str(frac) + "M"
+    if tokens >= 1000:
+        if tokens % 1000 == 0:
+            return str(tokens // 1000) + "K"
+        return str((tokens + 500) // 1000) + "K"
+    return str(tokens)
+
+
+def model_supported_context(model):
+    if not isinstance(model, dict):
+        return DEFAULT_CONTEXT
+    value = _as_int(model.get("context", None), 0)
+    if value <= 0:
+        return DEFAULT_CONTEXT
+    return value
+
+
+def model_effective_context(model):
+    # 最大上下文只在模型支持范围内由用户限制，不能超过模型自身上限。
+    supported = model_supported_context(model)
+    custom = 0
+    if isinstance(model, dict):
+        custom = _as_int(model.get("user_context", None), 0)
+    if custom > 0 and custom < supported:
+        return custom
+    return supported
+
+
+def prune_user_context(model):
+    """清理超出或等于模型支持上限的用户上下文设置。"""
+    if not isinstance(model, dict):
+        return model
+    if "user_context" not in model:
+        return model
+    custom = _as_int(model.get("user_context", None), 0)
+    context = _as_int(model.get("context", None), 0)
+    if custom <= 0 or (context > 0 and custom >= context):
+        model.pop("user_context", None)
+    return model
+
+
+def model_context_tiers(model):
+    # 档位按常用token规模生成，最高档固定为当前模型支持的上限。
+    supported = model_supported_context(model)
+    base = [32000, 64000, 128000, 200000, 256000, 512000, 1000000,
+            2000000]
+    if supported <= 64000:
+        base = [8000, 16000, 32000, 64000]
+    tiers = []
+    i = 0
+    while i < len(base):
+        if base[i] < supported:
+            tiers.append(base[i])
+        i = i + 1
+    custom = 0
+    if isinstance(model, dict):
+        custom = _as_int(model.get("user_context", None), 0)
+    if custom > 0 and custom < supported and custom not in tiers:
+        tiers.append(custom)
+    if len(tiers) == 0 or tiers[len(tiers) - 1] != supported:
+        tiers.append(supported)
+    tiers.sort()
+    return tiers
+
+
+def context_tier_description(tokens, model):
+    supported = model_supported_context(model)
+    value = _as_int(tokens, 0)
+    label = format_token_limit(value)
+    if value >= supported:
+        return "使用模型支持的最大上下文 " + label
+    return ("限制为 " + label + "，模型支持上限 "
+            + format_token_limit(supported))
+
+
+def set_model_context_limit(store, provider_id, model_id, tokens):
+    index = find_provider(store, provider_id)
+    if index < 0:
+        return False
+    provider = store["providers"][index]
+    mi = find_model(provider, model_id)
+    if mi < 0:
+        return False
+    model = provider["models"][mi]
+    supported = model_supported_context(model)
+    value = _as_int(tokens, 0)
+    if value <= 0 or value >= supported:
+        model.pop("user_context", None)
+    else:
+        model["user_context"] = value
+    save_store(store)
+    return True
+
+
+def parse_token_limit(text):
+    # 允许输入 200K / 1M / 1000000 等格式，返回 -1 表示格式无效，0 表示留空。
+    value = str(text or "").strip().lower()
+    value = value.replace(",", "").replace("_", "").replace(" ", "")
+    if value == "":
+        return 0
+    multiplier = 1
+    if value.endswith("k"):
+        multiplier = 1000
+        value = value[:-1]
+    elif value.endswith("m"):
+        multiplier = 1000000
+        value = value[:-1]
+    if value == "":
+        return -1
+    try:
+        number = float(value)
+    except Exception:
+        return -1
+    if number <= 0:
+        return -1
+    tokens = int(number * multiplier + 0.5)
+    if tokens <= 0:
+        return -1
+    return tokens
+
+
+def model_pick_subtitle(model):
+    # 列表子标题展示能力信息，不再重复上方已经显示的模型名称。
+    if not isinstance(model, dict):
+        model = {}
+    parts = []
+    reasoning_flag = model.get("reasoning", None)
+    levels = reasoning_levels_for(model)
+    labels = []
+    i = 0
+    while i < len(levels):
+        # “默认”和“关闭”不是可比较的推理强度，子标题只展示实际难度档位。
+        if levels[i] != "default" and levels[i] != "none":
+            labels.append(reasoning_level_info(levels[i])[0])
+        i = i + 1
+    if isinstance(reasoning_flag, bool) and not reasoning_flag:
+        labels = []
+    if len(labels) > 0:
+        parts.append("推理 " + "/".join(labels))
+    elif isinstance(reasoning_flag, bool) and reasoning_flag:
+        parts.append("推理 支持")
+    context = model_effective_context(model)
+    output = _as_int(model.get("output", None), DEFAULT_OUTPUT)
+    parts.append("上下文 " + format_token_limit(context))
+    parts.append("最大输出 " + format_token_limit(output))
+    return " · ".join(parts)
+
+
+def catalog_model_key(value):
+    # 目录里模型 ID 可能带厂商前缀或用空格/点号分隔，统一成可比较的键。
+    text = str(value or "").strip().lower()
+    if "/" in text:
+        text = text.rsplit("/", 1)[1]
+    out = []
+    for ch in text:
+        if ch == " " or ch == "_" or ch == "." or ch == ":":
+            out.append("-")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _catalog_add_count(counts, key):
+    if key is None:
+        return
+    counts[key] = counts.get(key, 0) + 1
+
+
+def build_model_catalog_index(data):
+    """把 models.dev 风格的目录聚合成按模型 ID 查询的元数据索引。"""
+    index = {}
+    if not isinstance(data, dict):
+        return index
+    for provider_id in data:
+        provider = data[provider_id]
+        if not isinstance(provider, dict):
+            continue
+        models = provider.get("models", None)
+        if not isinstance(models, dict):
+            continue
+        for raw_id in models:
+            raw = models[raw_id]
+            if not isinstance(raw, dict):
+                continue
+            keys = []
+            id_key = catalog_model_key(raw.get("id", raw_id))
+            if id_key != "":
+                keys.append(id_key)
+            name_key = catalog_model_key(raw.get("name", ""))
+            if name_key != "" and name_key not in keys:
+                keys.append(name_key)
+            limit = raw.get("limit", None)
+            context = 0
+            output = 0
+            if isinstance(limit, dict):
+                context = _as_int(limit.get("context", None), 0)
+                output = _as_int(limit.get("output", None), 0)
+            levels = reasoning_levels_from_options(
+                raw.get("reasoning_options", None))
+            reasoning_flag = raw.get("reasoning", None)
+            i = 0
+            while i < len(keys):
+                key = keys[i]
+                entry = index.get(key, None)
+                if entry is None:
+                    entry = {"context": {}, "output": {},
+                             "levels": {}, "reasoning": {}}
+                    index[key] = entry
+                if context >= 0:
+                    _catalog_add_count(entry["context"], context)
+                if output >= 0:
+                    _catalog_add_count(entry["output"], output)
+                if len(levels) > 0:
+                    _catalog_add_count(entry["levels"], ",".join(levels))
+                if isinstance(reasoning_flag, bool):
+                    flag = "false"
+                    if reasoning_flag:
+                        flag = "true"
+                    _catalog_add_count(entry["reasoning"], flag)
+                i = i + 1
+    return index
+
+
+def _catalog_most_common(counts):
+    best = None
+    best_count = 0
+    for key in counts:
+        count = counts[key]
+        if count > best_count:
+            best = key
+            best_count = count
+    return best
+
+
+def catalog_entry_metadata(entry):
+    meta = {}
+    if not isinstance(entry, dict):
+        return meta
+    context = _catalog_most_common(entry.get("context", {}))
+    if context is not None and context > 0:
+        meta["context"] = context
+    output = _catalog_most_common(entry.get("output", {}))
+    if output is not None and output > 0:
+        meta["output"] = output
+    levels_text = _catalog_most_common(entry.get("levels", {}))
+    if levels_text is not None and levels_text != "":
+        meta["reasoning_levels"] = normalize_reasoning_levels(
+            levels_text.split(","))
+    reasoning_flag = _catalog_most_common(entry.get("reasoning", {}))
+    if reasoning_flag is not None:
+        meta["reasoning"] = reasoning_flag == "true"
+    return meta
+
+
+def catalog_metadata_for_model(model, index):
+    if not isinstance(index, dict) or len(index) == 0:
+        return {}
+    if not isinstance(model, dict):
+        return {}
+    keys = []
+    id_key = catalog_model_key(model.get("id", ""))
+    if id_key != "":
+        keys.append(id_key)
+    name_key = catalog_model_key(model.get("name", ""))
+    if name_key != "" and name_key not in keys:
+        keys.append(name_key)
+    i = 0
+    while i < len(keys):
+        entry = index.get(keys[i], None)
+        if entry is not None:
+            return catalog_entry_metadata(entry)
+        i = i + 1
+    return {}
+
+
+def model_catalog_urls():
+    override = os.getenv("CODEV_MODEL_CATALOG_URL", "")
+    if override.strip() != "":
+        return [override.strip()]
+    return ["https://models.dev/api.json"]
+
+
+def model_catalog_path():
+    override = os.getenv("CODEV_MODEL_CATALOG_PATH", "")
+    if override.strip() != "":
+        return os.path.abspath(os.path.expanduser(override.strip()))
+    return os.path.join(data_dir(), "models_catalog.json")
+
+
+def local_model_catalog_paths():
+    override = os.getenv("CODEV_MODEL_CATALOG_PATH", "")
+    if override.strip() != "":
+        return [os.path.abspath(os.path.expanduser(override.strip()))]
+    home = os.path.expanduser("~")
+    return [os.path.join(data_dir(), "models_catalog.json"),
+            os.path.join(home, ".cache", "opencode", "models.json"),
+            os.path.join(home, "AppData", "Local", "opencode",
+                         "models.json")]
+
+
+def load_model_catalog_index():
+    paths = local_model_catalog_paths()
+    i = 0
+    while i < len(paths):
+        path = paths[i]
+        i = i + 1
+        if not os.path.isfile(path):
+            continue
+        data = read_json_file(path)
+        if not isinstance(data, dict):
+            continue
+        index = build_model_catalog_index(data)
+        if len(index) > 0:
+            return index
+    return {}
+
+
+def enrich_model_with_catalog(model, index):
+    if not isinstance(model, dict):
+        return model
+    meta = catalog_metadata_for_model(model, index)
+    if len(meta) == 0:
+        return model
+    out = {}
+    for key in model:
+        out[key] = model[key]
+    if not isinstance(out.get("reasoning", None), bool):
+        if "reasoning" in meta:
+            out["reasoning"] = meta["reasoning"]
+    reasoning_flag = out.get("reasoning", None)
+    is_non_reasoning = isinstance(reasoning_flag, bool) and not reasoning_flag
+    if not is_non_reasoning:
+        current_levels = normalize_reasoning_levels(
+            out.get("reasoning_levels", None))
+        catalog_levels = meta.get("reasoning_levels", [])
+        if len(current_levels) == 0 and len(catalog_levels) > 0:
+            out["reasoning_levels"] = catalog_levels
+    # 仅补齐缺失的上下文/输出上限，不用通用目录覆盖接口或旧配置中的明确值。
+    context = _as_int(out.get("context", None), 0)
+    if context <= 0 and meta.get("context", 0) > 0:
+        out["context"] = meta["context"]
+    output = _as_int(out.get("output", None), 0)
+    if output <= 0 and meta.get("output", 0) > 0:
+        out["output"] = meta["output"]
+    prune_user_context(out)
+    return out
+
+
+def enrich_models_with_catalog(models, index):
+    result = []
+    if not isinstance(models, list):
+        return result
+    i = 0
+    while i < len(models):
+        result.append(enrich_model_with_catalog(models[i], index))
+        i = i + 1
+    return result
 
 
 def data_dir():
@@ -235,19 +624,49 @@ def normalize_model(raw, model_id):
     limit = raw.get("limit", None)
     if not isinstance(limit, dict):
         limit = {}
-    context = _as_int(limit.get("context", raw.get("context", 0)),
-                      DEFAULT_CONTEXT)
-    output = _as_int(limit.get("output", raw.get("output", 0)),
-                     DEFAULT_OUTPUT)
+    # 兼容 opencode 的 limit 结构与常见 /models 接口返回的扁平字段。
+    context = _as_int(limit.get("context", None), 0)
+    if context <= 0:
+        context = _as_int(raw.get("context", None), 0)
+    if context <= 0:
+        context = _as_int(raw.get("context_length", None), 0)
+    if context <= 0:
+        context = _as_int(raw.get("context_window", None), 0)
+    output = _as_int(limit.get("output", None), 0)
+    if output <= 0:
+        output = _as_int(raw.get("output", None), 0)
+    if output <= 0:
+        output = _as_int(raw.get("max_output_tokens", None), 0)
+    if output <= 0:
+        output = _as_int(raw.get("max_output", None), 0)
+    # 只记录接口/配置明确给出的上限，缺失时交给目录补全或由界面使用默认展示值。
+    # 不能提前写入默认 200K/32K，否则后台目录刷新无法区分“真实 200K”和“未知”。
     model = {
         "id": model_id,
         "name": _model_name(raw, model_id),
-        "context": context,
-        "output": output,
     }
-    levels = normalize_reasoning_levels(raw.get("reasoning_levels", None))
+    if context > 0:
+        model["context"] = context
+    if output > 0:
+        model["output"] = output
+    raw_levels = raw.get("reasoning_levels", None)
+    if raw_levels is None:
+        raw_levels = raw.get("supported_reasoning_levels", None)
+    if raw_levels is None:
+        raw_levels = raw.get("reasoning_efforts", None)
+    levels = normalize_reasoning_levels(raw_levels)
+    if len(levels) == 0:
+        levels = reasoning_levels_from_options(
+            raw.get("reasoning_options", None))
     if len(levels) > 0:
         model["reasoning_levels"] = levels
+    reasoning_flag = raw.get("reasoning", None)
+    if isinstance(reasoning_flag, bool):
+        model["reasoning"] = reasoning_flag
+    user_context = _as_int(raw.get("user_context", None), 0)
+    if user_context > 0:
+        model["user_context"] = user_context
+    prune_user_context(model)
     return model
 
 
@@ -412,8 +831,10 @@ def merge_providers(store, imported):
             else:
                 old = target["models"][mi]
                 old["name"] = model.get("name", old.get("name", ""))
-                old["context"] = model.get("context", old.get("context", DEFAULT_CONTEXT))
-                old["output"] = model.get("output", old.get("output", DEFAULT_OUTPUT))
+                if "context" in model:
+                    old["context"] = model["context"]
+                if "output" in model:
+                    old["output"] = model["output"]
                 levels = normalize_reasoning_levels(
                     model.get("reasoning_levels", None))
                 if len(levels) > 0:
@@ -915,7 +1336,8 @@ def delete_provider(store, provider_id):
     return True
 
 
-def upsert_model(store, provider_id, model_id, name, context, output):
+def upsert_model(store, provider_id, model_id, name, context, output,
+                 user_context=None):
     index = find_provider(store, provider_id)
     if index < 0:
         return False
@@ -930,6 +1352,15 @@ def upsert_model(store, provider_id, model_id, name, context, output):
         "context": _as_int(context, DEFAULT_CONTEXT),
         "output": _as_int(output, DEFAULT_OUTPUT),
     }
+    if user_context is not None:
+        parsed_context = _as_int(user_context, 0)
+        if parsed_context > 0:
+            item["user_context"] = parsed_context
+    elif mi >= 0:
+        old_context = _as_int(
+            provider["models"][mi].get("user_context", None), 0)
+        if old_context > 0:
+            item["user_context"] = old_context
     if mi >= 0:
         levels = normalize_reasoning_levels(
             provider["models"][mi].get("reasoning_levels", None))
@@ -947,7 +1378,8 @@ def upsert_model(store, provider_id, model_id, name, context, output):
     return True
 
 
-def update_model(store, provider_id, old_model_id, new_model_id, name):
+def update_model(store, provider_id, old_model_id, new_model_id, name,
+                 user_context=None):
     index = find_provider(store, provider_id)
     if index < 0:
         return False
@@ -964,6 +1396,12 @@ def update_model(store, provider_id, old_model_id, new_model_id, name):
     model = provider["models"][old_index]
     model["id"] = new_mid
     model["name"] = str(name).strip() if str(name).strip() != "" else new_mid
+    if user_context is not None:
+        parsed_context = _as_int(user_context, 0)
+        if parsed_context > 0:
+            model["user_context"] = parsed_context
+        else:
+            model.pop("user_context", None)
     if (store.get("current_provider", "") == provider_id and
             store.get("current_model", "") == old_mid):
         store["current_model"] = new_mid
@@ -1048,7 +1486,29 @@ def model_pick_candidates(existing_models, fetched_models):
                 continue
             seen[model_id] = True
             if model_id in existing_by_id:
-                models.append(existing_by_id[model_id])
+                existing_model = existing_by_id[model_id]
+                merged = {}
+                for key in existing_model:
+                    merged[key] = existing_model[key]
+                # 供应商接口明确返回的上下文/输出上限和推理档位用于刷新旧配置；
+                # 显示名称仍保留用户已配置的名称。
+                fetched_context = _as_int(item.get("context", None), 0)
+                if fetched_context > 0:
+                    merged["context"] = fetched_context
+                fetched_output = _as_int(item.get("output", None), 0)
+                if fetched_output > 0:
+                    merged["output"] = fetched_output
+                prune_user_context(merged)
+                fetched_levels = normalize_reasoning_levels(
+                    item.get("reasoning_levels", None))
+                if len(fetched_levels) > 0:
+                    merged["reasoning_levels"] = fetched_levels
+                fetched_reasoning = item.get("reasoning", None)
+                if isinstance(fetched_reasoning, bool):
+                    merged["reasoning"] = fetched_reasoning
+                    if not fetched_reasoning:
+                        merged.pop("reasoning_levels", None)
+                models.append(merged)
                 checked.append(True)
             else:
                 models.append(item)

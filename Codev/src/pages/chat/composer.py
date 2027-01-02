@@ -17,6 +17,10 @@ class ChatComposer:
         if run is None or run.get("finished", False):
             return ""
         text = str(self.app.run_status_text or "")
+        # AI 正文正在流式输出时不再显示“正在生成回复”，只有聊天区看不到
+        # 进度的阶段（思考、执行命令、压缩等）才在输入框上方显示动画。
+        if str(run.get("status", "")) == "replying" and text != "正在停止…":
+            return ""
         if text == "":
             text = "正在思考…"
         frames = ["◐", "◓", "◑", "◒"]
@@ -179,8 +183,17 @@ class ChatComposer:
             session_provider = str(
                 self.app.current_session.get("model_provider", ""))
         choice = model_store.current_choice(self.app.model_store)
+        context_limit = 0
+        try:
+            if (len(self.app.context_values) > 0 and
+                    self.app.context_index >= 0 and
+                    self.app.context_index < len(self.app.context_values)):
+                context_limit = self.app.context_values[self.app.context_index]
+        except Exception:
+            context_limit = 0
         options = {
             "reasoning": self.app.reasoning_values[self.app.reasoning_index],
+            "context": context_limit,
             "approval": self.app.access_policies[self.app.access_index],
             "reviewer": self.app.access_reviewers[self.app.access_index],
             "permissions": self.app.access_permissions[self.app.access_index],

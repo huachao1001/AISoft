@@ -410,6 +410,81 @@ def _load_theme_config():
         return _merge_theme(base, inline)
     return _build_theme(data, 0)
 
+def theme_choices():
+    """列出可选编辑器主题：内置主题在前，本地 themes 目录的自定义主题在后。"""
+    result = []
+    builtin_order = ["vscode-light", "vscode-dark", "monokai", "solarized-light"]
+    for key in builtin_order:
+        source = BUILTIN_THEMES.get(key, None)
+        if not isinstance(source, dict):
+            continue
+        colors = source.get("colors", {})
+        result.append({
+            "key": key,
+            "name": str(source.get("name", key)),
+            "type": str(source.get("type", "light")),
+            "custom": False,
+            "background": str(colors.get("editor_background", "#FFFFFF")),
+            "keyword": str(colors.get("keyword", "#0000FF")),
+            "string": str(colors.get("string", "#A31515")),
+            "comment": str(colors.get("comment", "#008000")),
+        })
+    directory = _themes_dir()
+    if os.path.isdir(directory):
+        names = os.listdir(directory)
+        if names is not None:
+            for name in sorted(names):
+                if not str(name).lower().endswith(".json"):
+                    continue
+                key = str(name)[:-5]
+                if key.lower() in BUILTIN_THEMES:
+                    continue
+                raw = _read_json_file(os.path.join(directory, name))
+                if not isinstance(raw, dict):
+                    continue
+                resolved = _build_theme(raw, 0)
+                colors = resolved.get("colors", {})
+                result.append({
+                    "key": key,
+                    "name": str(resolved.get("name", key)),
+                    "type": str(resolved.get("type", "light")),
+                    "custom": True,
+                    "background": str(colors.get("editor_background", "#FFFFFF")),
+                    "keyword": str(colors.get("keyword", "#0000FF")),
+                    "string": str(colors.get("string", "#A31515")),
+                    "comment": str(colors.get("comment", "#008000")),
+                })
+    return result
+
+def current_theme_key():
+    """读取当前配置引用的主题键，未配置时返回默认浅色主题。"""
+    data = _read_json_file(_theme_config_path())
+    if data is None:
+        data = _read_json_file(_highlight_config_path())
+    if isinstance(data, dict):
+        ref = data.get("theme", None)
+        if isinstance(ref, str) and ref.strip() != "":
+            return ref.strip()
+    return "vscode-light"
+
+def save_theme_selection(key):
+    """把用户选择的主题键写入 theme.json，返回是否保存成功。"""
+    if not isinstance(key, str) or key.strip() == "":
+        return False
+    target = key.strip()
+    found = None
+    choices = theme_choices()
+    i = 0
+    while i < len(choices):
+        if choices[i].get("key", "") == target:
+            found = target
+            break
+        i = i + 1
+    if found is None:
+        return False
+    # 选择内置或自定义主题时写回引用键，让文件编辑器与聊天代码块立即统一配色。
+    return model_store.write_json_file(_theme_config_path(), {"theme": found})
+
 _REGEX_SPECIAL = "\\.^$|?*+()[]{}"
 
 def _regex_escape(text):

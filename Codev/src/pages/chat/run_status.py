@@ -206,8 +206,6 @@ class ChatRunStatus:
                     str(warnings[len(warnings) - 1]), self.app.model_store)
                 self.app.show_toast(_truncate_text(
                     codex_data.collapse_text(warning, 80), 60))
-            else:
-                self.app.show_toast("Codex 已完成")
         if self.app.current_session is not None:
             self.app.chat_sessions._update_session_from_text(submitted)
         self.app.chat_sessions._refresh_filtered()

@@ -874,19 +874,100 @@ def _parse_session_rows(rows):
 
 def _history_chunk(path, end):
     # 游标始终指向 JSONL 行首。超长图片行跨块时扩大读取范围，不能丢弃半行。
+    # 整块按 UTF-8 只解码一次，并直接切出完整行，避免逐字节 Latin-1 转换。
     size = 512 * 1024
     while end > 0:
         start = max(0, end - size)
         data = fs.read_range(path, start, end - start)
         if data is None or len(data) != end - start:
-            return [0, ""]
+            return [0, []]
+        skip = 0
+        if start > 0:
+            # 块首可能切在多字节字符中间，跳过最多 3 个续字节后再解码。
+            while skip < 3 and skip < len(data):
+                byte = data[skip]
+                if byte >= 128 and byte < 192:
+                    skip = skip + 1
+                else:
+                    break
+        try:
+            text = data[skip:].decode()
+        except Exception:
+            text = data[skip:].decode("latin-1")
+        parts = text.split("\n")
         if start == 0:
-            return [0, decode_bytes(data)]
-        cut = data.decode("latin-1").find("\n")
-        if cut >= 0 and cut + 1 < len(data):
-            return [start + cut + 1, decode_bytes(data[cut + 1:])]
+            return [0, parts]
+        if len(parts) > 1:
+            consumed = skip + len(parts[0].encode()) + 1
+            if consumed < len(data):
+                return [start + consumed, parts[1:]]
         size *= 2
-    return [0, ""]
+    return [0, []]
+
+
+def _compact_rollout_line(line):
+    # 超长会话切页时只抽取消息页真正用到的字段，避免为工具完整输出、
+    # 推理原文和压缩快照大字段做整行解析；其它行保持原样交给 JSON 解析。
+    if not line.startswith('{"timestamp":"'):
+        return line
+    head = line[:360]
+    if '"type":"event_msg"' in head:
+        if '"type":"item_completed"' in head:
+            # 这三类 item 的工具步骤映射为空，不参与页面消息生成。
+            if ('"item":{"type":"Reasoning"' in head or
+                    '"item":{"type":"AgentMessage"' in head or
+                    '"item":{"type":"UserMessage"' in head):
+                return ""
+            if '"item":{"type":"CommandExecution"' in head:
+                cmd_at = line.find(',"command":')
+                cwd_at = line.find(',"cwd":')
+                status_at = line.find(',"status":')
+                dur_at = line.find(',"duration":')
+                close_at = line.find('},"started_at_ms":')
+                if (cmd_at >= 0 and cwd_at > cmd_at and status_at >= 0 and
+                        dur_at >= 0 and close_at > dur_at):
+                    status_end = -1
+                    for marker in [',"aggregated_output":', ',"exit_code":',
+                                   ',"duration":']:
+                        hit = line.find(marker)
+                        if hit > status_at and (status_end < 0 or hit < status_end):
+                            status_end = hit
+                    if status_end > status_at:
+                        return ('{"type":"event_msg","payload":{"type":"item_completed",'
+                                '"item":{"type":"CommandExecution"'
+                                + line[cmd_at:cwd_at]
+                                + line[status_at:status_end]
+                                + line[dur_at:close_at] + '}}}')
+                return line
+            return line
+        if ('"type":"task_started"' in head or
+                '"type":"task_complete"' in head or
+                '"type":"turn_aborted"' in head):
+            return line
+        return ""
+    if '"type":"response_item"' in head:
+        if ('"type":"function_call_output"' in head or
+                '"type":"custom_tool_call_output"' in head):
+            return ""
+        if '"type":"reasoning"' in head:
+            # 历史步骤只读取公开摘要，推理正文和加密载荷无需解析。
+            sum_at = line.find(',"summary":')
+            content_at = line.find(',"content":')
+            if sum_at >= 0 and content_at > sum_at:
+                return ('{"type":"response_item","payload":{"type":"reasoning"'
+                        + line[sum_at:content_at] + '}}')
+            return line
+        return line
+    if '"type":"compacted"' in head:
+        # 压缩记录只保留摘要正文用于去重，其余历史快照字段不参与页面展示。
+        msg_at = line.find(',"message":')
+        hist_at = line.find(',"replacement_history":')
+        if msg_at >= 0 and hist_at > msg_at:
+            value_at = msg_at + len(',"message":')
+            return ('{"type":"compacted","payload":{"message":'
+                    + line[value_at:hist_at] + '}}')
+        return line
+    return ""
 
 
 def load_session_page(path, before=-1, turns=20):
@@ -901,15 +982,17 @@ def load_session_page(path, before=-1, turns=20):
     rows = []
     users = 0
     while end > 0:
-        start, text = _history_chunk(path, end)
-        lines = text.split("\n")
+        start, lines = _history_chunk(path, end)
         boundary = -1
         for index in range(len(lines) - 1, -1, -1):
             line = lines[index]
             if not line:
                 continue
+            prepared = _compact_rollout_line(line)
+            if prepared == "":
+                continue
             try:
-                obj = json.loads(line)
+                obj = json.loads(prepared)
             except Exception:
                 continue
             if not isinstance(obj, dict) or not isinstance(obj.get("payload"), dict):
@@ -942,9 +1025,10 @@ def load_session_page(path, before=-1, turns=20):
                 continue
             rows.append(obj)
         if boundary >= 0:
-            end = start + len("\n".join(lines[:boundary]).encode("utf-8"))
-            if boundary:
-                end += 1
+            if boundary == 0:
+                end = start
+            else:
+                end = start + len("\n".join(lines[:boundary]).encode("utf-8")) + 1
             break
         end = start
     return [_parse_session_rows(rows[::-1]), end]
@@ -1340,6 +1424,27 @@ def _notification_error_text(err, params):
     return msg
 
 
+def _model_context_window(model):
+    """计算当前模型生效的最大上下文：用户档位不能超过模型自身上限。"""
+    if not isinstance(model, dict):
+        return 0
+    supported = 0
+    try:
+        supported = int(model.get("context", 0) or 0)
+    except Exception:
+        supported = 0
+    if supported <= 0:
+        supported = 200000
+    custom = 0
+    try:
+        custom = int(model.get("user_context", 0) or 0)
+    except Exception:
+        custom = 0
+    if custom > 0 and custom < supported:
+        return custom
+    return supported
+
+
 def _config_overrides(provider_id, provider, model):
     """生成 app-server 的 -c 覆盖参数，确保本次运行使用指定模型/Provider。"""
     pid = str(provider_id)
@@ -1366,6 +1471,9 @@ def _config_overrides(provider_id, provider, model):
     api_key = str(provider.get("api_key", ""))
     if api_key != "":
         pairs.append((key + ".experimental_bearer_token", _toml_string(api_key)))
+    context_window = _model_context_window(model)
+    if context_window > 0:
+        pairs.append(("model_context_window", str(context_window)))
     args = []
     for pair in pairs:
         args.append("-c")

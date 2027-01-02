@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 模型勾选弹窗行：左侧勾选框，右侧名称与 Model ID。 -->
+<!-- 模型勾选弹窗行：左侧勾选框，右侧名称与推理/上下文/输出能力信息。 -->
 <FrameLayout width="match" height="match" background="transparent">
   <TextView id="pickCheck" x="12" y="11" width="16" height="16" textSize="11"
             textAlign="center" foreground="#FFFFFF" background="#FFFFFF"

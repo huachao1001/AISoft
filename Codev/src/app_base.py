@@ -299,9 +299,11 @@ class AgentClientBase(common._AgentClientGeometry):
         self.model_key_input = self.root.find("modelKeyInput")
         self.model_model_id_input = self.root.find("modelModelIdInput")
         self.model_model_name_input = self.root.find("modelModelNameInput")
+        self.model_context_input = self.root.find("modelContextInput")
         self.model_inputs = [self.model_name_input, self.model_base_input,
                              self.model_key_input, self.model_model_id_input,
-                             self.model_model_name_input]
+                             self.model_model_name_input,
+                             self.model_context_input]
         for control in self.model_inputs:
             control.visible = False
 
@@ -357,6 +359,9 @@ class AgentClientBase(common._AgentClientGeometry):
             self.chat_sessions._load_current_messages()
 
         self.nav_mode = "chat"
+        # 设置页默认显示模型服务，并记录通用页主题列表的滚动位置。
+        self.settings_category = "model"
+        self.settings_theme_scroll = 0
         self.search_text = ""
         self.query = ""
         self.filtered = list(range(len(self.sessions)))
@@ -411,11 +416,17 @@ class AgentClientBase(common._AgentClientGeometry):
         self.model_refresh_error = ""
         self.model_refresh_provider_id = ""
         self.model_refresh_key = ""
+        self.model_catalog_proc = None
+        self.model_catalog_index = {}
+        self.model_catalog_loaded = False
+        self.model_catalog_attempted = False
+        self.model_catalog_saved_targets = {}
         self.model_pick_provider_id = ""
         self.model_pick_models = []
         self.model_pick_checked = []
         self.model_selector_open = False
         self.reason_slider_drag = False
+        self.context_slider_drag = False
         self.model_popup_provider = 0
         self.model_popup_hover_side = ""
         self.model_popup_hover_row = -1
@@ -427,6 +438,10 @@ class AgentClientBase(common._AgentClientGeometry):
                                        "深入思考，适合复杂任务"]
         self.reasoning_values = ["default", "low", "medium", "high"]
         self.reasoning_index = 0
+        self.context_values = []
+        self.context_labels = []
+        self.context_descriptions = []
+        self.context_index = 0
         # 对齐 ChatGPT 桌面应用的权限模式：请求批准 / 帮我批准 / 完全访问权限。
         self.access_labels = list(ACCESS_LABELS)
         self.access_descriptions = list(ACCESS_DESCRIPTIONS)
@@ -828,7 +843,7 @@ class AgentClientBase(common._AgentClientGeometry):
             if title_w < 120:
                 title_w = 120
         elif self.nav_mode == "model":
-            title = "模型服务"
+            title = self.settings_page.header_title()
             title_w = right - 330 - 300
             if title_w < 120:
                 title_w = 120

@@ -68,7 +68,7 @@ def _model_modal_geometry(width, height, kind, area_x=60):
     confirm = kind == "confirm_provider" or kind == "confirm_model"
     card_h = 176
     if not confirm:
-        card_h = 248
+        card_h = 312
     area_top = 80
     area_bottom = height - 4
     card_x = area_x + (area_w - card_w) // 2
@@ -142,8 +142,6 @@ def _model_pick_geometry(width, height, area_x=60):
         card_y = 88
     if card_y + card_h > height - 6:
         card_h = height - 6 - card_y
-    if card_h < 240:
-        card_h = 240
     controls_x = card_x + 24
     controls_y = card_y + 78
     controls_h = 26

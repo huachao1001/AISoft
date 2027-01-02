@@ -16,6 +16,31 @@ class ChatHistory:
 
     def __init__(self, app):
         self.app = app
+        # 按会话记录滚动位置，切换回来时恢复原画面；新建/首次打开仍停在底部。
+        self.scroll_offsets = {}
+        self.scroll_key = ""
+
+    def _session_key(self, session):
+        if not isinstance(session, dict):
+            return ""
+        path = str(session.get("path", "") or "")
+        if path != "":
+            return path
+        return str(session.get("id", "") or "")
+
+    def _save_scroll(self):
+        session = None
+        try:
+            session = self.app.current_session
+        except Exception:
+            session = None
+        key = self._session_key(session)
+        if key == "":
+            return
+        try:
+            self.scroll_offsets[key] = self.app.chat_preview.scroll
+        except Exception:
+            pass
 
     def _open_picture(self, source):
         # 点击才解码大图，关闭时释放。滚动中的聊天文档继续只持有小图。
@@ -102,6 +127,7 @@ class ChatHistory:
                 selection = view.selection
                 old_size = len(view.plain_text.encode("utf-8"))
             self.app.messages = result[4] + self.app.messages
+            self.app.chat_sessions._remember_current_page()
             size = self.app.design_client_size()
             self._sync_chat_preview(size[0], size[1], False)
             view.scroll = max(0, view.max_scroll - distance)
@@ -119,6 +145,15 @@ class ChatHistory:
         view.visible = self.app.nav_mode == "chat"
         if not view.visible:
             return
+        session = None
+        try:
+            session = self.app.current_session
+        except Exception:
+            session = None
+        session_key = self._session_key(session)
+        restore_scroll = None
+        if session_key != self.scroll_key and session_key in self.scroll_offsets:
+            restore_scroll = self.scroll_offsets[session_key]
 
         content_x = self.app._content_x()
         w = common._px(max(1, width - 4 - content_x))
@@ -145,7 +180,8 @@ class ChatHistory:
                                self.app.activity_links, images, content_width, dpi)
         # 原生预览在替换文档时会重置选区和滚动位置。向上翻阅时保留阅读位置。
         scroll = view.scroll
-        follow = reset or not self.app.chat_document or scroll >= view.max_scroll - 1
+        follow = (restore_scroll is None and
+                  (reset or not self.app.chat_document or scroll >= view.max_scroll - 1))
         changed = document != self.app.chat_document
         selected = view.selected if changed and not reset else ""
         if selected != "":
@@ -169,8 +205,14 @@ class ChatHistory:
             self.app.chat_document = document
         if resized:
             self.app.win.layout()
-        if changed or resized or reset:
-            view.scroll = view.max_scroll if follow else min(scroll, view.max_scroll)
+        if changed or resized or reset or restore_scroll is not None:
+            if restore_scroll is not None:
+                view.scroll = min(max(0, restore_scroll), view.max_scroll)
+            elif follow:
+                view.scroll = view.max_scroll
+            else:
+                view.scroll = min(scroll, view.max_scroll)
+        self.scroll_key = session_key
         if selected != "":
             view.selection = selection
             if view.selected != selected:
