@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout x="60" y="32" width="1" height="1" visible="false" background="transparent">
+  <TextView id="label" text="设备" textSize="14" bold="true" foreground="#24272D" ellipsis="true"/>
+  <Button id="reload" icon="images/icon_refresh.svg" icon_size="18" icon_placement="none"
+          style="ghost" min_width="0" padding="0" border_width="0" border_radius="6"
+          foreground="#565D67" hover_foreground="#2E7CF6" background="transparent"/>
+  <ListView id="devices" row_height="58" min_height="0" border_width="0" background="transparent"/>
+  <Button id="account" text="服务器账号" style="flat" font_size="12" padding="0" border_width="0"
+          border_radius="7" foreground="#384F6C" background="#DDE4ED" hover_background="#D0DDED"/>
+  <Button id="web" text="网页端" min_width="0" style="ghost" font_size="12" padding="0"
+          border_width="0" foreground="#384F6C" background="transparent"/>
+  <Button id="sharing" text="停止共享" min_width="0"
+          style="flat" font_size="12" padding="0" border_width="0" border_radius="7"
+          foreground="#384F6C" background="#DDE4ED" hover_background="#D0DDED"/>
+  <TextView id="name" textSize="15" bold="true" foreground="#1B2738" ellipsis="true"/>
+  <TextView id="status" textSize="12" foreground="#51637B" ellipsis="true"/>
+  <View id="rule" background="#E9EDF2"/>
+  <TextView id="title" textSize="14" bold="true" foreground="#1B2738" ellipsis="true"/>
+  <TextView id="hint" textSize="13" foreground="#647389" ellipsis="true"/>
+  <Button id="action" font_size="13" style="flat" border_width="0" border_radius="7"
+          background="#226CE7" hover_background="#175CCA" foreground="#FFFFFF"/>
+  <ListView id="projects" row_height="46" min_height="0" font_size="14"
+            background="transparent" border_width="0"/>
+  <View id="modelRule" background="#E9EDF2"/>
+  <TextView id="modelTitle" text="共享模型" textSize="14" bold="true" foreground="#1B2738"/>
+  <TextView id="modelHint" textSize="12" foreground="#647389" ellipsis="true"/>
+  <Button id="applyModels" text="保存更改" font_size="13" style="flat" border_radius="7" border_width="0"
+          background="#226CE7" hover_background="#175CCA" foreground="#FFFFFF"/>
+  <TextView id="inTitle" textSize="13" bold="true" foreground="#243852"/>
+  <TextView id="outTitle" textSize="13" bold="true" foreground="#243852"/>
+  <ListView id="inModels" row_height="40" min_height="0" background="#F8FAFD" border_width="0"/>
+  <ListView id="outModels" row_height="40" min_height="0" background="#F8FAFD" border_width="0"/>
+  <TextView id="inEmpty" textSize="12" foreground="#647389" ellipsis="true"/>
+  <TextView id="outEmpty" textSize="12" foreground="#647389" ellipsis="true"/>
+</FrameLayout>

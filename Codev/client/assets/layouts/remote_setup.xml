@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="#FFFFFF">
+  <TextView id="intro" x="24" y="18" width="452" height="30" textSize="15" bold="true"/>
+  <Input id="selfID" x="24" y="13" width="452" height="35" pad_x="9" font_size="13" visible="false" read_only="true"/>
+  <TextView id="hint" x="24" y="52" width="452" height="28" textSize="12" foreground="#586A82" ellipsis="true"/>
+  <Input id="first" x="24" y="92" width="452" height="36" pad_x="10" font_size="13"/>
+  <Input id="second" x="24" y="140" width="452" height="36" pad_x="10" font_size="13"/>
+  <Input id="third" x="24" y="188" width="452" height="36" pad_x="10" font_size="13"/>
+  <Input id="secret" x="24" y="236" width="452" height="36" pad_x="10" password="true" font_size="13"/>
+  <TextView id="note" x="24" y="280" width="452" height="42" textSize="12" foreground="#3F5878"/>
+  <Button id="revoke" x="16" y="332" width="78" height="32" style="flat" text="撤销授权" font_size="13" foreground="#BC4235"/>
+  <Button id="pair" x="100" y="332" width="78" height="32" style="flat" text="仅配对" font_size="13"/>
+  <Button id="cancel" x="184" y="332" width="70" height="32" style="flat" text="关闭" font_size="13"/>
+  <Button id="accept" x="262" y="332" width="100" height="32" style="flat" text="接收密钥" font_size="13"/>
+  <Button id="confirm" x="372" y="332" width="104" height="32" style="flat" font_size="13" foreground="#FFFFFF" background="#226CE7" border_width="0" border_radius="7"/>
+</FrameLayout>

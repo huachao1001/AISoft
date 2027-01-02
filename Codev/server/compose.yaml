@@ -1,0 +1,26 @@
+name: codevserver
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      CODEV_FRP_PORT: "7000"
+      CODEV_FRP_BIND: "0.0.0.0"
+    volumes:
+      - accounts:/data
+    command: ["serve", "/data/accounts.db", "8270", "https://${CODEV_DOMAIN:?set CODEV_DOMAIN}", "/www"]
+  caddy:
+    image: caddy:2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      CODEV_DOMAIN: ${CODEV_DOMAIN:?set CODEV_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+volumes:
+  accounts:
+  certificates:

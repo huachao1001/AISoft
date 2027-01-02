@@ -1,0 +1,5 @@
+{$CODEV_DOMAIN} {
+    reverse_proxy 127.0.0.1:8270 {
+        header_up X-Real-IP {remote_host}
+    }
+}

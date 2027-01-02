@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="transparent">
+  <ImageView id="platform" x="10" y="16" width="26" height="26" fit="contain" icon="images/nav_remote.svg"/>
+  <TextView id="rowName" x="48" y="6" height="24" textSize="14" ellipsis="true" foreground="#192B42"/>
+  <TextView id="dot" x="48" y="30" width="14" height="19" text="●" textSize="10"/>
+  <TextView id="detail" x="62" y="30" height="19" textSize="12" ellipsis="true" foreground="#677589"/>
+</FrameLayout>

@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  微信风格主窗口：一层全尺寸自绘表面 + ListView 会话列表 + 真实输入框。
+  默认客户区 1360×920，小屏按工作区收缩，控件保持原有设计尺寸。
+
+  - surface 负责列表底板、文件卡片和输入区，聊天正文由单个 MarkdownPreview 绘制。
+  - ListView 负责会话行回收、点击、选中与搜索过滤后的重绑。
+  - 所有功能图标使用 SVG 矢量图或 AiPy 系统图标；右上角最小化/最大化/关闭
+    使用 Button role，由系统提供图标与窗口动作。
+  - 顶部标题栏、左侧栏以及右/下 4px 边缘不铺底色，由 DWM Acrylic 透出背景。
+-->
+<FrameLayout width="match" height="match" background="transparent">
+  <View id="surface" width="match" height="match" background="transparent"/>
+
+  <!-- 会话列表：透明底，由 surface 绘制列表底板；行背景由绑定回调更新。 -->
+  <ListView id="chatList" x="60" y="80" width="256" height="match"
+            min_height="0" background="transparent" border_width="0"
+            row_height="56" pad_x="0"/>
+
+  <!-- 模型勾选弹窗：原生 ListView 负责行回收、点击、悬停与浮层滚动条。 -->
+  <ListView id="modelPickList" x="0" y="0" width="10" height="10"
+            min_height="0" background="transparent" border_width="0"
+            row_height="38" pad_x="0" visible="false"/>
+
+  <!-- 当前项目为只读信息，切换按钮单独打开项目列表。 -->
+  <FrameLayout id="projectInfo" x="74" y="38" width="100" height="36"
+               background="transparent" visible="false">
+    <TextView width="match" height="15" text="当前项目" textSize="10"
+              foreground="#696C73"/>
+    <TextView id="projectName" y="15" width="match" height="21"
+              textSize="13" bold="true" foreground="#19191A" ellipsis="true"/>
+  </FrameLayout>
+  <Button id="projectSwitch" x="182" y="40" width="88" height="32"
+          min_width="0" style="flat" text="切换项目"
+          icon="chevron-down" icon_placement="right" icon_size="10"
+          icon_gap="6" font_size="12"
+          foreground="#34363A" hover_foreground="#19191A"
+          background="#D8D9DE" hover_background="#C9CBD2"
+          border_width="0" border_radius="6"
+          padding_left="10" padding_right="10" padding_top="0" padding_bottom="0"
+          visible="false"/>
+  <Button id="projectAdd" x="276" y="40" width="32" height="32"
+          min_width="0" style="flat" icon="images/icon_plus.svg"
+          icon_placement="none" icon_size="20" foreground="#34363A"
+          hover_foreground="#19191A" background="#D8D9DE" hover_background="#C9CBD2"
+          border_width="0" border_radius="6" padding="6" visible="false"/>
+
+  <!-- 搜索框：外框由 surface 自绘，提示文字由原生 cue 提供。 -->
+  <Input id="searchInput" x="100" y="43" width="162" height="26"
+         background="transparent" border_width="0" min_height="0"
+         pad_x="0" font_size="12" cue="搜索"/>
+
+  <!-- 输入面板内的编辑区；有字后发送按钮变蓝，回车或点击发送都会提交。 -->
+  <Input id="composerInput" x="337" y="401" width="424" height="113"
+         background="transparent" border_width="0" min_height="0"
+         pad_x="14" font_size="14" multiline="true" cue=""/>
+
+  <!-- 模型配置编辑表单：仅在模型页打开编辑弹层时显示。 -->
+  <Input id="modelNameInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelBaseInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelKeyInput" x="0" y="0" width="10" height="10"
+         visible="false" password="true" background="transparent"
+         border_width="0" min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelModelIdInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelModelNameInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+  <Input id="modelContextInput" x="0" y="0" width="10" height="10"
+         visible="false" background="transparent" border_width="0"
+         min_height="0" pad_x="0" font_size="13"/>
+
+  <!-- 左侧栏：整条可拖动；保留会话与文件矢量图标，水平居中。 -->
+  <View id="sidebarDrag" x="0" y="32" width="60" height="match" dragable="true"/>
+  <!-- 选中态图标使用主题蓝填充并保留同色描边；未选中图标与标题栏设置图标保持单一中性灰。 -->
+  <!-- 四个导航项连续排列，每个命中区为 48×48 的近正方形。 -->
+  <Button id="navFile" x="6" y="40" width="48" height="48"
+          min_width="0" style="ghost" icon="images/icon_folder.svg" icon_size="30"
+          icon_placement="none" foreground="#34363A" hover_foreground="#2E7CF6"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navChat" x="6" y="96" width="48" height="48"
+          min_width="0" style="ghost" icon="images/nav_chat_fill.svg" icon_size="30"
+          icon_placement="none" foreground="#2E7CF6" hover_foreground="#2E7CF6"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navGit" x="6" y="152" width="48" height="48"
+          min_width="0" style="ghost" icon="images/nav_git.svg" icon_size="28"
+          icon_placement="none" foreground="#34363A" hover_foreground="#2E7CF6"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <Button id="navRemote" x="6" y="208" width="48" height="48"
+          min_width="0" style="ghost" icon="images/nav_remote.svg" icon_size="28"
+          icon_placement="none" foreground="#34363A" hover_foreground="#2E7CF6"
+          background="transparent" border_width="0" padding="0" border_radius="10"/>
+  <!-- 终端符号位于可拖动侧栏上方，与远程按钮共用同一个点击回调。 -->
+  <ImageView id="navRemotePrompt" x="16" y="218" width="28" height="28" visible="false"
+             icon="images/nav_remote_prompt.svg" fit="contain" foreground="#FFFFFF"/>
+  <!-- 其余装饰图标不单独处理交互。 -->
+  <ImageView id="iconSearch" x="82" y="47" width="18" height="18"
+             icon="images/icon_search.svg" fit="contain" foreground="#9F9FA6"/>
+  <ImageView id="iconPlus" x="280" y="46" width="22" height="22"
+             icon="images/icon_plus.svg" fit="contain" foreground="#565658"/>
+  <ImageView id="iconChatMenu" x="1018" y="46" width="26" height="22"
+             icon="images/icon_refresh.svg" fit="contain" foreground="#565658"/>
+
+  <ImageView id="toolMic" x="1118" y="848" width="16" height="20"
+             icon="images/icon_mic.svg" fit="contain" foreground="#565658"/>
+
+  <!-- 文件预览正文：AiPy 原生 CodeEditor，自带行号、语法高亮与滚动。 -->
+  <CodeEditor id="codeEditor" x="317" y="80" width="759" height="676"
+              visible="false" background="transparent" border_width="0"
+              font_size="14" line_height="0" pad_x="12"/>
+
+  <!-- 标题栏：整条可拖动窗口；窗口缩放完全由系统边框负责。 -->
+  <View id="titleBar" x="0" y="0" width="match" height="32"
+        dragable="true">
+    <ImageView id="titleLogo" x="14" y="6" width="20" height="20"
+               icon="images/app_icon.png" fit="contain"/>
+    <Button id="titleMin" role="minimize" x="946" y="0" width="44" height="32"
+            hover_foreground="#4D4D4D" hover_background="#B3A6A6A6"/>
+    <Button id="titleMax" role="maximize" x="990" y="0" width="44" height="32"
+            hover_foreground="#4D4D4D" hover_background="#B3A6A6A6"/>
+    <Button id="titleClose" role="close" x="1034" y="0" width="46" height="32"
+            hover_background="#CCC42B1C"/>
+  </View>
+
+  <!-- 设置固定在导航栏底部。 -->
+  <Button id="navSettings" x="6" y="864" width="48" height="48"
+          min_width="0" style="ghost" icon="images/nav_settings.svg"
+          icon_size="28" icon_placement="none"
+          foreground="#34363A" hover_foreground="#2E7CF6"
+          background="transparent" border_width="0" padding="0"
+          border_radius="10"/>
+</FrameLayout>

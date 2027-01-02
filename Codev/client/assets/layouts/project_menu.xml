@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 顶层透明区域负责点击外部收起菜单，列表本身使用原生滚动。 -->
+<FrameLayout width="match" height="match" y="32" background="transparent" visible="false">
+  <FrameLayout id="projectPopup" x="68" y="44" width="416" height="62"
+               background="#FFFFFF" border_color="#D5D7DB" border_width="1" border_radius="8">
+    <Input id="projectSearch" x="10" y="8" width="396" height="32" pad_x="9" font_size="13"
+           cue="搜索项目或设备" background="#F1F4F8" border_width="0"/>
+    <ListView id="projectList" x="5" y="45" width="406" height="52"
+              min_height="0" background="transparent" border_width="0"
+              row_height="52" pad_x="0"/>
+  </FrameLayout>
+</FrameLayout>

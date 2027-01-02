@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f6fb">
+<link rel="icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/app.css">
+<title>Codev · 远程会话</title>
+</head>
+<body>
+<section id="login" class="center">
+<form class="card" id="loginForm">
+  <img alt="" width="46" height="46" src="/icon.svg">
+  <h1>登录 Codev</h1><p>连接已授权的电脑，继续你的会话。</p>
+  <label>账号<input name="user" autocomplete="username" maxlength="80" required></label>
+  <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+  <label>当前设备名称<input name="name" value="我的手机" maxlength="40" required></label>
+  <button class="primary">登录</button>
+</form>
+</section>
+<main hidden id="workspace">
+<aside id="sidebar">
+  <header><img src="/icon.svg" alt="" width="30" height="30"><strong>Codev</strong><span id="network">连接中</span><button id="logout">退出</button></header>
+  <button hidden id="resume">返回会话</button>
+  <label>当前客户端 ID<button id="copy" title="复制设备 ID"></button></label>
+  <label>在线电脑<select id="devices"></select><code id="hostId"></code></label>
+  <form id="pairForm">
+    <label>配对密钥<input id="key" type="password" required autocomplete="off" placeholder="由执行电脑单独授权"></label>
+    <button class="primary">连接电脑</button>
+  </form>
+  <section id="projects" hidden>
+    <label>共享项目<select id="project"></select></label>
+    <div class="row"><button id="new">＋ 新会话</button><button id="files" hidden>文件</button><button id="git" hidden>Git</button></div>
+    <nav id="sessions"></nav>
+  </section>
+</aside>
+<section id="room">
+  <header><button id="menu">☰ 设备</button><strong id="title">远程会话</strong><button id="sync">刷新</button></header>
+  <div id="feed">
+    <button id="older" hidden>加载更早消息</button>
+    <div id="messages"></div><div id="live"></div>
+  </div>
+  <section id="activity" hidden>
+    <div class="row"><span id="progress" role="status"></span><button id="follow" hidden>查看执行中</button></div>
+  </section>
+  <section id="approval" hidden><strong>执行端需要批准</strong><pre id="details"></pre><button id="deny">拒绝</button><button id="allow">允许这一次</button></section>
+  <form id="composer">
+    <div id="attachments" aria-label="待发送附件"></div>
+    <small id="copyHint" hidden>发送时会把附件副本传至执行电脑</small>
+    <textarea id="prompt" aria-label="消息" placeholder="输入消息，粘贴图片或拖入附件" maxlength="32000" rows="3"></textarea>
+    <div class="row"><select id="models" aria-label="模型"><option>执行端默认模型</option></select>
+      <input type="file" id="picker" multiple hidden>
+      <button type="button" id="attach" aria-label="添加图片或文件" title="添加图片或文件" disabled>＋</button>
+      <button type="button" id="stop" hidden>停止</button><button id="send" class="primary" disabled>发送 ↑</button>
+    </div>
+  </form>
+</section>
+</main>
+<dialog id="photoDialog"><button id="closePhoto">关闭</button><div id="photo"></div></dialog>
+<dialog id="viewer"><header><strong id="path"></strong><button id="back">上一级</button><button id="close">关闭</button></header><div id="entries"></div></dialog>
+<div hidden role="status" id="notice"></div>
+<script type="module" src="/app.mjs"></script>
+</body></html>

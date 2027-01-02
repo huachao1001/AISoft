@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主窗口正文。与本机控件分开，切换时保留本地草稿与文件状态。 -->
+<FrameLayout x="60" y="32" width="1" height="1" visible="false" background="transparent">
+  <Button min_width="0" padding="0" id="switch" text="切换项目" icon="chevron-down" icon_placement="right" icon_size="10"
+          style="flat" font_size="13" foreground="#175EAA" background="#E0EBFA" border_width="0" border_radius="7"/>
+  <Button min_width="0" padding="0" id="new" text="＋" style="flat" font_size="18" background="#DDE3EB" border_width="0" border_radius="7"/>
+  <TextView id="section" textSize="12" foreground="#596C82" ellipsis="true"/>
+  <ListView id="rows" row_height="42" font_size="13" min_height="0" border_width="0" background="transparent"/>
+  <Button min_width="0" padding="0" id="local" text="返回本机" style="flat" font_size="12" foreground="#34526F" background="#E1E6EE" border_width="0" border_radius="7"/>
+  <TextView id="header" textSize="14" bold="true" foreground="#192B42" ellipsis="true"/>
+  <Button min_width="0" padding="0" id="older" text="更早消息" style="flat" font_size="12" visible="false"/>
+  <Button min_width="0" padding="0" id="refresh" text="刷新" style="flat" font_size="12"/>
+  <TextView id="status" textSize="12" foreground="#36659D" ellipsis="true"/>
+  <Input id="prompt" multiline="true" pad_x="12" font_size="14" cue="输入消息，粘贴图片或拖入附件" border_radius="9" border_color="#CCD9E7"/>
+  <Button min_width="0" padding="0" id="attach" text="＋" style="flat" font_size="17" foreground="#446182" border_width="0" border_radius="6"/>
+  <Button min_width="0" padding="0" id="model" text="执行端默认模型" style="flat" font_size="12" foreground="#226CE7" background="#EAF2FF" border_width="0" border_radius="6"/>
+  <Button min_width="0" padding="0" id="deny" text="拒绝" style="flat" font_size="12" visible="false"/>
+  <Button min_width="0" padding="0" id="approve" text="允许这一次" style="flat" font_size="12" visible="false"/>
+  <Button min_width="0" padding="0" id="stop" text="停止" style="flat" font_size="13" foreground="#FFFFFF" background="#B84040" border_width="0" border_radius="7" visible="false"/>
+  <Button min_width="0" padding="0" id="send" text="发送" style="flat" font_size="13" foreground="#FFFFFF" background="#226CE7" border_width="0" border_radius="7"/>
+  <CodeEditor id="preview" read_only="true" visible="false" font_size="14" line_height="0" pad_x="12" border_width="0"/>
+</FrameLayout>

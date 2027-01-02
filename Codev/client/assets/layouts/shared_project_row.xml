@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout width="match" height="match" background="transparent">
+  <ImageView x="8" y="12" width="22" height="22" icon="images/icon_folder.svg" fit="contain" foreground="#3577D5"/>
+  <TextView id="projectTitle" x="40" y="10" height="26" textSize="14" foreground="#192B42" ellipsis="true"/>
+  <TextView id="open" y="10" height="26" width="68" textSize="13" foreground="#226CE7" text="打开  ›"/>
+</FrameLayout>

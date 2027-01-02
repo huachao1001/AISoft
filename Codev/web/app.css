@@ -1,0 +1,71 @@
+*{box-sizing:border-box}
+:root{color:#182638;background:#f4f6fb;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+body,h1,p{margin:0}
+[hidden]{display:none!important}
+h1{font-size:26px;margin:18px 0 6px}
+p,label,#network{color:#64738a}
+button,input,select,textarea{font:inherit;background:white;color:inherit;border-radius:10px;border:1px solid #dde4ef;padding:9px 12px;min-width:0}
+button{cursor:pointer;white-space:nowrap;font-size:14px;font-weight:550}
+button:hover:not(:disabled),button.active{color:#1759bf;background:#e4efff}
+button:disabled{opacity:.55;cursor:default}
+button.primary{background:#226ce7;border-color:#226ce7;color:white}
+button.primary:hover:not(:disabled){background:#175cca;color:white}
+label{display:grid;gap:6px;margin-top:18px;font-size:13px}
+input,select,textarea{color:#182638;font-size:16px;width:100%}
+input:focus,select:focus,textarea:focus{outline:2px solid #83b5fc}
+.center{min-height:100dvh;display:grid;place-items:center;padding:22px}
+.card{background:white;max-width:400px;width:100%;padding:32px;border:1px solid #e6ebf5;border-radius:22px;box-shadow:0 20px 70px #20396c0d}
+.card button,#pairForm button{width:100%;margin-top:20px}
+main{display:grid;grid-template-columns:320px minmax(0,1fr);height:100dvh;overflow:hidden}
+aside{padding:18px;overflow:auto}
+header,.row{display:flex;align-items:center;gap:10px;min-height:42px}
+header strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#copy{font:13px monospace;color:#215aab;overflow:hidden;text-overflow:ellipsis}
+#network{font-size:13px}
+#room{background:white;display:flex;flex-direction:column;min-height:0;border-left:1px solid #e1e7f0}
+#room header{border-bottom:1px solid #e5ebf4;padding:12px 20px;min-height:66px}
+#menu,#resume{display:none}
+#hostId{overflow-wrap:anywhere}
+#feed{flex:1;overflow:auto;padding:18px max(18px, (100% - 750px) / 2)}
+#older{margin:auto;display:block}
+article,pre{white-space:pre-wrap;overflow-wrap:anywhere}
+article{margin:18px 0;line-height:1.75}
+.user{width:fit-content;max-width:84%;margin-left:auto;padding:10px 15px;background:#eaf2ff;border-radius:16px 16px 3px 16px}
+#activity{width:min(760px,calc(100% - 28px));margin:0 auto 8px;color:#226ce7;font-size:13px}
+#activity .row{min-height:26px}
+#activity span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#activity button{padding:6px 9px}
+.delivery{margin-left:10px;color:#426690;font-size:12px}
+.failed,.unknown,.cancelled{color:#b03930}
+#composer .row{flex-wrap:wrap;gap:6px}
+#send{margin-left:auto}
+#composer,#approval{width:min(760px,calc(100% - 28px));margin:0 auto max(14px,env(safe-area-inset-bottom));padding:12px;border:1px solid #dce4ef;border-radius:18px;box-shadow:0 6px 28px #1339710c}
+#approval{background:#fffbec;max-height:35dvh;overflow:auto}
+#composer textarea{border:none;outline:none;resize:none;padding:6px}
+#models{margin-right:auto;width:auto;max-width:min(65%,100% - 138px);font-size:13px;background:#f4f6fb;border-color:transparent}
+#attachments{display:flex;gap:8px;overflow-x:auto}
+#attachments div{display:flex;align-items:center;position:relative;flex:none;min-width:100px;height:84px;border:1px solid #dce4ef;border-radius:11px;overflow:hidden}
+#attachments canvas{display:block;width:100%;height:100%;object-fit:contain}
+#attachments span{padding:0 30px 0 10px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+#composer #attachments button{padding:0;border:none}
+#attachments button:first-child{width:132px;height:100%}
+#attachments button:last-child{position:absolute;top:4px;right:4px;border-radius:50%;width:24px;height:24px;background:#1f2e43cd;color:white;font-size:16px;line-height:1}
+#copyHint{color:#64738a}
+#photoDialog{width:fit-content;max-width:96vw;text-align:right}
+#photo canvas{display:block;max-width:85vw;max-height:70dvh;margin-top:10px}
+#stop,#deny{color:#be342c}
+#projects .row{margin:18px 0 10px}
+nav button,#entries button{display:block;width:100%;border:none;overflow:hidden;text-overflow:ellipsis;text-align:left;background:transparent;padding:12px 10px}
+dialog{width:min(94%,760px);max-height:86dvh;border:1px solid #e1e7f0;border-radius:18px}
+dialog::backdrop{background:#162c4b44}
+#notice{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;background:#233656;color:white;padding:12px 18px;border-radius:14px;z-index:2}
+@media(max-width:720px){
+ main{display:block}
+ #room,aside{height:100%}
+ #room header{padding:10px 14px}
+ #composer button{padding:8px 9px}
+ #composer textarea{max-height:12dvh}
+ #menu{display:block}
+ #resume{display:block;margin-top:16px;width:100%}
+ main.picking #room,main:not(.picking) aside{display:none}
+}
