@@ -3,7 +3,7 @@
   <FrameLayout id="modelProviderPopup" x="100" y="100" width="160" height="98"
                background="#FFFFFF" border_color="#D5D7DB" border_width="1" border_radius="8">
     <Button id="ctxProviderRefresh" x="4" y="4" width="152" height="30" min_width="0" style="flat"
-            text="刷新" font_size="12" foreground="#1F2937" background="transparent"
+            text="获取模型列表" font_size="12" foreground="#1F2937" background="transparent"
             hover_background="#E7F0FF" border_width="0" border_radius="5"
             padding_left="12" text_align="left"/>
     <Button id="ctxProviderEdit" x="4" y="34" width="152" height="30" min_width="0" style="flat"

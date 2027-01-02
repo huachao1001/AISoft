@@ -1,8 +1,11 @@
-"""LLM Provider / Model 配置存储与 opencode 导入。
+"""LLM Provider / Model 配置存储、opencode 导入与 Codex 配置同步。
 
 配置保存在 ``~/.config/codev/models.json``。首次没有配置文件时，
 会自动尝试导入本机 opencode 配置，方便直接用现有供应商测试 Codex CLI。
-API Key 只写入本地配置文件和 Codex 临时 profile，界面只显示掩码，不写日志。
+启动时若本机 ``~/.codex/config.toml`` 的模型选择发生变化，会同步一次到
+Codev；之后在 Codev 内切换模型会持久化并同步写回 ``~/.codex/config.toml``，
+不会被旧配置覆盖。API Key 写入本地配置文件和 Codex 配置文件，界面只显示
+掩码，不写日志。
 """
 
 import json
@@ -336,6 +339,7 @@ def normalize_store(data):
     store = {
         "current_provider": _as_text(data.get("current_provider", ""), ""),
         "current_model": _as_text(data.get("current_model", ""), ""),
+        "codex_sync": _as_text(data.get("codex_sync", ""), ""),
         "providers": providers,
     }
     ensure_current(store)
@@ -453,6 +457,399 @@ def load_store():
 
 def save_store(store):
     return write_json_file(models_path(), normalize_store(store))
+
+
+def codex_config_path():
+    override = os.getenv("CODEV_CODEX_HOME", "")
+    if override.strip() == "":
+        override = os.getenv("AGENTCLIENT_CODEX_HOME", "")
+    if override.strip() != "":
+        root = os.path.abspath(os.path.expanduser(override.strip()))
+    else:
+        root = os.path.join(os.path.expanduser("~"), ".codex")
+    return os.path.join(root, "config.toml")
+
+
+def _toml_unquote_key(text):
+    value = str(text).strip()
+    if len(value) >= 2:
+        first = value[0]
+        last = value[len(value) - 1]
+        if (first == '"' and last == '"') or (first == "'" and last == "'"):
+            value = value[1:len(value) - 1]
+    return value
+
+
+def _toml_scalar(text):
+    value = str(text).strip()
+    if value == "":
+        return ""
+    quote = value[0]
+    if quote == '"' or quote == "'":
+        i = 1
+        while i < len(value):
+            ch = value[i]
+            if quote == '"' and ch == "\\":
+                i = i + 2
+                continue
+            if ch == quote:
+                token = value[:i + 1]
+                if quote == '"':
+                    try:
+                        decoded = json.loads(token)
+                        if isinstance(decoded, str):
+                            return decoded
+                    except Exception:
+                        pass
+                return token[1:len(token) - 1]
+            i = i + 1
+        return value[1:]
+    cut = value.find("#")
+    if cut >= 0:
+        value = value[:cut]
+    return value.strip()
+
+
+def _toml_quote(value):
+    return json.dumps(str(value))
+
+
+def _toml_key_segment(value):
+    text = str(value)
+    if text == "":
+        return '""'
+    for ch in text:
+        code = ord(ch)
+        ok = ((code >= 48 and code <= 57) or
+              (code >= 65 and code <= 90) or
+              (code >= 97 and code <= 122) or ch == "_" or ch == "-")
+        if not ok:
+            return json.dumps(text)
+    return text
+
+
+def _toml_section_header(line):
+    text = str(line or "").strip()
+    if not text.startswith("[") or text.startswith("[["):
+        return ""
+    end = text.find("]")
+    if end <= 1:
+        return ""
+    return text[1:end].strip()
+
+
+def _toml_line_key(line):
+    text = str(line or "").strip()
+    if text == "" or text.startswith("#"):
+        return ""
+    eq = text.find("=")
+    if eq <= 0:
+        return ""
+    return _toml_unquote_key(text[:eq])
+
+
+def _provider_section_id(header):
+    prefix = "model_providers."
+    if not header.startswith(prefix):
+        return ""
+    return _toml_unquote_key(header[len(prefix):])
+
+
+def _toml_sections(items):
+    found = []
+    for i in range(len(items)):
+        header = _toml_section_header(items[i])
+        if header != "":
+            found.append([i, header])
+    return found
+
+
+def _update_codex_config_text(text, provider_id, top_pairs, provider_pairs,
+                              include_token):
+    """只更新模型选择与目标 Provider 字段，保留文件中的其他配置与注释。"""
+    raw = str(text or "")
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    lines = []
+    if normalized != "":
+        lines = normalized.split("\n")
+        if normalized.endswith("\n") and lines:
+            lines.pop()
+
+    # 1. 顶层 model / model_provider：写在第一个 [section] 之前。
+    sections = _toml_sections(lines)
+    top_end = sections[0][0] if len(sections) > 0 else len(lines)
+    seen_top = {}
+    top_map = {}
+    for pair in top_pairs:
+        top_map[pair[0]] = pair[1]
+    i = 0
+    while i < top_end:
+        key = _toml_line_key(lines[i])
+        if key in top_map:
+            if seen_top.get(key, False):
+                lines[i] = ""
+            else:
+                lines[i] = key + " = " + top_map[key]
+                seen_top[key] = True
+        i = i + 1
+    insert_at = top_end
+    while insert_at > 0 and lines[insert_at - 1].strip() == "":
+        insert_at = insert_at - 1
+    missing_top = []
+    for pair in top_pairs:
+        if not seen_top.get(pair[0], False):
+            missing_top.append(pair[0] + " = " + pair[1])
+    if len(missing_top) > 0:
+        for offset in range(len(missing_top)):
+            lines.insert(insert_at + offset, missing_top[offset])
+
+    # 2. 目标 Provider 段：不存在时追加，存在时只更新关心的键。
+    sections = _toml_sections(lines)
+    target = -1
+    for item in sections:
+        if _provider_section_id(item[1]) == provider_id:
+            target = item[0]
+            break
+    section_name = "model_providers." + _toml_key_segment(provider_id)
+    if target < 0:
+        if len(lines) > 0 and lines[len(lines) - 1].strip() != "":
+            lines.append("")
+        lines.append("[" + section_name + "]")
+        for pair in provider_pairs:
+            lines.append(pair[0] + " = " + pair[1])
+    else:
+        end = len(lines)
+        for item in sections:
+            if item[0] > target:
+                end = item[0]
+                break
+        body = lines[target + 1:end]
+        seen = {}
+        provider_map = {}
+        for pair in provider_pairs:
+            provider_map[pair[0]] = pair[1]
+        new_body = []
+        i = 0
+        while i < len(body):
+            line = body[i]
+            key = _toml_line_key(line)
+            handled = False
+            if key in provider_map:
+                if not seen.get(key, False):
+                    new_body.append(key + " = " + provider_map[key])
+                    seen[key] = True
+                handled = True
+            elif key == "experimental_bearer_token" and not include_token:
+                handled = True
+            if not handled:
+                new_body.append(line)
+            i = i + 1
+        missing = []
+        for pair in provider_pairs:
+            if not seen.get(pair[0], False):
+                missing.append(pair[0] + " = " + pair[1])
+        insert_at = len(new_body)
+        while insert_at > 0 and new_body[insert_at - 1].strip() == "":
+            insert_at = insert_at - 1
+        if len(missing) > 0:
+            for offset in range(len(missing)):
+                new_body.insert(insert_at + offset, missing[offset])
+        lines[target + 1:end] = new_body
+
+    # 清理重复/移除键后留下的连续空行，保持原文件的其余布局基本不变。
+    cleaned = []
+    for line in lines:
+        if line == "" and (len(cleaned) == 0 or cleaned[len(cleaned) - 1] == ""):
+            continue
+        cleaned.append(line)
+    while len(cleaned) > 0 and cleaned[len(cleaned) - 1] == "":
+        cleaned.pop()
+    if len(cleaned) == 0:
+        return ""
+    return newline.join(cleaned) + newline
+
+
+def write_codex_config_text(path, text):
+    parent = os.path.dirname(path)
+    if parent != "" and not os.path.isdir(parent):
+        os.makedirs(parent)
+    try:
+        with fs.open(path, "w", "utf-8") as handle:
+            handle.write(text)
+        return True
+    except Exception:
+        return False
+
+
+def write_codex_selection(store):
+    """把 Codev 当前模型/Provider 写入本机 Codex config.toml。
+
+    只更新当前模型选择与目标 Provider 的配置字段，保留文件中的其他设置、
+    其他 Provider 与注释；同时更新 codex_sync 签名，避免下次启动被误判为
+    外部修改。
+    """
+    if not isinstance(store, dict):
+        return False
+    choice = current_choice(store)
+    if choice is None:
+        return False
+    provider = choice.get("provider", None)
+    model = choice.get("model", None)
+    provider_id = str(choice.get("provider_id", ""))
+    model_id = str(choice.get("model_id", ""))
+    if (not isinstance(provider, dict) or not isinstance(model, dict) or
+            provider_id == "" or model_id == ""):
+        return False
+    path = codex_config_path()
+    text = ""
+    if os.path.isfile(path):
+        try:
+            with fs.open(path, "r", "utf-8") as handle:
+                text = handle.read()
+        except Exception:
+            return False
+        if not isinstance(text, str):
+            text = ""
+    base_url = str(provider.get("base_url", "") or "").strip()
+    name = str(provider.get("name", "") or "").strip()
+    if name == "":
+        name = provider_id
+    wire_api = str(provider.get("wire_api", "responses") or "")
+    if wire_api != "responses" and wire_api != "chat":
+        wire_api = "responses"
+    api_key = str(provider.get("api_key", "") or "")
+    top_pairs = [
+        ["model", _toml_quote(model_id)],
+        ["model_provider", _toml_quote(provider_id)],
+    ]
+    provider_pairs = [
+        ["name", _toml_quote(name)],
+        ["base_url", _toml_quote(base_url)],
+        ["wire_api", _toml_quote(wire_api)],
+        ["requires_openai_auth", "false"],
+    ]
+    if api_key != "":
+        provider_pairs.append(["experimental_bearer_token", _toml_quote(api_key)])
+    updated = _update_codex_config_text(
+        text, provider_id, top_pairs, provider_pairs, api_key != "")
+    if not write_codex_config_text(path, updated):
+        return False
+    store["codex_sync"] = provider_id + "|" + base_url + "|" + model_id
+    save_store(store)
+    return True
+
+
+def parse_codex_config(text):
+    result = {"model": "", "model_provider": "", "providers": {}}
+    section = ""
+    for raw in str(text).split("\n"):
+        line = raw.strip()
+        if line == "" or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            end = line.find("]")
+            if end > 0:
+                section = line[1:end].strip()
+            continue
+        eq = line.find("=")
+        if eq <= 0:
+            continue
+        key = _toml_unquote_key(line[:eq])
+        value = _toml_scalar(line[eq + 1:])
+        if section == "":
+            if key == "model":
+                result["model"] = value
+            elif key == "model_provider":
+                result["model_provider"] = value
+        elif section.startswith("model_providers."):
+            pid = _toml_unquote_key(section[len("model_providers."):])
+            providers = result["providers"]
+            if pid not in providers:
+                providers[pid] = {}
+            providers[pid][key] = value
+    return result
+
+
+def read_codex_selection():
+    path = codex_config_path()
+    if not os.path.isfile(path):
+        return None
+    text = ""
+    try:
+        with fs.open(path, "r", "utf-8") as handle:
+            text = handle.read()
+    except Exception:
+        return None
+    if not isinstance(text, str) or text.strip() == "":
+        return None
+    config = parse_codex_config(text)
+    model = str(config.get("model", "")).strip()
+    if model == "":
+        return None
+    provider_id = str(config.get("model_provider", "")).strip()
+    base_url = ""
+    if provider_id != "":
+        provider = config["providers"].get(provider_id, None)
+        if isinstance(provider, dict):
+            base_url = str(provider.get("base_url", "")).strip()
+    signature = provider_id + "|" + base_url + "|" + model
+    return {"provider": provider_id, "model": model,
+            "base_url": base_url, "signature": signature}
+
+
+def _normalize_url(url):
+    text = str(url or "").strip().lower()
+    while text.endswith("/"):
+        text = text[:len(text) - 1]
+    return text
+
+
+def find_codex_choice(store, selection):
+    providers = store.get("providers", [])
+    model_id = str(selection.get("model", ""))
+    base_url = _normalize_url(selection.get("base_url", ""))
+    provider_id = str(selection.get("provider", ""))
+    if base_url != "":
+        for provider in providers:
+            if _normalize_url(provider.get("base_url", "")) != base_url:
+                continue
+            if find_model(provider, model_id) >= 0:
+                return [provider.get("id", ""), model_id]
+    if provider_id != "":
+        for provider in providers:
+            if provider.get("id", "") != provider_id:
+                continue
+            if find_model(provider, model_id) >= 0:
+                return [provider_id, model_id]
+    for provider in providers:
+        if find_model(provider, model_id) >= 0:
+            return [provider.get("id", ""), model_id]
+    return None
+
+
+def sync_codex_selection(store):
+    """把 Codex config.toml 中选定的模型同步为 Codev 当前模型。
+
+    只在 config.toml 的模型选择发生变化时同步一次；用户在 Codev 内切换模型后
+    会持久化到 models.json，后续启动不会被旧配置反复覆盖。
+    """
+    if not isinstance(store, dict):
+        return False
+    selection = read_codex_selection()
+    if selection is None:
+        return False
+    signature = selection["signature"]
+    if str(store.get("codex_sync", "")) == signature:
+        return False
+    found = find_codex_choice(store, selection)
+    if found is None:
+        return False
+    store["current_provider"] = str(found[0])
+    store["current_model"] = str(found[1])
+    store["codex_sync"] = signature
+    save_store(store)
+    return True
 
 
 def slugify_provider(name):
@@ -624,6 +1021,46 @@ def parse_models_payload(text):
         if len(models) >= 1000:
             break
     return models
+
+
+def model_pick_candidates(existing_models, fetched_models):
+    """合并已配置模型与接口返回模型，返回 [候选列表, 勾选状态列表]。"""
+    existing = []
+    existing_by_id = {}
+    if isinstance(existing_models, list):
+        for model in existing_models:
+            if not isinstance(model, dict):
+                continue
+            model_id = str(model.get("id", ""))
+            if model_id == "" or model_id in existing_by_id:
+                continue
+            existing_by_id[model_id] = model
+            existing.append(model)
+    models = []
+    checked = []
+    seen = {}
+    if isinstance(fetched_models, list):
+        for item in fetched_models:
+            if not isinstance(item, dict):
+                continue
+            model_id = str(item.get("id", ""))
+            if model_id == "" or seen.get(model_id, False):
+                continue
+            seen[model_id] = True
+            if model_id in existing_by_id:
+                models.append(existing_by_id[model_id])
+                checked.append(True)
+            else:
+                models.append(item)
+                checked.append(len(existing) == 0)
+    for model in existing:
+        model_id = str(model.get("id", ""))
+        if seen.get(model_id, False):
+            continue
+        seen[model_id] = True
+        models.append(model)
+        checked.append(True)
+    return [models, checked]
 
 
 def models_url_candidates(base_url):

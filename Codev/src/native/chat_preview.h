@@ -16,6 +16,7 @@ class ChatPreview final : public aipy::ui::MarkdownPreview {
   bool canSelectLinkText(const std::string& url) const override;
   aipy::Value actions_;
   aipy::Value images_;
+  aipy::Value imageSources_;
 };
 
 }  // namespace agentclient

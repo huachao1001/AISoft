@@ -138,6 +138,7 @@ EXPECTED_ASSET_FILES = {
     "layouts/project_row.xml",
     "layouts/tree_context_menu.xml",
     "layouts/model_provider_menu.xml",
+    "layouts/model_pick_row.xml",
     "layouts/rename_dialog.xml",
     "layouts/delete_confirm.xml",
 }
@@ -668,6 +669,7 @@ def check_assets_and_contract():
 
     main_xml = read_text(os.path.join(ASSETS, "layouts", "main.xml"))
     chat_row_xml = read_text(os.path.join(ASSETS, "layouts", "chat_row.xml"))
+    model_pick_row_xml = read_text(os.path.join(ASSETS, "layouts", "model_pick_row.xml"))
     tree_row_xml = read_text(os.path.join(ASSETS, "layouts", "file_tree_row.xml"))
     # Python 逻辑已按职责拆到 src 下多个模块，静态契约检查合并扫描全部源码。
     main_py = source_text
@@ -677,6 +679,16 @@ def check_assets_and_contract():
           "CodeEditor id=\"codeEditor\"" in main_xml and
           "self.file_tree = agentui.file_tree()" in main_py,
           "会话列表/文件树/代码编辑器均使用 AiPy 原生控件")
+    check("ListView id=\"modelPickList\"" in main_xml and
+          "self.model_pick_list.row_factory = self.model_dialog.make_model_pick_row" in main_py and
+          "self.model_pick_list.on_bind = self.model_dialog.bind_model_pick_row" in main_py and
+          "self.model_pick_list.on_select = self.model_dialog.on_model_pick_select" in main_py and
+          "id=\"pickCheck\"" in model_pick_row_xml and
+          "id=\"pickName\"" in model_pick_row_xml and
+          "id=\"pickId\"" in model_pick_row_xml and
+          "_handle_model_pick_wheel" not in main_py and
+          "model_pick_scroll" not in main_py,
+          "模型勾选弹窗使用原生 ListView 与行模板，滚动条由原生列表绘制")
     check("self.file_tree.row_height = common._px(22)" in main_py and
           "self.file_tree.row_gap = 0" in main_py and
           "self.file_tree.pad_x = common._px(8)" in main_py and

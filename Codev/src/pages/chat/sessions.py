@@ -103,6 +103,7 @@ class ChatSessions:
         self.app.live_items = []
         self.app.run_status_text = ""
         self.app.run_status_detail = ""
+        self.app.chat_error_text = ""
         self.app.hover = ""
         self.app.chat_composer._clear_composer()
         self.app.chat_list.selected = -1
@@ -200,6 +201,7 @@ class ChatSessions:
         self.app.live_items = []
         self.app.run_status_text = ""
         self.app.run_status_detail = ""
+        self.app.chat_error_text = ""
         self.app.hover = ""
         self.app.chat_composer._clear_composer()
         self._load_current_messages()

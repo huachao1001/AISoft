@@ -145,6 +145,59 @@ class ChatModelPicker:
         self.app.model_popup_view.visible = False
         self.app.win.invalidate()
 
+    def _reconnect_codex_connection(self):
+        codex = None
+        project_state = None
+        try:
+            codex = self.app.codex
+            project_state = self.app.project_state
+        except Exception:
+            return
+        if codex is None or project_state is None:
+            return
+        try:
+            cwd = project_state._current_project_cwd()
+        except Exception:
+            return
+        try:
+            codex.start_connection(
+                model_store.current_choice(self.app.model_store), cwd)
+        except Exception:
+            pass
+
+    def _active_run_unfinished(self):
+        active = None
+        try:
+            active = self.app.active_run
+        except Exception:
+            active = None
+        return active is not None and not active.get("finished", False)
+
+    def _sync_codex_model_change(self):
+        """把当前模型写入 Codex config.toml，并在空闲时立即重连 app-server。"""
+        try:
+            model_store.write_codex_selection(self.app.model_store)
+        except Exception:
+            pass
+        if self._active_run_unfinished():
+            self.app.codex_reconnect_pending = True
+            return
+        self.app.codex_reconnect_pending = False
+        self._reconnect_codex_connection()
+
+    def _flush_pending_codex_reconnect(self):
+        pending = False
+        try:
+            pending = self.app.codex_reconnect_pending
+        except Exception:
+            pending = False
+        if not pending:
+            return
+        if self._active_run_unfinished():
+            return
+        self.app.codex_reconnect_pending = False
+        self._reconnect_codex_connection()
+
     def paint_model_selector_popup(self, painter):
         if not self.app.model_selector_open:
             return
@@ -196,7 +249,7 @@ class ChatModelPicker:
             models = providers[pi].get("models", [])
         p.push_clip(g["mx"], g["list_y"], g["mw"], g["top_h"] - 40)
         if len(models) == 0:
-            p.text("暂无模型，请在设置中刷新或新增", g["mx"], g["list_y"] + 24,
+            p.text("暂无模型，请在设置中获取模型列表", g["mx"], g["list_y"] + 24,
                    g["mw"], 24, 12, common.TEXT_MUTED, "center")
         i = 0
         while i < len(models) and i < max_rows:
@@ -397,4 +450,6 @@ class ChatModelPicker:
         model_store.set_current(self.app.model_store, provider.get("id", ""),
                                 model.get("id", ""))
         self.app.model_state._select_model_by_ids(provider.get("id", ""), model.get("id", ""))
+        self._sync_codex_model_change()
+        self._close_model_selector()
         self.app.win.invalidate()

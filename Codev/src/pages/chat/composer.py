@@ -1,5 +1,6 @@
 """聊天输入区绘制、输入状态与消息提交。"""
 
+import src.codex_data as codex_data
 import src.common as common
 import src.model_store as model_store
 
@@ -11,6 +12,64 @@ class ChatComposer:
     def __init__(self, app):
         self.app = app
 
+    def _run_status_text(self):
+        run = self.app.active_run
+        if run is None or run.get("finished", False):
+            return ""
+        text = str(self.app.run_status_text or "")
+        if text == "":
+            text = "正在思考…"
+        frames = ["◐", "◓", "◑", "◒"]
+        frame = 0
+        try:
+            frame = int(self.app.status_frame)
+        except Exception:
+            frame = 0
+        if frame < 0 or frame > 3:
+            frame = 0
+        return frames[frame] + "  " + text
+
+    def paint_run_status(self, p, width, height):
+        status = self._run_status_text()
+        if status == "":
+            return
+        detail = str(self.app.run_status_detail or "")
+        ix = self.app.composer_box_x
+        iw = self.app.composer_box_width
+        if iw <= 0:
+            iw = min(common.CHAT_CONTENT_MAX_WIDTH,
+                     max(200, width - self.app._content_x() - 14))
+        sy = common._input_top(height) - common.CHAT_STATUS_HEIGHT
+        x = ix + 8
+        w = max(20, iw - 16)
+        p.text(common._fit_text_px(status, 12, w), x, sy + 2, w, 17, 12,
+               common.PRIMARY, "left")
+        if detail != "":
+            p.text(common._fit_text_px(detail, 11, w), x, sy + 18, w, 14, 11,
+                   common.CHAT_HINT, "left")
+
+    def paint_error_bubble(self, p, width, height):
+        run = self.app.active_run
+        if run is not None and not run.get("finished", False):
+            return
+        text = str(self.app.chat_error_text or "").strip()
+        if text == "":
+            return
+        ix = self.app.composer_box_x
+        iw = self.app.composer_box_width
+        if iw <= 0:
+            iw = min(common.CHAT_CONTENT_MAX_WIDTH,
+                     max(200, width - self.app._content_x() - 14))
+        sy = common._input_top(height) - common.CHAT_STATUS_HEIGHT
+        x = ix + 8
+        w = max(20, iw - 16)
+        h = common.CHAT_STATUS_HEIGHT - 2
+        p.fill_round_rect(x, sy, w, h, 8, "#FDECEC")
+        p.stroke_round_rect(x, sy, w, h, 8, 1, "#F0B8B8")
+        label = "⚠ " + text
+        p.text(common._fit_text_px(label, 12, w - 20), x + 10, sy, w - 20, h, 12,
+               "#C0392B", "left")
+
     def paint_input(self, p, width, height):
         ix = self.app.composer_box_x
         iy = common._input_top(height)
@@ -18,6 +77,8 @@ class ChatComposer:
         if iw <= 0:
             iw = min(common.CHAT_CONTENT_MAX_WIDTH, max(200, width - self.app._content_x() - 14))
         ih = 152
+        self.paint_run_status(p, width, height)
+        self.paint_error_bubble(p, width, height)
 
         for i in range(6, 0, -1):
             top_off = 2
@@ -121,28 +182,37 @@ class ChatComposer:
         options = {
             "reasoning": self.app.reasoning_values[self.app.reasoning_index],
             "approval": self.app.access_policies[self.app.access_index],
-            "sandbox": self.app.access_sandboxes[self.app.access_index],
+            "reviewer": self.app.access_reviewers[self.app.access_index],
+            "permissions": self.app.access_permissions[self.app.access_index],
         }
+        self.app.chat_error_text = ""
         try:
             run = self.app.codex.start_run(cwd, msg, session_id, choice, "run",
                                        session_provider, options)
         except Exception as exc:
             message = model_store.sanitize_text(str(exc), self.app.model_store)
+            self.app.chat_error_text = "启动失败：" + common._truncate_text(
+                codex_data.collapse_text(message, 300), 200)
             self.app.show_toast("启动失败：" + common._truncate_text(message, 60))
+            self.app.win.invalidate()
             return
         if run.get("finished", False):
             message = model_store.sanitize_text(
                 str(run.get("error_text", "") or "无法启动 Codex CLI"),
                 self.app.model_store)
             self.app.codex.cleanup_run(run)
+            self.app.chat_error_text = "启动失败：" + common._truncate_text(
+                codex_data.collapse_text(message, 300), 200)
             self.app.show_toast("启动失败：" + common._truncate_text(message, 60))
+            self.app.win.invalidate()
             return
         self.app.active_run = run
         self.app.pending_text = msg
         self.app.live_items = []
         self.app.live_has_activity = False
-        self.app.run_status_text = "正在启动 Codex…"
-        self.app.run_status_detail = ""
+        self.app.run_status_text = str(
+            run.get("status_text", "") or "正在启动 Codex…")
+        self.app.run_status_detail = str(run.get("status_detail", "") or "")
         self.app.status_frame = 0
         self.app.running_session_id = session_id
         if self.app.running_session_id == "":

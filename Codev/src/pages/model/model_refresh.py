@@ -1,4 +1,4 @@
-"""模型服务页刷新模型列表流程。"""
+"""模型服务页获取模型列表流程。"""
 
 import os
 
@@ -22,7 +22,7 @@ def _curl_executable():
 
 
 class ModelRefresh:
-    """模型服务页刷新模型列表流程。"""
+    """模型服务页获取模型列表流程。"""
 
     def __init__(self, app):
         self.app = app
@@ -85,7 +85,7 @@ class ModelRefresh:
 
     def _start_model_refresh(self):
         if self.app.model_refresh_state == "running":
-            self.app.show_toast("正在刷新模型列表")
+            self.app.show_toast("正在获取模型列表")
             return
         provider = self.app.model_state._provider_at_selection()
         if provider is None:
@@ -135,18 +135,16 @@ class ModelRefresh:
                 self.app.model_refresh_output)
             if len(models) > 0:
                 pid = self.app.model_refresh_provider_id
-                count = model_store.replace_models(
-                    self.app.model_store, pid, models)
-                self.app.model_state._ensure_model_selection()
-                self.app.chat_model_picker._sync_reasoning_levels()
-                self.app.model_state._select_provider_index(
-                    model_store.find_provider(self.app.model_store, pid))
-                self.app.model_refresh_state = "ok"
-                self.app.model_refresh_message = "已刷新 " + str(count) + " 个模型"
-                self.app.show_toast(self.app.model_refresh_message)
-                self.app.win.invalidate()
-                return
-            if self.app.model_refresh_error == "":
+                if self.app.model_dialog._open_model_pick(pid, models):
+                    self.app.model_refresh_state = "ok"
+                    self.app.model_refresh_message = (
+                        "已获取 " + str(len(models)) + " 个模型")
+                    self.app.show_toast(
+                        self.app.model_refresh_message + "，请勾选要使用的模型")
+                    self.app.win.invalidate()
+                    return
+                self.app.model_refresh_error = "模型服务已不存在"
+            elif self.app.model_refresh_error == "":
                 self.app.model_refresh_error = "模型列表为空或响应无效"
         else:
             if self.app.model_refresh_error == "":
@@ -156,7 +154,7 @@ class ModelRefresh:
             self._launch_model_refresh_url()
             return
         self.app.model_refresh_state = "error"
-        self.app.model_refresh_message = "刷新失败：" + _truncate_text(
+        self.app.model_refresh_message = "获取失败：" + _truncate_text(
             self.app.model_refresh_error, 60)
         self.app.show_toast(self.app.model_refresh_message)
         self.app.win.invalidate()

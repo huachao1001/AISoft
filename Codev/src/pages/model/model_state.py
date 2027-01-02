@@ -1,7 +1,8 @@
 """模型服务页选择状态、模型标签与列表行命中。"""
 
 import src.model_store as model_store
-from src.model_geometry import MODEL_MODEL_ROW_H, MODEL_PROVIDER_ROW_H, _model_page_geometry
+from src.pages.model.model_geometry import MODEL_MODEL_ROW_H
+from src.pages.model.model_geometry import MODEL_PROVIDER_ROW_H, _model_page_geometry
 from src.ui_utils import scrolled_row_index
 
 

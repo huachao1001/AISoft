@@ -13,7 +13,7 @@ class ChatAccessPopup:
 
     def _access_popup_geometry(self, width, height):
         anchor = self.app.chat_model_picker._selector_rects(height)[1]
-        pw = 252
+        pw = 340
         if pw > width - 20:
             pw = width - 20
         row_h = 48
@@ -70,7 +70,8 @@ class ChatAccessPopup:
         p.text("访问权限", g["x"] + 14, g["y"] + 8, g["w"] - 28, 20, 11,
                common.TEXT_MUTED, "left")
         i = 0
-        while i < len(self.app.access_labels):
+        count = len(self.app.access_labels)
+        while i < count:
             row_y = g["rows_y"] + i * g["row_h"]
             selected = i == self.app.access_index
             hovered = i == self.app.access_hover
@@ -82,14 +83,23 @@ class ChatAccessPopup:
             if fill != "":
                 p.fill_round_rect(g["x"] + 6, row_y + 2, g["w"] - 12,
                                   g["row_h"] - 4, 8, fill)
+            label_color = common.TEXT_DARK
+            desc_color = common.TEXT_MUTED
+            check_color = common.PRIMARY
+            if i == count - 1:
+                label_color = "#B5472D"
+                desc_color = "#B5472D"
+                check_color = "#C4622D"
             p.text(self.app.access_labels[i], g["x"] + 18, row_y + 4,
-                   80, 20, 12, common.TEXT_DARK, "left")
+                   96, 20, 12, label_color, "left")
             if i < len(self.app.access_descriptions):
-                p.text(self.app.access_descriptions[i], g["x"] + 18,
-                       row_y + 23, g["w"] - 58, 18, 11, common.TEXT_MUTED, "left")
+                desc = common._fit_text_px(
+                    self.app.access_descriptions[i], 11, g["w"] - 58)
+                p.text(desc, g["x"] + 18, row_y + 23, g["w"] - 58, 18, 11,
+                       desc_color, "left")
             if selected:
                 p.text("✓", g["x"] + g["w"] - 38, row_y + 11, 20, 24, 13,
-                       common.PRIMARY, "center")
+                       check_color, "center")
             i = i + 1
 
     def on_access_popup_move(self, ev):
@@ -122,6 +132,27 @@ class ChatAccessPopup:
         if row < 0 or row >= len(self.app.access_labels):
             return
         self.app.access_index = row
+        self._sync_access_permissions()
         self._close_access_popup()
         self.app.show_toast("访问权限：" + self.app.access_labels[self.app.access_index])
         self.app.win.invalidate()
+
+    def _current_thread_id(self):
+        if not self.app.new_session and self.app.current_session is not None:
+            return str(self.app.current_session.get("id", ""))
+        return ""
+
+    def _sync_access_permissions(self):
+        """切换权限后通过 thread/settings/update 同步到 Codex 当前线程。"""
+        thread_id = self._current_thread_id()
+        if thread_id == "" or self.app.codex is None:
+            return
+        active = self.app.active_run
+        if active is not None and not active.get("finished", False):
+            return
+        options = {
+            "approval": self.app.access_policies[self.app.access_index],
+            "reviewer": self.app.access_reviewers[self.app.access_index],
+            "permissions": self.app.access_permissions[self.app.access_index],
+        }
+        self.app.codex.update_thread_permissions(thread_id, options)

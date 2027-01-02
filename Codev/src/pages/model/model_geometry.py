@@ -6,6 +6,8 @@ MODEL_PROVIDER_ROW_H = 64
 
 MODEL_MODEL_ROW_H = 48
 
+MODEL_PICK_ROW_H = 38
+
 def _model_page_geometry(width, height, area_x=60):
     right = width - 4
     x = area_x
@@ -22,7 +24,6 @@ def _model_page_geometry(width, height, area_x=60):
     m_x = p_x + col_w + gap
     label_y = 94
     add_y = 116
-    tools_y = 150
     list_y = 180
     col_y = 84
     status_y = height - 30
@@ -35,16 +36,8 @@ def _model_page_geometry(width, height, area_x=60):
          "w": col_w, "h": 32},
     ]
     model_buttons = [
-        {"key": "model_add", "text": "+ 模型", "x": m_x, "y": add_y,
-         "w": 60, "h": 26},
-        {"key": "model_edit", "text": "编辑", "x": m_x + 66, "y": add_y,
-         "w": 50, "h": 26},
-        {"key": "model_delete", "text": "删除", "x": m_x + 122, "y": add_y,
-         "w": 50, "h": 26},
-        {"key": "model_current", "text": "设为当前", "x": m_x, "y": tools_y,
-         "w": 70, "h": 26},
-        {"key": "model_test", "text": "测试连接", "x": m_x + 76, "y": tools_y,
-         "w": 80, "h": 26},
+        {"key": "model_fetch", "text": "获取模型列表", "x": m_x, "y": add_y,
+         "w": col_w, "h": 32},
     ]
     return {
         "x": x,
@@ -122,4 +115,71 @@ def _model_modal_geometry(width, height, kind, area_x=60):
         "key_eye_y": key_eye_y,
         "key_eye_w": key_eye_w,
         "key_eye_h": key_eye_h,
+    }
+
+
+def _model_pick_geometry(width, height, area_x=60):
+    right = width - 4
+    area_w = right - area_x
+    if area_w < 280:
+        area_w = 280
+    card_w = 560
+    if card_w > area_w - 36:
+        card_w = area_w - 36
+    if card_w < 260:
+        card_w = 260
+    area_top = 80
+    area_bottom = height - 4
+    avail_h = area_bottom - area_top
+    card_h = 520
+    if card_h > avail_h - 32:
+        card_h = avail_h - 32
+    if card_h < 300:
+        card_h = 300
+    card_x = area_x + (area_w - card_w) // 2
+    card_y = area_top + (avail_h - card_h) // 2
+    if card_y < 88:
+        card_y = 88
+    if card_y + card_h > height - 6:
+        card_h = height - 6 - card_y
+    if card_h < 240:
+        card_h = 240
+    controls_x = card_x + 24
+    controls_y = card_y + 78
+    controls_h = 26
+    list_x = card_x + 16
+    list_y = card_y + 112
+    list_w = card_w - 32
+    footer_y = card_y + card_h - 64
+    list_h = footer_y - 10 - list_y
+    if list_h < 80:
+        list_h = 80
+    button_y = footer_y + 14
+    button_w = 88
+    button_h = 34
+    confirm_x = card_x + card_w - 24 - button_w
+    cancel_x = confirm_x - 10 - button_w
+    return {
+        "area_x": area_x,
+        "area_top": area_top,
+        "area_w": area_w,
+        "area_h": area_bottom - area_top,
+        "card_x": card_x,
+        "card_y": card_y,
+        "card_w": card_w,
+        "card_h": card_h,
+        "controls_x": controls_x,
+        "controls_y": controls_y,
+        "controls_w": 72,
+        "controls_h": controls_h,
+        "list_x": list_x,
+        "list_y": list_y,
+        "list_w": list_w,
+        "list_h": list_h,
+        "footer_y": footer_y,
+        "button_y": button_y,
+        "button_w": button_w,
+        "button_h": button_h,
+        "cancel_x": cancel_x,
+        "confirm_x": confirm_x,
     }

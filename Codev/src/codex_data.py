@@ -16,6 +16,10 @@ import fs
 import process
 
 
+CODEX_RETRY_LIMIT = 3
+CODEX_RETRY_TIMEOUT = 45.0
+
+
 SKIP_DIRS = {
     ".git": True,
     "node_modules": True,
@@ -733,12 +737,36 @@ def parse_session_messages(text):
     return _parse_session_rows(parse_jsonl(text))
 
 
+def _map_timeline_index(timeline, old_steps, keep_kinds):
+    # 清理包装命令后，步骤下标会前移；时间线里的助手正文必须跟着重定位，
+    # 否则会插到错误的活动分组或越过文档末尾。
+    if not timeline:
+        return
+    mapping = []
+    count = 0
+    for previous in old_steps:
+        mapping.append(count)
+        if previous["kind"] in keep_kinds:
+            count += 1
+    mapping.append(count)
+    limit = len(mapping) - 1
+    for entry in timeline:
+        index = entry[0]
+        if index < 0:
+            index = 0
+        elif index > limit:
+            index = limit
+        entry[0] = mapping[index]
+
+
 def _parse_session_rows(rows):
     messages = []
     activity = None
+    activity_message = None
     last_answer = ""
     structured = False
     started_at = None
+    keep_kinds = ["progress", "summary", "choice", "compact"]
     for obj in rows:
         payload = obj.get("payload", None)
         if not isinstance(payload, dict):
@@ -747,6 +775,7 @@ def _parse_session_rows(rows):
             event = payload.get("type", "")
             if event == "task_started":
                 activity = None
+                activity_message = None
                 last_answer = ""
                 started_at = payload.get("started_at", None)
             elif event == "item_completed" and activity is not None:
@@ -760,26 +789,39 @@ def _parse_session_rows(rows):
                         continue
                     # 同一操作还可能有一条外层 exec 记录，不能重复计算。旧会话仍用原记录。
                     if not structured:
+                        old_steps = activity["steps"]
                         kept = []
-                        for previous in activity["steps"]:
-                            if previous["kind"] in ["progress", "summary", "choice", "compact"]:
+                        for previous in old_steps:
+                            if previous["kind"] in keep_kinds:
                                 kept.append(previous)
                         activity["steps"] = kept
+                        if activity_message is not None:
+                            _map_timeline_index(activity_message.get("timeline", None),
+                                                old_steps, keep_kinds)
                         structured = True
                     activity["steps"].append(step)
             elif event in ["task_complete", "turn_aborted"]:
                 if activity is not None:
                     activity["duration_ms"] = _duration_ms(payload, started_at)
                 activity = None
+                activity_message = None
                 started_at = None
                 last_answer = ""
             continue
         if obj.get("type", "") == "compacted":
-            # 部分会话把压缩摘要先记为 final_answer，再原文附在 compacted 的末尾。
-            # 只移除同一回合紧邻的重复摘要，不能按标题猜测哪些是用户可见的回复。
+            # 部分会话把压缩摘要先记为 assistant 消息（可能是 final_answer，也可能
+            # phase 为空），再原文附在 compacted 的末尾。只移除当前回合紧邻的
+            # 重复摘要，不能按标题猜测，也不能动已完成回合里的独立回复。
             summary = payload.get("message", "")
-            if last_answer and isinstance(summary, str) and summary.strip().endswith("\n" + last_answer):
-                messages.pop()
+            if (activity is not None and last_answer and isinstance(summary, str) and
+                    summary.strip().endswith("\n" + last_answer)):
+                removed = messages.pop()
+                if activity_message is not None:
+                    timeline = activity_message.get("timeline", None)
+                    if timeline and len(timeline) > 0:
+                        last_entry = timeline[len(timeline) - 1]
+                        if str(last_entry[1].get("text", "")) == str(removed.get("text", "")):
+                            timeline.pop()
             last_answer = ""
             if activity is None:
                 continue
@@ -811,11 +853,20 @@ def _parse_session_rows(rows):
                 message["images"] = images
             structured = False
             activity = {"steps": []}
+            activity_message = message
             message["activity"] = activity
         elif payload.get("phase", "") == "commentary" and activity is not None:
             activity["steps"].append({"kind": "progress", "text": message["text"]})
             continue
-        elif payload.get("phase") == "final_answer":
+        else:
+            # 回合内助手正文按当前步骤位置记入时间线，渲染时与压缩标签、命令组
+            # 交错还原真实顺序；同时保留为独立消息供列表等既有调用方读取。
+            if activity is not None and activity_message is not None:
+                if "timeline" not in activity_message:
+                    activity_message["timeline"] = []
+                activity_message["timeline"].append(
+                    [len(activity["steps"]), {"role": "assistant", "text": body}])
+                message["in_activity"] = True
             last_answer = body
         messages.append(message)
     return messages
@@ -1208,8 +1259,89 @@ def _toml_string(value):
     return json.dumps(str(value))
 
 
+def _url_host(base_url):
+    text = str(base_url or "").strip()
+    if text == "":
+        return ""
+    pos = text.find("://")
+    if pos >= 0:
+        text = text[pos + 3:]
+    for sep in ("/", "?", "#"):
+        cut = text.find(sep)
+        if cut >= 0:
+            text = text[:cut]
+    text = text.split("@")[-1]
+    if text.startswith("["):
+        end = text.find("]")
+        if end > 0:
+            text = text[1:end]
+    else:
+        colon = text.find(":")
+        if colon >= 0:
+            text = text[:colon]
+    return text.strip().lower()
+
+
+def _codex_process_env(codex_home, base_url):
+    """为 app-server 子进程设置环境；让模型服务域名绕过本机系统代理。
+
+    Windows 系统代理有时会把自定义模型服务域名转发到不可用/不兼容的代理，
+    Codex 随后只返回 responseStreamDisconnected 并无限重试。把服务商域名
+    追加进 NO_PROXY，保留现有其它绕过项，避免影响其他网络请求。
+    """
+    env = {"CODEX_HOME": codex_home}
+    host = _url_host(base_url)
+    if host == "":
+        return env
+    existing = str(os.getenv("NO_PROXY", "") or "")
+    if existing == "":
+        existing = str(os.getenv("no_proxy", "") or "")
+    parts = []
+    for part in existing.split(","):
+        item = part.strip()
+        if item != "":
+            parts.append(item)
+    if "*" not in parts and host not in parts:
+        parts.append(host)
+    if len(parts) > 0:
+        env["NO_PROXY"] = ",".join(parts)
+    return env
+
+
+def _is_codex_config_warning(message):
+    """Codex 本机配置/模型元数据诊断不应作为聊天完成提示弹出。"""
+    text = str(message or "").strip().lower()
+    if text == "":
+        return False
+    if "unrecognized configuration setting" in text:
+        return True
+    if "config.toml" in text and "is ignored" in text:
+        return True
+    if "model metadata for" in text and "defaulting to fallback metadata" in text:
+        return True
+    return False
+
+
+def _notification_error_text(err, params):
+    msg = ""
+    if isinstance(err, dict):
+        msg = str(err.get("message", "")).strip()
+    elif err is not None:
+        msg = str(err).strip()
+    details = ""
+    if isinstance(params, dict):
+        raw = params.get("additionalDetails", None)
+        if raw is not None:
+            details = str(raw).strip()
+    if msg == "":
+        return details
+    if details != "" and details != msg and details not in msg:
+        return msg + "（" + details + "）"
+    return msg
+
+
 def _config_overrides(provider_id, provider, model):
-    """生成 app-server 的 -c 覆盖参数，避免改本机 config.toml 或写临时 profile。"""
+    """生成 app-server 的 -c 覆盖参数，确保本次运行使用指定模型/Provider。"""
     pid = str(provider_id)
     if pid == "":
         pid = str(provider.get("id", ""))
@@ -1506,6 +1638,57 @@ class CodexClient:
                 model = candidate_model
         return provider, model
 
+    def _permission_params(self, options):
+        approval = "on-request"
+        reviewer = "auto_review"
+        profile = ":workspace"
+        if isinstance(options, dict):
+            policy = str(options.get("approval", "") or "")
+            if policy != "":
+                approval = policy
+            who = str(options.get("reviewer", "") or "")
+            if who != "":
+                reviewer = who
+            permissions = str(options.get("permissions", "") or "")
+            if permissions != "":
+                profile = permissions
+            else:
+                sandbox = str(options.get("sandbox", "") or "")
+                if sandbox == "workspace-write":
+                    profile = ":workspace"
+                elif sandbox == "danger-full-access":
+                    profile = ":danger-full-access"
+                elif sandbox == "read-only":
+                    profile = ":read-only"
+        return approval, reviewer, profile
+
+    def update_thread_permissions(self, thread_id, options):
+        """通过 app-server thread/settings/update 同步当前线程的权限设置。"""
+        if self.shutting_down:
+            return False
+        if thread_id is None or str(thread_id) == "":
+            return False
+        conn = self.conn
+        if conn is None or conn.get("state", "") != "ready":
+            return False
+        run = conn.get("run", None)
+        if run is not None and not run.get("finished", False):
+            return False
+        approval, reviewer, profile = self._permission_params(options)
+        params = {
+            "threadId": str(thread_id),
+            "approvalPolicy": approval,
+            "approvalsReviewer": reviewer,
+            "permissions": profile,
+        }
+        self._write_message(conn.get("proc", None), {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "thread/settings/update",
+            "params": params,
+        })
+        return True
+
     def start_connection(self, model_choice, cwd):
         """启动（或复用）常驻 app-server 连接；应用启动时调用一次。"""
         if self.shutting_down:
@@ -1517,18 +1700,21 @@ class CodexClient:
         if provider is not None:
             provider_id = str(provider.get("id", ""))
         overrides = []
+        base_url = ""
         if provider is not None and model is not None and provider_id != "":
             overrides = _config_overrides(provider_id, provider, model)
+        if provider is not None:
+            base_url = str(provider.get("base_url", ""))
         args = overrides + ["app-server", "--stdio"]
-        return self._ensure_connection(args, cwd)
+        return self._ensure_connection(args, cwd, base_url)
 
-    def _spawn_connection(self, args, cwd):
+    def _spawn_connection(self, args, cwd, base_url=""):
         self.last_connection_error = ""
         proc = None
         try:
             proc = process.open(
                 "codex", args, cwd,
-                {"CODEX_HOME": self.codex_home},
+                _codex_process_env(self.codex_home, base_url),
                 self._on_process_event)
         except Exception as exc:
             self.last_connection_error = str(exc)
@@ -1585,7 +1771,7 @@ class CodexClient:
         if self.conn is conn:
             self.conn = None
 
-    def _ensure_connection(self, args, cwd):
+    def _ensure_connection(self, args, cwd, base_url=""):
         conn = self.conn
         if conn is not None:
             same = (conn.get("args", []) == args and
@@ -1603,7 +1789,7 @@ class CodexClient:
                 return conn
             self._close_connection(conn)
             self.conn = None
-        conn = self._spawn_connection(args, cwd)
+        conn = self._spawn_connection(args, cwd, base_url)
         if conn is not None:
             self.conn = conn
         return conn
@@ -1612,7 +1798,8 @@ class CodexClient:
         try:
             proc = process.open(
                 "codex", run.get("args", []), run.get("cwd", ""),
-                {"CODEX_HOME": self.codex_home},
+                _codex_process_env(self.codex_home,
+                                   str(run.get("provider_base_url", ""))),
                 self._on_process_event)
         except Exception as exc:
             proc = None
@@ -1640,7 +1827,9 @@ class CodexClient:
         return run
 
     def _start_persistent_run(self, run):
-        conn = self._ensure_connection(run.get("args", []), run.get("cwd", ""))
+        conn = self._ensure_connection(
+            run.get("args", []), run.get("cwd", ""),
+            str(run.get("provider_base_url", "")))
         if conn is None:
             run["finished"] = True
             run["exit_code"] = -127
@@ -1655,6 +1844,9 @@ class CodexClient:
         conn["run"] = run
         if conn.get("state", "") == "ready":
             conn["pending_run"] = None
+            # 复用已就绪的常驻连接时不需要重新启动进程。
+            run["status"] = "thinking"
+            run["status_text"] = "正在思考…"
             self._begin_thread(run)
         else:
             conn["pending_run"] = run
@@ -1714,6 +1906,9 @@ class CodexClient:
         model_id = ""
         if model is not None:
             model_id = str(model.get("id", ""))
+        provider_base_url = ""
+        if provider is not None:
+            provider_base_url = str(provider.get("base_url", ""))
         run = {
             "id": run_id,
             "kind": kind,
@@ -1722,6 +1917,7 @@ class CodexClient:
             "session_provider": str(session_provider or ""),
             "provider_id": provider_id,
             "model_id": model_id,
+            "provider_base_url": provider_base_url,
             "dir": run_dir,
             "codex_home": self.codex_home,
             "args": [],
@@ -1751,6 +1947,8 @@ class CodexClient:
             "cancel_started": 0,
             "exit_code": None,
             "error_text": "",
+            "retry_events": 0,
+            "retry_started": 0.0,
             "started": time.time(),
             "pid": 0,
             "proc": None,
@@ -1761,16 +1959,9 @@ class CodexClient:
         if provider is not None and model is not None and provider_id != "":
             overrides = _config_overrides(provider_id, provider, model)
         reasoning = ""
-        approval = "on-request"
-        sandbox = "workspace-write"
         if isinstance(options, dict):
             reasoning = str(options.get("reasoning", "") or "")
-            policy = str(options.get("approval", "") or "")
-            if policy != "":
-                approval = policy
-            box = str(options.get("sandbox", "") or "")
-            if box != "":
-                sandbox = box
+        approval, reviewer, profile = self._permission_params(options)
         if reasoning != "" and reasoning != "default":
             overrides = overrides + ["-c", "model_reasoning_effort=" + json.dumps(reasoning)]
         cli_args = overrides + ["app-server", "--stdio"]
@@ -1779,8 +1970,8 @@ class CodexClient:
         thread_params = {
             "cwd": cwd,
             "approvalPolicy": approval,
-            "approvalsReviewer": "auto_review",
-            "sandbox": sandbox,
+            "approvalsReviewer": reviewer,
+            "permissions": profile,
         }
         if provider is not None and model is not None and provider_id != "":
             if model_id != "":
@@ -1800,6 +1991,9 @@ class CodexClient:
             "threadId": "",
             "cwd": cwd,
             "input": [{"type": "text", "text": prompt}],
+            "approvalPolicy": approval,
+            "approvalsReviewer": reviewer,
+            "permissions": profile,
         }
         run["turn_params"] = turn_params
 
@@ -2008,7 +2202,7 @@ class CodexClient:
 
     def _append_warning(self, run, message):
         msg = str(message).strip()
-        if msg == "":
+        if msg == "" or _is_codex_config_warning(msg):
             return
         warnings = run.get("warnings", [])
         if len(warnings) >= 30:
@@ -2146,6 +2340,11 @@ class CodexClient:
     def _apply_notification(self, run, method, params):
         if not isinstance(params, dict):
             params = {}
+        if (method == "turn/started" or method == "turn/completed" or
+                method == "item/started" or method == "item/completed" or
+                method == "item/agentMessage/delta"):
+            run["retry_events"] = 0
+            run["retry_started"] = 0.0
         if method == "thread/started":
             thread = params.get("thread", None)
             if isinstance(thread, dict):
@@ -2206,19 +2405,34 @@ class CodexClient:
         elif method == "item/autoApprovalReview/completed":
             self._refresh_run_status(run)
         elif method == "error":
-            err = params.get("error", None)
-            msg = ""
-            if isinstance(err, dict):
-                msg = str(err.get("message", ""))
-            elif err is not None:
-                msg = str(err)
+            msg = _notification_error_text(params.get("error", None), params)
             will_retry = params.get("willRetry", False)
             if msg != "":
                 if will_retry:
                     self._append_warning(run, msg)
-                    run["status"] = "retrying"
-                    run["status_text"] = "连接异常，正在重试…"
-                    run["status_detail"] = ""
+                    retry_events = int(run.get("retry_events", 0)) + 1
+                    run["retry_events"] = retry_events
+                    if float(run.get("retry_started", 0.0)) <= 0.0:
+                        run["retry_started"] = time.time()
+                    elapsed = time.time() - float(
+                        run.get("retry_started", 0.0))
+                    if (retry_events >= CODEX_RETRY_LIMIT or
+                            elapsed >= CODEX_RETRY_TIMEOUT):
+                        run["error_text"] = msg
+                        run["status"] = "failed"
+                        run["status_text"] = "执行失败"
+                        run["status_detail"] = ""
+                        if run.get("persistent", False):
+                            self._finish_persistent_run(run, -2)
+                            conn = run.get("conn", None)
+                            if conn is not None:
+                                self._close_connection(conn)
+                        else:
+                            self._close_process(run)
+                    else:
+                        run["status"] = "retrying"
+                        run["status_text"] = "连接异常，正在重试…"
+                        run["status_detail"] = ""
                 else:
                     run["error_text"] = msg
                     run["status"] = "failed"
@@ -2228,6 +2442,9 @@ class CodexClient:
                         self._finish_persistent_run(run, -2)
                     else:
                         self._close_process(run)
+        elif method == "configWarning":
+            # 仅属于本机 Codex 配置诊断，不进入运行警告或完成 toast。
+            return
         elif method == "warning":
             msg = str(params.get("message", ""))
             if msg != "":

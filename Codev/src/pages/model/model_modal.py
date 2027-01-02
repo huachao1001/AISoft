@@ -1,8 +1,11 @@
 """模型服务页新增/编辑/删除弹窗与输入框同步。"""
 
+import ui
+
 import src.common as common
 import src.model_store as model_store
-from src.model_geometry import _model_modal_geometry
+from src.pages.model.model_geometry import MODEL_PICK_ROW_H
+from src.pages.model.model_geometry import _model_modal_geometry, _model_pick_geometry
 from src.ui_utils import paint_input_box, paint_popup_surface
 
 
@@ -51,6 +54,9 @@ class ModelModal:
 
     def _paint_model_modal(self, p, width, height):
         kind = self.app.model_modal
+        if kind == "pick_models":
+            self._paint_model_pick(p, width, height)
+            return
         mg = _model_modal_geometry(width, height, kind, self.app._model_area_x())
         p.fill_rect(mg["area_x"], mg["area_top"], mg["area_w"],
                     mg["area_h"], "#4D0F172A")
@@ -153,7 +159,256 @@ class ModelModal:
             p, confirm_button, "mbtn_modal_confirm", not mg["confirm"],
             mg["confirm"])
 
+    def _paint_model_pick(self, p, width, height):
+        g = _model_pick_geometry(width, height, self.app._model_area_x())
+        p.fill_rect(g["area_x"], g["area_top"], g["area_w"],
+                    g["area_h"], "#4D0F172A")
+        surface = {
+            "x": g["card_x"], "y": g["card_y"],
+            "w": g["card_w"], "h": g["card_h"],
+        }
+        paint_popup_surface(p, surface, 16)
+        models = self.app.model_pick_models
+        checked = self.app.model_pick_checked
+        selected_count = 0
+        for flag in checked:
+            if flag:
+                selected_count = selected_count + 1
+        provider_label = ""
+        pid = self.app.model_pick_provider_id
+        pi = model_store.find_provider(self.app.model_store, pid)
+        if pi >= 0:
+            providers = self.app.model_store.get("providers", [])
+            provider_label = str(providers[pi].get(
+                "name", providers[pi].get("id", "")))
+        p.text("选择模型", g["card_x"] + 24, g["card_y"] + 17,
+               g["card_w"] - 160, 26, 16, common.TEXT_DARK, "left")
+        count_label = "已选 " + str(selected_count) + " / " + str(len(models))
+        p.text(common._fit_text_px(count_label, 11, 120),
+               g["card_x"] + g["card_w"] - 24 - 120, g["card_y"] + 20,
+               120, 20, 11, "#6B7280", "right")
+        subtitle = provider_label + " · 共 " + str(len(models)) + " 个模型"
+        p.text(common._fit_text_px(subtitle, 11, g["card_w"] - 48),
+               g["card_x"] + 24, g["card_y"] + 45, g["card_w"] - 48, 18,
+               11, "#8C93A0", "left")
+        p.fill_rect(g["card_x"] + 24, g["card_y"] + 68,
+                    g["card_w"] - 48, 1, "#EEF0F4")
+        all_checked = (len(models) > 0 and
+                       selected_count == len(models))
+        all_button = {
+            "key": "pick_all",
+            "text": "取消全选" if all_checked else "全选",
+            "x": g["controls_x"], "y": g["controls_y"],
+            "w": g["controls_w"], "h": g["controls_h"],
+        }
+        self.app.model_paint._paint_model_button(
+            p, all_button, "mbtn_pick_all", False, False)
+        p.text("点击模型可勾选或取消勾选",
+               g["controls_x"] + g["controls_w"] + 12, g["controls_y"] + 4,
+               g["card_w"] - 140, 18, 11, "#9298A3", "left")
+
+        if len(models) == 0:
+            p.text("暂无可选模型", g["list_x"], g["list_y"] + 24,
+                   g["list_w"], 20, 12, "#9298A3", "center")
+
+        p.fill_rect(g["card_x"] + 24, g["footer_y"],
+                    g["card_w"] - 48, 1, "#EEF0F4")
+        info_w = g["cancel_x"] - g["card_x"] - 36
+        if self.app.model_modal_error != "":
+            p.text(common._truncate_text(self.app.model_modal_error, 40),
+                   g["card_x"] + 24, g["button_y"] + 8, info_w, 18,
+                   11, "#B42318", "left")
+        else:
+            p.text("已选 " + str(selected_count) + " 个模型",
+                   g["card_x"] + 24, g["button_y"] + 8, info_w, 18,
+                   11, "#8C93A0", "left")
+        cancel_button = {
+            "key": "modal_cancel", "text": "取消",
+            "x": g["cancel_x"], "y": g["button_y"],
+            "w": g["button_w"], "h": g["button_h"],
+        }
+        confirm_button = {
+            "key": "modal_confirm", "text": "确认使用",
+            "x": g["confirm_x"], "y": g["button_y"],
+            "w": g["button_w"], "h": g["button_h"],
+        }
+        self.app.model_paint._paint_model_button(
+            p, cancel_button, "mbtn_modal_cancel", False, False)
+        self.app.model_paint._paint_model_button(
+            p, confirm_button, "mbtn_modal_confirm", True, False)
+
+    def _model_pick_target_at(self, x, y, width, height):
+        g = _model_pick_geometry(width, height, self.app._model_area_x())
+        if common._in_rect(x, y, g["cancel_x"], g["button_y"],
+                           g["button_w"], g["button_h"]):
+            return "modal_cancel"
+        if common._in_rect(x, y, g["confirm_x"], g["button_y"],
+                           g["button_w"], g["button_h"]):
+            return "modal_confirm"
+        if common._in_rect(x, y, g["controls_x"], g["controls_y"],
+                           g["controls_w"], g["controls_h"]):
+            return "pick_all"
+        return ""
+
+    def make_model_pick_row(self, index):
+        return ui.load("layouts/model_pick_row")
+
+    def model_pick_count(self):
+        return len(self.app.model_pick_models)
+
+    def model_pick_item(self, index):
+        models = self.app.model_pick_models
+        if index < 0 or index >= len(models):
+            return ""
+        return str(models[index].get("id", ""))
+
+    def bind_model_pick_row(self, view, index, item):
+        models = self.app.model_pick_models
+        checked = self.app.model_pick_checked
+        if index < 0 or index >= len(models):
+            return
+        model = models[index]
+        is_checked = index < len(checked) and bool(checked[index])
+        check = view.find("pickCheck")
+        if check is not None:
+            if is_checked:
+                check.text = "✓"
+                check.background = common.PRIMARY
+                check.border_color = common.PRIMARY
+            else:
+                check.text = ""
+                check.background = "#FFFFFF"
+                check.border_color = "#C5CCD8"
+        name = str(model.get("name", model.get("id", "")))
+        mid = str(model.get("id", ""))
+        text_w = 440
+        width = int(self.app.model_pick_list.width)
+        if width > 120:
+            text_w = width - common._px(56)
+        if text_w < 80:
+            text_w = 80
+        title = view.find("pickName")
+        if title is not None:
+            title.text = name
+            title.width = text_w
+            if name == mid:
+                title.y = 9
+                title.height = 20
+            else:
+                title.y = 3
+                title.height = 17
+        sub = view.find("pickId")
+        if sub is not None:
+            if name == mid:
+                sub.visible = False
+            else:
+                sub.visible = True
+                sub.text = mid
+                sub.width = text_w
+
+    def on_model_pick_select(self, index):
+        if self.app.model_modal != "pick_models":
+            return
+        if index is None or index < 0:
+            return
+        self._toggle_model_pick_index(index)
+
+    def _open_model_pick(self, provider_id, fetched_models):
+        index = model_store.find_provider(self.app.model_store, provider_id)
+        if index < 0:
+            return False
+        providers = self.app.model_store.get("providers", [])
+        provider = providers[index]
+        candidates = model_store.model_pick_candidates(
+            provider.get("models", []), fetched_models)
+        models = candidates[0]
+        checked = candidates[1]
+        if len(models) == 0:
+            return False
+        self.app.model_modal = "pick_models"
+        self.app.model_modal_action = "pick"
+        self.app.model_modal_error = ""
+        self.app.model_edit_provider_id = ""
+        self.app.model_edit_model_id = ""
+        self.app.model_pick_provider_id = provider_id
+        self.app.model_pick_models = models
+        self.app.model_pick_checked = checked
+        self.app.model_key_input.password = True
+        for control in self.app.model_inputs:
+            control.visible = False
+        size = self.app.design_client_size()
+        self._sync_model_inputs(size[0], size[1])
+        list_view = self.app.model_pick_list
+        list_view.selected = -1
+        list_view.scroll = 0
+        list_view.notify()
+        self.app.win.layout()
+        self.app.win.invalidate()
+        return True
+
+    def _toggle_model_pick_index(self, index):
+        checked = self.app.model_pick_checked
+        if index < 0 or index >= len(checked):
+            return
+        checked[index] = not bool(checked[index])
+        self.app.model_modal_error = ""
+        list_view = self.app.model_pick_list
+        list_view.selected = -1
+        list_view.notify()
+        self.app.win.invalidate()
+
+    def _toggle_model_pick_all(self):
+        checked = self.app.model_pick_checked
+        all_checked = len(checked) > 0
+        for flag in checked:
+            if not flag:
+                all_checked = False
+                break
+        target = not all_checked
+        i = 0
+        while i < len(checked):
+            checked[i] = target
+            i = i + 1
+        self.app.model_modal_error = ""
+        list_view = self.app.model_pick_list
+        list_view.selected = -1
+        list_view.notify()
+        self.app.win.invalidate()
+
+    def _confirm_model_pick(self):
+        models = self.app.model_pick_models
+        checked = self.app.model_pick_checked
+        selected = []
+        i = 0
+        while i < len(models):
+            if i < len(checked) and checked[i]:
+                selected.append(models[i])
+            i = i + 1
+        if len(selected) == 0:
+            self.app.model_modal_error = "请至少选择一个模型"
+            self.app.win.invalidate()
+            return
+        pid = self.app.model_pick_provider_id
+        if model_store.find_provider(self.app.model_store, pid) < 0:
+            self.app.model_modal_error = "模型服务已不存在"
+            self.app.win.invalidate()
+            return
+        count = model_store.replace_models(
+            self.app.model_store, pid, selected)
+        self._close_model_modal()
+        self.app.model_state._ensure_model_selection()
+        self.app.chat_model_picker._sync_reasoning_levels()
+        self.app.model_state._select_provider_index(
+            model_store.find_provider(self.app.model_store, pid))
+        self.app.chat_model_picker._sync_codex_model_change()
+        self.app.model_refresh_state = "ok"
+        self.app.model_refresh_message = "已选择 " + str(count) + " 个模型"
+        self.app.show_toast(self.app.model_refresh_message)
+        self.app.win.invalidate()
+
     def _model_modal_button_at(self, x, y, width, height):
+        if self.app.model_modal == "pick_models":
+            return self._model_pick_target_at(x, y, width, height)
         mg = _model_modal_geometry(width, height, self.app.model_modal, self.app._model_area_x())
         if common._in_rect(x, y, mg["cancel_x"], mg["button_y"], mg["button_w"],
                     mg["button_h"]):
@@ -167,9 +422,26 @@ class ModelModal:
             return "modal_key_eye"
         return ""
 
+    def _sync_model_pick_list(self, width, height):
+        list_view = self.app.model_pick_list
+        list_view.row_height = common._px(MODEL_PICK_ROW_H)
+        list_view.row_gap = 0
+        list_view.pad_x = 0
+        if (self.app.nav_mode != "model" or
+                self.app.model_modal != "pick_models"):
+            list_view.visible = False
+            return
+        g = _model_pick_geometry(width, height, self.app._model_area_x())
+        list_view.x = common._px(g["list_x"])
+        list_view.y = common._px(g["list_y"])
+        list_view.width = common._px(g["list_w"])
+        list_view.height = common._px(g["list_h"])
+        list_view.visible = True
+
     def _sync_model_inputs(self, width, height):
         for control in self.app.model_inputs:
             control.visible = False
+        self._sync_model_pick_list(width, height)
         if self.app.nav_mode != "model":
             return
         if self.app.model_modal != "provider" and self.app.model_modal != "model":
@@ -242,10 +514,18 @@ class ModelModal:
         self.app.model_modal_error = ""
         self.app.model_edit_provider_id = ""
         self.app.model_edit_model_id = ""
+        self.app.model_pick_provider_id = ""
+        self.app.model_pick_models = []
+        self.app.model_pick_checked = []
         self.app.model_key_input.password = True
         self.app.model_key_input.text = ""
         for control in self.app.model_inputs:
             control.visible = False
+        list_view = self.app.model_pick_list
+        list_view.selected = -1
+        list_view.scroll = 0
+        list_view.visible = False
+        list_view.notify()
         self.app.win.invalidate()
 
     def _save_model_modal(self):
@@ -283,9 +563,10 @@ class ModelModal:
             self._close_model_modal()
             self.app.model_state._select_provider_index(
                 model_store.find_provider(self.app.model_store, pid))
+            self.app.chat_model_picker._sync_codex_model_change()
             self.app.model_refresh_state = ""
             self.app.model_refresh_message = ""
-            self.app.show_toast("模型服务已保存，可点击刷新模型")
+            self.app.show_toast("模型服务已保存，可点击获取模型列表")
             return
         if kind == "model":
             provider = self.app.model_state._provider_at_selection()
@@ -318,6 +599,7 @@ class ModelModal:
                                          model_id, model_name, 200000, 32000)
             self._close_model_modal()
             self.app.model_state._select_model_by_ids(provider_id, model_id)
+            self.app.chat_model_picker._sync_codex_model_change()
             self.app.show_toast("模型已保存")
 
     def _delete_model_entity(self):
@@ -329,6 +611,7 @@ class ModelModal:
                 model_store.delete_provider(self.app.model_store, pid)
                 self.app.model_state._ensure_model_selection()
                 self.app.chat_model_picker._sync_reasoning_levels()
+                self.app.chat_model_picker._sync_codex_model_change()
                 self.app.show_toast("Provider 已删除")
         elif kind == "confirm_model":
             provider = self.app.model_state._provider_at_selection()
@@ -338,6 +621,7 @@ class ModelModal:
                                          model.get("id", ""))
                 self.app.model_state._ensure_model_selection()
                 self.app.chat_model_picker._sync_reasoning_levels()
+                self.app.chat_model_picker._sync_codex_model_change()
                 self.app.show_toast("模型已删除")
         self._close_model_modal()
 

@@ -2,7 +2,6 @@
 
 import os
 
-import agentui
 import fs
 import ui
 
@@ -43,50 +42,15 @@ def _group_type(kind):
         return "operation"
     return kind
 
-def _measure_text(text, size, dpi):
-    try:
-        pixel = int(size * dpi / 96)
-        if pixel < 1:
-            pixel = 1
-        width = agentui.measure_text(text, pixel, False, False, False)
-        if dpi != 96:
-            return width * 96.0 / dpi
-        return width
-    except Exception:
-        return common._text_width(text, size)
-
-def _px_design(value, dpi):
-    return int(value * dpi / 96) * 96.0 / dpi
-
-def _entry_available(width, reserve, dpi):
-    # entry 块左右各 7px 内边距，图标 14px，图标后两个空格。
-    available = (width - 2 * _px_design(7, dpi) - _px_design(14, dpi) -
-                 _measure_text("  ", 13, dpi) - reserve)
-    return max(1, available)
-
-def _fit_text(text, limit, dpi):
+def _clip_entry_text(text):
+    # 单行省略由原生预览按当前宽度完成，Python 侧不再按窗口宽度裁剪，
+    # 这样尺寸变化不会重建整篇文档。只保留一个足够大的安全上限。
     if len(text) > 2000:
-        text = text[:2000]
-    if _measure_text(text, 13, dpi) <= limit:
-        return text
-    ellipsis = "…"
-    available = limit - _measure_text(ellipsis, 13, dpi)
-    if available <= 0:
-        return ellipsis
-    low = 0
-    high = len(text)
-    while low < high:
-        mid = (low + high + 1) // 2
-        if _measure_text(text[:mid], 13, dpi) <= available:
-            low = mid
-        else:
-            high = mid - 1
-    if low <= 0:
-        return ellipsis
-    return text[:low] + ellipsis
+        return text[:2000] + "…"
+    return text
 
-def _entry(kind, text, width, target="", reserve=0, dpi=96):
-    text = _fit_text(text, _entry_available(width, reserve, dpi), dpi)
+def _entry(kind, text, target="", reserve=0, width=0, dpi=96):
+    text = _clip_entry_text(text)
     value = _trace_literal(text, False)
     if target != "":
         if kind == "tool":
@@ -94,18 +58,13 @@ def _entry(kind, text, width, target="", reserve=0, dpi=96):
         value = "[" + value + "](" + target + ")"
     return "![ ](entry:" + kind + ")  " + value
 
-def _arrow_reserve(dpi):
-    return _measure_text(" ", 13, dpi) + _px_design(14, dpi)
-
 def _command_entry(step, prefix, width, url, links, include_body=True, dpi=96):
     command = step["label"]
-    # 折叠标题把多行脚本压成单行并尽量填满可用宽度。展开后仍使用原始脚本。
+    # 折叠标题把多行脚本压成单行；宽度不足时由原生单行块补省略号。
     preview = codex_data.collapse_text(command, 0)
     label = prefix + preview
-    if "\n" not in command and _measure_text(label, 13, dpi) <= _entry_available(width, 0, dpi):
-        return _entry("command", label, width, "", 0, dpi)
-    entry = _entry("command", label, width, url, _arrow_reserve(dpi), dpi)
     links[url] = step
+    entry = _entry("command", label, url, 0, width, dpi)
     arrow = _activity_arrow(step.get("command_expanded", False))
     # 箭头紧随命令行，文字和箭头指向同一个活动链接。
     entry += " [" + arrow + "](" + url + ")"
@@ -183,11 +142,11 @@ def _tool_body(step, url, links):
 def _tool_entry(step, prefix, width, url, links, include_body=True, dpi=96):
     label = prefix + _tool_name(step)
     if not (step.get("script") or step.get("query") or step.get("output")):
-        return _entry("tool", label, width, "", 0, dpi)
+        return _entry("tool", label, "", 0, width, dpi)
     links[url] = step
     opened = step.get("tool_expanded", False)
     arrow = _activity_arrow(opened)
-    entry = _entry("tool", label, width, url, _arrow_reserve(dpi), dpi) + " [" + arrow + "](" + url + ")"
+    entry = _entry("tool", label, url, 0, width, dpi) + " [" + arrow + "](" + url + ")"
     if not opened:
         return entry
     return entry + (_tool_body(step, url, links) if include_body else "")
@@ -213,7 +172,7 @@ def _group_parts(parts, steps, url, links, images, width, dpi=96):
                     if expanded:
                         target = url + "/file/" + str(len(files))
                         links[target] = {"kind": "file", "path": path}
-                        details.append(("entry", _entry(kind, path, width, target, 0, dpi)))
+                        details.append(("entry", _entry(kind, path, target, 0, width, dpi)))
             continue
         key = "tool:" + step.get("server", "") if kind == "tool" else kind
         counts[key] = counts.get(key, 0) + 1
@@ -251,7 +210,7 @@ def _group_parts(parts, steps, url, links, images, width, dpi=96):
                 if step.get("tool_expanded", False):
                     details.append(("entries", _tool_body(step, target, links)))
             else:
-                details.append(("entry", _entry(kind, prefix + label, width, "", 0, dpi)))
+                details.append(("entry", _entry(kind, prefix + label, "", 0, width, dpi)))
 
     title = []
     icon = steps[0]["kind"]
@@ -297,7 +256,13 @@ def _all_same_tool(steps, name):
             return False
     return True
 
-def _activity_parts(parts, activity, links, running, url, images, width, dpi=96):
+def _timeline_message(parts, message, links):
+    text = str(message.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
+    if text != "":
+        _assistant_parts(parts, text, links)
+
+def _activity_parts(parts, activity, links, running, url, images, width=0, dpi=96,
+                    timeline=None):
     steps = activity.get("steps", [])
     ms = activity.get("duration_ms", None)
     title = "正在思考" if running else "思考过程"
@@ -318,17 +283,13 @@ def _activity_parts(parts, activity, links, running, url, images, width, dpi=96)
         elif kind in operation_kinds:
             has_operations = True
 
-    if has_thinking:
-        parts.append(_activity_header(title, "", activity, url, links))
-    elif running:
-        # 实时回合始终显示状态。只有已经有操作或非空摘要时才让它成为
-        # 外层折叠入口，空摘要阶段保持纯状态行，避免产生无效链接。
-        target = activity if has_operations or _has_activity(steps) else None
-        parts.append(_activity_header(title, "", target, url if target is not None else "", links))
-    elif ms is not None and not has_operations:
-        # 没有可展开的思考内容时，耗时只是状态行，不要伪装成可点击的
-        # 整块折叠按钮。操作组会在下面独立显示。
-        parts.append(_activity_header(title, "", None, "", links))
+    if not running:
+        if has_thinking:
+            parts.append(_activity_header(title, "", activity, url, links))
+        elif ms is not None and not has_operations:
+            # 没有可展开的思考内容时，耗时只是状态行，不要伪装成可点击的
+            # 整块折叠按钮。操作组会在下面独立显示。
+            parts.append(_activity_header(title, "", None, "", links))
 
     # 思考内容只受外层“思考过程”按钮控制。上下文压缩单独显示为状态胶囊，
     # 不把压缩摘要或内部内容混入助手正文。
@@ -342,26 +303,35 @@ def _activity_parts(parts, activity, links, running, url, images, width, dpi=96)
             elif kind == "choice":
                 parts.append(["trace", "已选择 " + _trace_literal(step.get("text", ""))])
 
-    # 上下文压缩是会话中的可见状态。实时 item/started 会标记 active，历史
-    # compact 事件则显示完成态，按普通活动行对齐展示。
-    for step in steps:
-        if step.get("kind") != "compact":
-            continue
-        label = "上下文压缩中" if step.get("active", False) else "上下文已自动压缩"
-        parts.append(["compact", "![ ](icon:compact)  " + label])
-
     # 同一回合的查看记录合成一个图库，放在首次查看的位置。操作组不再受
     # 外层思考块的 expanded 状态影响，组标题始终可见，详情由组自身控制。
+    # 时间线把回合内的助手正文插回它真正出现的位置，压缩标签、命令组和
+    # 正文因此按记录顺序交错显示。
+    if timeline is None:
+        timeline = []
     gallery = []
     for step in steps:
         if step.get("kind") == "image":
             gallery.append(step)
     gallery_rendered = False
+    timeline_index = 0
     i = 0
-    while i < len(steps):
+    while i <= len(steps):
+        while (timeline_index < len(timeline) and
+               timeline[timeline_index][0] <= i):
+            _timeline_message(parts, timeline[timeline_index][1], links)
+            timeline_index += 1
+        if i >= len(steps):
+            break
         step = steps[i]
         kind = step.get("kind", "")
-        if kind in thinking_kinds or kind == "compact":
+        if kind in thinking_kinds:
+            i += 1
+        elif kind == "compact":
+            # 上下文压缩是会话中的可见状态。实时 item/started 会标记 active，
+            # 历史 compact 事件则显示完成态，按普通活动行对齐展示。
+            label = "上下文压缩中" if step.get("active", False) else "上下文已自动压缩"
+            parts.append(["compact", "![ ](icon:compact)  " + label])
             i += 1
         elif kind == "image":
             if not gallery_rendered and gallery:
@@ -372,12 +342,17 @@ def _activity_parts(parts, activity, links, running, url, images, width, dpi=96)
             j = i + 1
             while (j < len(steps) and
                    steps[j].get("kind", "") in operation_kinds and
-                   _group_type(steps[j].get("kind", "")) == _group_type(kind)):
+                   _group_type(steps[j].get("kind", "")) == _group_type(kind) and
+                   (timeline_index >= len(timeline) or
+                    timeline[timeline_index][0] > j)):
                 j += 1
             _group_parts(parts, steps[i:j], url + "/" + str(i), links, images, width, dpi)
             i = j
         else:
             i += 1
+    while timeline_index < len(timeline):
+        _timeline_message(parts, timeline[timeline_index][1], links)
+        timeline_index += 1
 
 def _entry_icons():
     resources = {
@@ -604,10 +579,13 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
         pending = {"role": "user", "text": pending_text}
         if run is not None:
             activity = run["activity"]
+            active = not run.get("finished", False)
             thinking = run.get("status") in ["thinking", "tool"] and not run.get("cancelled")
             if thinking or len(activity["steps"]) > 0:
                 pending["activity"] = activity
-                pending["running"] = thinking
+                # 运行中的状态文案只在输入框上方动画区展示，完成后才写入
+                # 可滚动的聊天记录。
+                pending["running"] = active
         items.append(pending)
     for item in live_items:
         text = str(item.get("text", ""))
@@ -617,6 +595,9 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
     parts = []
     turn = 0
     for item in items:
+        # 回合内的助手正文已经由活动时间线按记录顺序输出，这里跳过避免重复。
+        if item.get("in_activity", False):
+            continue
         role = "user" if item.get("role") == "user" else "assistant"
         text = str(item.get("text", "")).replace("\r\n", "\n").replace("\r", "\n")
         if role == "user" and item.get("images"):
@@ -627,11 +608,8 @@ def _chat_parts(messages, pending_text, live_items, status_text, status_detail,
             parts.append([role, text])
         if role == "user" and "activity" in item:
             _activity_parts(parts, item["activity"], links, item.get("running", False),
-                            "agentclient:activity/" + str(turn), images, width, dpi)
+                            "agentclient:activity/" + str(turn), images, width, dpi,
+                            item.get("timeline", None))
             turn += 1
-    if status_text != "":
-        parts.append(["status", common._truncate_text(status_text, 68)])
-        if status_detail != "":
-            parts.append(["detail", common._truncate_text(status_detail, 108)])
-
+    # 运行状态固定在输入框上方绘制，不写入会随聊天内容滚动的文档。
     return parts

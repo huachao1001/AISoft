@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 模型勾选弹窗行：左侧勾选框，右侧名称与 Model ID。 -->
+<FrameLayout width="match" height="match" background="transparent">
+  <TextView id="pickCheck" x="12" y="11" width="16" height="16" textSize="11"
+            textAlign="center" foreground="#FFFFFF" background="#FFFFFF"
+            border_color="#C5CCD8" border_width="1" border_radius="4"/>
+  <TextView id="pickName" x="40" y="3" width="440" height="17" textSize="12"
+            foreground="#19191A" ellipsis="true"/>
+  <TextView id="pickId" x="40" y="19" width="440" height="15" textSize="10"
+            foreground="#8C93A0" ellipsis="true"/>
+</FrameLayout>

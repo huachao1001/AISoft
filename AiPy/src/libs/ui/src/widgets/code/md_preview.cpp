@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace aipy {
@@ -407,6 +408,9 @@ struct StyledText {
 struct InlineContext {
   std::map<std::string, std::string> references;
   std::map<std::string, IconPtr> images;
+  // 行内解析结果只随文本、基础样式和图片映射变化；重排宽度时复用，
+  // 避免长对话中每条折叠记录都重新做 Markdown 扫描。
+  std::unordered_map<std::string, StyledText> parseCache;
   Value imageSources = Value::dict({}, {});
 
   void resolveImage(const std::string& name, Span& span) {
@@ -991,6 +995,20 @@ StyledText parseInline(InlineContext& context, const std::string& text,
                        Color baseColor, bool baseBold, const MarkdownStyle& style,
                        bool baseItalic = false,
                        const std::string& baseFamily = std::string()) {
+  // 引用定义随所在文档变化，存在引用时不做缓存，避免命中别的文档定义。
+  std::string key;
+  const bool cacheable = context.references.empty();
+  if (cacheable) {
+    key.reserve(text.size() + baseFamily.size() + 24);
+    key.append(reinterpret_cast<const char*>(&baseColor), sizeof(baseColor));
+    key.push_back(baseBold ? 'b' : '-');
+    key.push_back(baseItalic ? 'i' : '-');
+    key.append(baseFamily);
+    key.push_back('\0');
+    key.append(text);
+    const auto found = context.parseCache.find(key);
+    if (found != context.parseCache.end()) return found->second;
+  }
   InlineBuilder builder(context);
   parseInlineInto(text, baseColor, baseBold, style, 0, 0, builder);
   StyledText out = builder.finish();
@@ -1009,6 +1027,10 @@ StyledText parseInline(InlineContext& context, const std::string& text,
       if (baseItalic) span.italic = true;
       if (span.family.empty()) span.family = baseFamily;
     }
+  }
+  if (cacheable) {
+    if (context.parseCache.size() >= 4096) context.parseCache.clear();
+    context.parseCache.emplace(std::move(key), out);
   }
   return out;
 }
@@ -1879,6 +1901,13 @@ struct MarkdownPreview::Impl {
   ScrollBarState scrollBar;
   MarkdownStyle style;
   std::vector<std::pair<CustomFormat, std::string>> formatted;
+  struct CodeSpan {
+    std::size_t start = 0;
+    std::size_t end = 0;
+    Color color = kCodeText;
+  };
+  // 代码高亮结果只取决于代码文本、语言和规则，窗口宽度变化时直接复用。
+  mutable std::unordered_map<std::string, std::vector<CodeSpan>> codeSpanCache;
   mutable InlineContext inlineContext;
   bool customStyle = false;
   // 代码块高亮直接复用 CodeEditor 的语言配置与分词引擎；实例不挂到视图树。
@@ -1924,8 +1953,10 @@ struct MarkdownPreview::Impl {
                     bool italic = false,
                     const std::string& family = std::string()) const {
     if (part.empty()) return 0;
-    static std::map<std::string, int> cache;
-    std::string key = std::to_string(fontPx);
+    static std::unordered_map<std::string, int> cache;
+    std::string key;
+    key.reserve(part.size() + family.size() + 16);
+    key += std::to_string(fontPx);
     key.push_back(bold ? 'b' : '-');
     key.push_back(mono ? 'm' : '-');
     key.push_back(italic ? 'i' : '-');
@@ -1937,8 +1968,8 @@ struct MarkdownPreview::Impl {
     if (found != cache.end()) return found->second;
     const int width =
         native::advanceTextStyled(part, fontPx, bold, mono, italic, family);
-    if (cache.size() >= 4096) cache.clear();
-    cache[key] = width;
+    if (cache.size() >= 65536) cache.clear();
+    cache.emplace(std::move(key), width);
     return width;
   }
 
@@ -2451,6 +2482,172 @@ struct MarkdownPreview::Impl {
     return total;
   }
 
+  // 单行块按可用宽度裁出省略号，保持文本、span、链接和选区偏移一致。
+  // 尾部箭头图标单独保留，长标题不会把展开控件一起裁掉。
+  StyledText clipSingleLine(const StyledText& styled, int limit, int fontPx,
+                            Color baseColor, bool baseBold, bool baseItalic,
+                            const std::string& baseFamily) const {
+    const std::string ellipsis = "…";
+    if (styled.text.empty() ||
+        measureStyled(styled, fontPx, baseBold) <= limit) {
+      return styled;
+    }
+    const bool hasTail = styled.spans.size() >= 2 &&
+                         styled.spans.back().image &&
+                         styled.spans.back().start > 0;
+    std::size_t contentEnd = hasTail ? styled.spans.back().start
+                                     : styled.text.size();
+    if (hasTail) {
+      while (contentEnd > 0 && styled.text[contentEnd - 1] == ' ') {
+        --contentEnd;
+      }
+    }
+    auto addBaseSpan = [&](StyledText& out, std::size_t start,
+                           std::size_t end) {
+      Span span;
+      span.start = start;
+      span.end = end;
+      span.color = baseColor;
+      span.bold = baseBold;
+      span.italic = baseItalic;
+      span.family = baseFamily;
+      out.spans.push_back(std::move(span));
+    };
+    auto makeClip = [&](std::size_t end, bool keepTail) {
+      StyledText out;
+      if (end > contentEnd) end = contentEnd;
+      out.text = styled.text.substr(0, end);
+      out.text += ellipsis;
+      for (const Span& span : styled.spans) {
+        if (span.start >= end) break;
+        Span clipped = span;
+        clipped.end = std::min(span.end, end);
+        if (clipped.end <= clipped.start) continue;
+        out.spans.push_back(std::move(clipped));
+      }
+      const std::size_t ellipsisStart = end;
+      const std::size_t ellipsisEnd = end + ellipsis.size();
+      if (!out.spans.empty() && !out.spans.back().image &&
+          out.spans.back().end == ellipsisStart) {
+        // 省略号并入前一个文本 span，颜色、链接和行内代码边框都保持一致。
+        out.spans.back().end = ellipsisEnd;
+      } else {
+        addBaseSpan(out, ellipsisStart, ellipsisEnd);
+      }
+      if (keepTail && hasTail) {
+        const std::size_t gapStart = out.text.size();
+        out.text.push_back(' ');
+        if (!out.spans.empty() && !out.spans.back().image &&
+            out.spans.back().end == gapStart) {
+          out.spans.back().end = gapStart + 1;
+        } else {
+          addBaseSpan(out, gapStart, gapStart + 1);
+        }
+        const Span& tail = styled.spans.back();
+        const std::string tailText =
+            styled.text.substr(tail.start, tail.end - tail.start);
+        Span tailSpan = tail;
+        tailSpan.start = out.text.size();
+        out.text += tailText;
+        tailSpan.end = out.text.size();
+        out.spans.push_back(std::move(tailSpan));
+      }
+      return out;
+    };
+    bool keepTail = hasTail;
+    if (keepTail && measureStyled(makeClip(0, true), fontPx, baseBold) > limit) {
+      keepTail = false;
+    }
+    if (limit <= 0) return makeClip(0, false);
+    // 候选切点只落在 UTF-8 码点边界，且不截断图标 span 内部字节。
+    auto validCut = [&](std::size_t at) {
+      if (at == 0 || at >= contentEnd) return true;
+      for (const Span& span : styled.spans) {
+        if (!span.image) continue;
+        if (span.start < at && at < span.end) return false;
+      }
+      return true;
+    };
+    // 先用逐码点缓存宽度快速找到大致切点，再用整段宽度校准。逐码点查询命中
+    // 字符缓存，窗口连续缩放时不再为每个二分候选串重建 GDI 测量。
+    int budget = limit;
+    budget -= advanceCached(ellipsis, fontPx, baseBold, false, baseItalic,
+                            baseFamily);
+    if (keepTail) {
+      budget -= spanWidth(styled.text,
+                          styled.spans[styled.spans.size() - 1], fontPx);
+      budget -= advanceCached(" ", fontPx, baseBold, false, baseItalic,
+                              baseFamily);
+    }
+    std::size_t cut = 0;
+    if (budget > 0) {
+      int estimated = 0;
+      std::size_t pos = 0;
+      std::size_t cursorSpan = 0;
+      while (pos < contentEnd) {
+        std::size_t len = 0;
+        utf8Decode(styled.text, pos, &len);
+        if (len == 0) len = 1;
+        std::size_t next = pos + len;
+        if (next > contentEnd) next = contentEnd;
+        while (cursorSpan < styled.spans.size() &&
+               styled.spans[cursorSpan].end <= pos) {
+          ++cursorSpan;
+        }
+        const Span st =
+            cursorSpan < styled.spans.size() && styled.spans[cursorSpan].start <= pos
+                ? styled.spans[cursorSpan]
+                : styleAt(styled, baseColor, baseBold, pos);
+        if (pos == st.start) estimated += 2 * inlinePadX(st);
+        if (!st.image) {
+          const std::string ch =
+              styled.text.substr(pos, len);
+          estimated += advanceCached(ch, fontPx, st.bold, st.mono, st.italic,
+                                     st.family);
+        } else {
+          estimated += spanWidth(styled.text, st, fontPx);
+        }
+        pos = next;
+        if (estimated > budget) break;
+        if (validCut(pos)) cut = pos;
+      }
+    }
+    StyledText best = makeClip(cut, keepTail);
+    int bestWidth = measureStyled(best, fontPx, baseBold);
+    // 估算偏差通常只有几个像素，按实际整段宽度微调切点即可。
+    while (bestWidth > limit && cut > 0) {
+      std::size_t prev = utf8Prev(styled.text, cut);
+      while (prev > 0 && !validCut(prev)) {
+        prev = utf8Prev(styled.text, prev);
+      }
+      if (prev >= cut) break;
+      cut = prev;
+      best = makeClip(cut, keepTail);
+      bestWidth = measureStyled(best, fontPx, baseBold);
+    }
+    while (bestWidth <= limit && cut < contentEnd) {
+      std::size_t pos = cut;
+      std::size_t next = cut;
+      while (pos < contentEnd) {
+        std::size_t len = 0;
+        utf8Decode(styled.text, pos, &len);
+        if (len == 0) len = 1;
+        next = pos + len;
+        if (next > contentEnd) next = contentEnd;
+        if (validCut(next)) break;
+        pos = next;
+      }
+      if (next <= cut) break;
+      StyledText candidate = makeClip(next, keepTail);
+      const int candidateWidth = measureStyled(candidate, fontPx, baseBold);
+      if (candidateWidth > limit) break;
+      cut = next;
+      best = std::move(candidate);
+      bestWidth = candidateWidth;
+    }
+    return best;
+  }
+
   std::vector<StyledText> wrapStyled(const StyledText& styled, int maxW,
                                      int fontPx, Color baseColor,
                                      bool baseBold) const {
@@ -2708,8 +2905,10 @@ struct MarkdownPreview::Impl {
           applyInlineFormats(styled, style);
         }
         if (rule.singleLine) {
-          // 调用方已按可用宽度截断，单行直接排版，避免逐词取整导致多出一次换行。
-          emitLine(styled, 0, styled.text.size(), innerX, y, bFont, bLine,
+          // 单行块按原生宽度裁剪并补省略号，避免窗口变化时重建整篇文档。
+          const StyledText fitted = clipSingleLine(
+              styled, innerW, bFont, bColor, bBold, bItalic, bFamily);
+          emitLine(fitted, 0, fitted.text.size(), innerX, y, bFont, bLine,
                    innerW, bColor, bBold, bItalic, bFamily);
           y += lines.back().height;
         } else {
@@ -3022,13 +3221,9 @@ struct MarkdownPreview::Impl {
         y += px(style.codeGap);
 
         // 复用 CodeEditor 的语法高亮：把整段代码交给它分词，再把带颜色的
-        // 片段按行切回 MarkdownPreview 的等宽文本行。
-        struct CodeSpan {
-          std::size_t start = 0;
-          std::size_t end = 0;
-          Color color = kCodeText;
-        };
-        std::vector<CodeSpan> codeSpans;
+        // 片段按行切回 MarkdownPreview 的等宽文本行。结果按文本和语言缓存，
+        // 尺寸变化重排时不再重复构造高亮器状态与颜色值。
+        const std::vector<CodeSpan>* codeSpans = nullptr;
         if (style.codeHighlight && !codeLines.empty() && highlighter) {
           std::string joined;
           for (std::size_t k = 0; k < codeLines.size(); ++k) {
@@ -3039,27 +3234,37 @@ struct MarkdownPreview::Impl {
           const std::size_t space = lang.find_first_of(" \t");
           if (space != std::string::npos) lang = lang.substr(0, space);
           if (lang.empty()) lang = "plaintext";
-          highlighter->setProperty("language", Value(lang));
-          highlighter->setProperty("highlight_colors", owner->highlightColors);
-          highlighter->setProperty("text", Value(joined));
-          const Value colored = highlighter->highlightColoredSpans();
-          if (colored.isSequence()) {
-            for (const Value& item : colored.asList()) {
-              if (!item.isSequence()) continue;
-              const Value::List& parts = item.asList();
-              if (parts.size() < 4) continue;
-              const long long a = parts[0].toInt();
-              const long long b = parts[1].toInt();
-              if (a < 0 || b <= a) continue;
-              Color ink = colorFromValue(parts[3]);
-              if (ink == kNoColor) continue;
-              CodeSpan span;
-              span.start = static_cast<std::size_t>(a);
-              span.end = static_cast<std::size_t>(b);
-              span.color = ink;
-              codeSpans.push_back(span);
+          std::string key = lang;
+          key.push_back('\0');
+          key += joined;
+          auto found = codeSpanCache.find(key);
+          if (found == codeSpanCache.end()) {
+            highlighter->setProperty("language", Value(lang));
+            highlighter->setProperty("highlight_colors", owner->highlightColors);
+            highlighter->setProperty("text", Value(joined));
+            const Value colored = highlighter->highlightColoredSpans();
+            std::vector<CodeSpan> parsed;
+            if (colored.isSequence()) {
+              for (const Value& item : colored.asList()) {
+                if (!item.isSequence()) continue;
+                const Value::List& parts = item.asList();
+                if (parts.size() < 4) continue;
+                const long long a = parts[0].toInt();
+                const long long b = parts[1].toInt();
+                if (a < 0 || b <= a) continue;
+                Color ink = colorFromValue(parts[3]);
+                if (ink == kNoColor) continue;
+                CodeSpan span;
+                span.start = static_cast<std::size_t>(a);
+                span.end = static_cast<std::size_t>(b);
+                span.color = ink;
+                parsed.push_back(span);
+              }
             }
+            if (codeSpanCache.size() >= 1024) codeSpanCache.clear();
+            found = codeSpanCache.emplace(std::move(key), std::move(parsed)).first;
           }
+          codeSpans = &found->second;
         }
 
         if (codeLines.empty()) codeLines.emplace_back();
@@ -3083,9 +3288,9 @@ struct MarkdownPreview::Impl {
             styled.spans.push_back(std::move(span));
             at = end;
           };
-          while (tokenCursor < codeSpans.size() &&
-                 codeSpans[tokenCursor].start < lineEnd) {
-            const CodeSpan& token = codeSpans[tokenCursor];
+          while (codeSpans != nullptr && tokenCursor < codeSpans->size() &&
+                 (*codeSpans)[tokenCursor].start < lineEnd) {
+            const CodeSpan& token = (*codeSpans)[tokenCursor];
             appendTo(token.start, style.codeText);
             appendTo(std::min(token.end, lineEnd), token.color);
             if (token.end > lineEnd) break;
@@ -4107,7 +4312,8 @@ void MarkdownPreview::setFormattedBlocks(std::vector<FormattedBlock> blocks) {
 }
 
 void MarkdownPreview::resetDocument() {
-  impl_->inlineContext.images.clear();
+  // 行内解析、图片资源与代码高亮缓存只依赖文本、样式和映射；换文案时保留，
+  // 展开/收起活动只重排变化的部分，样式或图片映射变化时由各自入口单独清空。
   impl_->hoveredLink.clear();
   impl_->selAnchor = impl_->selCaret = 0;
   impl_->hasSelection = impl_->selecting = false;
@@ -4121,6 +4327,7 @@ bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
   if (name == "image_sources") {
     if (!value.isDict() && !value.isNone()) return false;
     impl_->inlineContext.imageSources = value.isNone() ? Value::dict({}, {}) : value;
+    impl_->inlineContext.parseCache.clear();
     impl_->markDirty();
     invalidateSelf();
     return true;
@@ -4230,6 +4437,7 @@ bool MarkdownPreview::setProperty(const std::string& name, const Value& value) {
     } else {
       return false;
     }
+    impl_->codeSpanCache.clear();
     impl_->markDirty();
     invalidateSelf();
     return true;
@@ -4652,6 +4860,7 @@ bool MarkdownPreview::setStyle(const Value& rules) {
   if (!applyStyleDict(rules, &next)) return false;
   impl_->style = next;
   impl_->customStyle = true;
+  impl_->inlineContext.parseCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return true;
@@ -4663,6 +4872,7 @@ bool MarkdownPreview::resetStyle() {
   const bool hadCustom = impl_->customStyle;
   impl_->style = MarkdownStyle();
   impl_->customStyle = false;
+  impl_->inlineContext.parseCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return hadCustom;
@@ -4679,6 +4889,7 @@ bool MarkdownPreview::loadStyleFile(const std::string& path) {
   if (!applyStyleDict(parsed, &next)) return false;
   impl_->style = next;
   impl_->customStyle = true;
+  impl_->inlineContext.parseCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return true;
@@ -4689,6 +4900,7 @@ bool MarkdownPreview::setHighlight(const std::string& lang,
   if (!impl_->highlighter || !impl_->highlighter->setHighlight(lang, rules)) {
     return false;
   }
+  impl_->codeSpanCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return true;
@@ -4702,6 +4914,7 @@ bool MarkdownPreview::resetHighlight(const std::string& lang) {
   if (!impl_->highlighter || !impl_->highlighter->resetHighlight(lang)) {
     return false;
   }
+  impl_->codeSpanCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return true;
@@ -4711,6 +4924,7 @@ bool MarkdownPreview::loadLanguageFile(const std::string& path) {
   if (!impl_->highlighter || !impl_->highlighter->loadLanguageFile(path)) {
     return false;
   }
+  impl_->codeSpanCache.clear();
   impl_->markDirty();
   invalidateSelf();
   return true;

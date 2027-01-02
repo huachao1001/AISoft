@@ -7,7 +7,7 @@ import threading
 import agentui
 
 import src.chat_render as chat_render
-from src.common import CHAT_CONTENT_MAX_WIDTH, _input_top, _px
+import src.common as common
 
 
 
@@ -67,7 +67,7 @@ class ChatHistory:
         self.app.history_busy = False
 
     def on_chat_scroll(self, offset):
-        if (offset > _px(240) or self.app.history_before <= 0 or self.app.history_busy or
+        if (offset > common._px(240) or self.app.history_before <= 0 or self.app.history_busy or
                 self.app.nav_mode != "chat" or self.app.closing or self.app.current_session is None):
             return
         self.app.history_busy = True
@@ -121,9 +121,12 @@ class ChatHistory:
             return
 
         content_x = self.app._content_x()
-        w = _px(max(1, width - 4 - content_x))
-        h = _px(max(1, _input_top(height) - 80))
-        padding = max(_px(18), (w - _px(CHAT_CONTENT_MAX_WIDTH) + 1) // 2)
+        w = common._px(max(1, width - 4 - content_x))
+        # 输入框上方固定状态区占用独立高度，不覆盖最后一条消息。
+        h = common._px(max(1, common._input_top(height) - 80 -
+                           common.CHAT_STATUS_HEIGHT))
+        padding = max(common._px(18),
+                      (w - common._px(common.CHAT_CONTENT_MAX_WIDTH) + 1) // 2)
         self.app.activity_links = {}
         images = {}
         dpi = 96
@@ -136,23 +139,9 @@ class ChatHistory:
         # 按原生布局的实际物理宽度换算回设计值，避免 DPI 取整造成偏差。
         content_width = ((int(w * dpi / 96) - 2 * int(padding * dpi / 96)) *
                          96.0 / dpi)
-        status_text = self.app.run_status_text
-        if (self.app.active_run is not None and
-                not self.app.active_run.get("finished", False)):
-            frames = ["◐", "◓", "◑", "◒"]
-            if status_text == "":
-                status_text = "正在思考…"
-            frame = 0
-            try:
-                frame = self.app.status_frame
-            except Exception:
-                frame = 0
-            if frame < 0 or frame > 3:
-                frame = 0
-            status_text = frames[frame] + "  " + status_text
         document = chat_render._chat_parts(self.app.messages, self.app.pending_text,
-                               self.app.live_items, status_text,
-                               self.app.run_status_detail, self.app.active_run,
+                               self.app.live_items, "", "",
+                               self.app.active_run,
                                self.app.activity_links, images, content_width, dpi)
         # 原生预览在替换文档时会重置选区和滚动位置。向上翻阅时保留阅读位置。
         scroll = view.scroll
@@ -164,11 +153,11 @@ class ChatHistory:
         if reset:
             view.selection = None
         resized = (view.width != w or view.height != h or
-                   view.x != _px(content_x))
+                   view.x != common._px(content_x))
         if resized:
             # 只收窄正文，预览仍占满聊天区，滚动条保持贴边。
             view.pad_x = padding
-            view.x = _px(content_x)
+            view.x = common._px(content_x)
             view.width = w
             view.height = h
         sources = None
@@ -187,5 +176,5 @@ class ChatHistory:
             if view.selected != selected:
                 view.selection = None
         # 最近一轮有时只有几行，尚未产生滚动范围时也要补齐首屏。
-        if self.app.history_before and view.scroll <= _px(240):
+        if self.app.history_before and view.scroll <= common._px(240):
             self.on_chat_scroll(view.scroll)

@@ -2,7 +2,8 @@
 
 import src.common as common
 import src.ui_utils as ui_utils
-from src.model_geometry import MODEL_MODEL_ROW_H, MODEL_PROVIDER_ROW_H, _model_page_geometry
+from src.pages.model.model_geometry import MODEL_MODEL_ROW_H
+from src.pages.model.model_geometry import MODEL_PROVIDER_ROW_H, _model_page_geometry
 
 
 
@@ -56,7 +57,7 @@ class ModelPaint:
                                      primary, danger)
         for button in g["model_buttons"]:
             key = button["key"]
-            primary = key == "model_add"
+            primary = key == "model_fetch"
             danger = key == "model_delete"
             self._paint_model_button(p, button, "mbtn_" + key,
                                      primary, danger)
@@ -156,7 +157,7 @@ class ModelPaint:
         if len(models) == 0:
             card_y = g["list_y"] + 4
             ui_utils.paint_empty_card(p, g["m_x"], card_y, g["col_w"], 92,
-                             "暂无模型", "点击上方“+ 模型”为当前供应商添加模型")
+                             "暂无模型", "点击上方“获取模型列表”选择要使用的模型")
         current_mid = self.app.model_store.get("current_model", "")
         i = 0
         while i < len(models):
@@ -236,7 +237,7 @@ class ModelPaint:
         status_color = "#6B7280"
         status_dot = "#9AA3B2"
         if self.app.model_refresh_state == "running":
-            status_msg = "正在刷新模型列表…"
+            status_msg = "正在获取模型列表…"
             status_color = "#8A5A00"
             status_dot = "#D97706"
         elif self.app.model_test_state == "running":

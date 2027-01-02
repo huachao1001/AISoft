@@ -17,6 +17,11 @@
             min_height="0" background="transparent" border_width="0"
             row_height="56" pad_x="0"/>
 
+  <!-- 模型勾选弹窗：原生 ListView 负责行回收、点击、悬停与浮层滚动条。 -->
+  <ListView id="modelPickList" x="0" y="0" width="10" height="10"
+            min_height="0" background="transparent" border_width="0"
+            row_height="38" pad_x="0" visible="false"/>
+
   <!-- 当前项目为只读信息，切换按钮单独打开项目列表。 -->
   <FrameLayout id="projectInfo" x="74" y="38" width="100" height="36"
                background="transparent" visible="false">

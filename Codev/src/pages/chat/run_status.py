@@ -6,12 +6,16 @@ from src.chat_render import _has_activity
 from src.common import _truncate_text
 
 
+STREAM_PREVIEW_MS = 33
+
 
 class ChatRunStatus:
     """聊天运行状态、流式事件与结束处理。"""
 
     def __init__(self, app):
         self.app = app
+        self.preview_timer_on = False
+        self.preview_pending = False
 
     def _stop_active_run(self):
         run = self.app.active_run
@@ -23,8 +27,6 @@ class ChatRunStatus:
             pass
         self.app.run_status_text = "正在停止…"
         self.app.run_status_detail = ""
-        size = self.app.design_client_size()
-        self.app.chat_history._sync_chat_preview(size[0], size[1], False)
         self.app.win.invalidate()
         self.app.show_toast("正在停止 Codex…")
 
@@ -69,24 +71,47 @@ class ChatRunStatus:
             })
         # 折叠期间首个可见步骤需要把灰色标题变成链接，之后的增量无需重排。
         has_activity = _has_activity(run["activity"]["steps"])
-        changed = (run["activity"].get("expanded", False) or
-                   has_activity != self.app.live_has_activity or
-                   status_text != self.app.run_status_text or
-                   status_detail != self.app.run_status_detail or
-                   live_items != self.app.live_items)
+        preview_changed = (run["activity"].get("expanded", False) or
+                           has_activity != self.app.live_has_activity or
+                           live_items != self.app.live_items)
+        status_changed = (status_text != self.app.run_status_text or
+                          status_detail != self.app.run_status_detail)
         self.app.run_status_text = status_text
         self.app.run_status_detail = status_detail
         self.app.live_items = live_items
         self.app.live_has_activity = has_activity
-        if changed:
-            size = self.app.design_client_size()
-            self.app.chat_history._sync_chat_preview(size[0], size[1], False)
+        if preview_changed:
+            self._schedule_preview_refresh()
+        elif status_changed:
             self.app.win.invalidate()
+
+    def _schedule_preview_refresh(self):
+        """把高频流式增量合并到一帧内，避免每个 delta 都重排整份聊天记录。"""
+        self.preview_pending = True
+        if self.preview_timer_on:
+            return
+        self.preview_timer_on = True
+        try:
+            self.app.win.after(STREAM_PREVIEW_MS, self._flush_preview_refresh)
+        except Exception:
+            self._flush_preview_refresh(None)
+
+    def _flush_preview_refresh(self, ev):
+        self.preview_timer_on = False
+        if not self.preview_pending:
+            return
+        self.preview_pending = False
+        if self.app.closing:
+            return
+        size = self.app.design_client_size()
+        self.app.chat_history._sync_chat_preview(size[0], size[1], False)
+        self.app.win.invalidate()
 
     def _finish_active_run(self, run):
         if run is None or run is not self.app.active_run:
             return
         self.app.active_run = None
+        self.preview_pending = False
         self.app.live_items = []
         self.app.run_status_text = ""
         self.app.run_status_detail = ""
@@ -156,13 +181,17 @@ class ChatRunStatus:
             user["activity"] = saved
 
         if cancelled:
+            self.app.chat_error_text = ""
             self.app.show_toast("已停止")
         elif error_text != "":
+            self.app.chat_error_text = "执行失败：" + codex_data.collapse_text(
+                error_text, 400)
             self.app.messages.append({"role": "assistant",
                                   "text": "执行失败：" + error_text})
             self.app.show_toast("执行失败：" + _truncate_text(
                 codex_data.collapse_text(error_text, 80), 60))
         else:
+            self.app.chat_error_text = ""
             need_append = len(run_messages) > 0
             if need_append and len(self.app.messages) > 0:
                 last = self.app.messages[len(self.app.messages) - 1]
@@ -186,6 +215,7 @@ class ChatRunStatus:
         self.app.chat_history._sync_chat_preview(size[0], size[1], False)
         self.app.chat_list.notify()
         self.app.win.invalidate()
+        self.app.chat_model_picker._flush_pending_codex_reconnect()
 
     def _start_status_timer(self):
         try:
@@ -210,8 +240,7 @@ class ChatRunStatus:
         self.app.running_session_id = str(run.get("thread_id", "")) or str(
             run.get("session_id", ""))
         self.app.chat_list.notify()
-        size = self.app.design_client_size()
-        self.app.chat_history._sync_chat_preview(size[0], size[1], False)
+        # 状态文案不在可滚动文档里，动画帧只重绘窗口，不重排聊天正文。
         self.app.win.invalidate()
         self.app.status_timer_on = True
         self.app.win.after(120, self._status_tick)

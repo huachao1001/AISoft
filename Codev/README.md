@@ -88,16 +88,23 @@
   相对路径以当前会话的工作目录为准。
 - 支持会话切换、搜索过滤、新建会话和发送消息。运行中可随时停止，聊天区实时展示
   运行状态和流式回复内容。
-- 模型配置页支持从本机 `opencode.json` 自动导入 Provider/模型、手动增删改
-  LLM Provider 与模型、设为当前模型、测试连接，并持久化到
+- 设置页模型服务支持从本机 `opencode.json` 自动导入模型服务、新增/编辑/删除
+  模型服务；点击“获取模型列表”后勾选要使用的模型，并持久化到
   `%APPDATA%\Codev\models.json`
 - 聊天输入接入真实 Codex `app-server --stdio`（JSON-RPC 协议）：应用启动即建立
   常驻连接，连续消息复用同一个子进程；模型/Provider 或项目目录变化时自动重连；
+  用户在界面切换模型后会立即写回 `~/.codex/config.toml` 并重建常驻连接，
+  不必等到发送下一条消息；
   已有会话走 `thread/resume` 并继承该 thread 原有 `modelProvider`，新会话走
   `thread/start`；使用项目根目录作为 cwd，通过 `-c` 覆盖注入当前模型/Provider/
-  Base URL/Token，不修改本机 `config.toml`、不生成临时 profile；停止回合发送
+  Base URL/Token，同时不生成临时 profile；停止回合发送
   `turn/interrupt` 而不结束常驻进程，模型连接测试仍使用一次性临时进程；退出时
   终止常驻连接并清理 `runs`
+- 输入框权限选择对齐 ChatGPT 桌面应用，并通过 Codex app-server 权限接口切换：
+  请求批准（`:workspace` 沙盒、人工审批）、帮我批准（`:workspace` 沙盒、
+  自动审查）、完全访问权限（`:danger-full-access` 沙盒、无需审批）；
+  切换后立即调用 `thread/settings/update` 同步当前线程，并在每次 `turn/start`
+  时携带权限覆盖参数
 - 应用 logo 与 `codev.ico` 统一为主题蓝 `#2E7CF6`，界面不显示用户头像
 - 所有功能图标使用 SVG 矢量图；右上角最小化/最大化/关闭与设置按钮使用
   AiPy 系统图标和窗口 `role`
@@ -140,11 +147,12 @@ src/pages/model/          模型服务与设置页模块
   model_state.py          选择状态、模型标签与列表行命中
   model_modal.py          新增/编辑/删除弹窗与输入框同步
   model_test.py           模型连接测试
-  model_refresh.py        刷新模型列表流程
+  model_refresh.py        获取模型列表流程
   model_actions.py        页面按钮动作分发
   model_menu.py           供应商右键菜单
   model_interaction.py    悬停、点击与滚轮交互
   settings_page.py        设置页分类导航
+  model_geometry.py       Provider/模型配置页布局计算
 src/pages/project/        项目切换与管理模块
   project_menu.py         项目下拉菜单
   project_drop.py         拖放确认弹窗
@@ -154,7 +162,6 @@ src/ui_controls.py          页面共用弹窗与锚定菜单控制器
 src/chat_render.py          聊天消息、工具调用和附件转换为 MarkdownPreview 块
 src/file_helpers.py         文件类型、读取、Git 版本视图和预览辅助
 src/theme.py                主题、语言高亮和项目设置配置
-src/model_geometry.py       Provider/模型配置页布局计算
 src/native/                 客户端专用的 C++ 扩展 agentui，包含聊天与看图组件
 src/source_control.py       Git 变更列表、暂存、提交与合并
 src/codex_data.py           Codex 会话/项目扫描、文件树模型与 CLI 运行管理
@@ -205,7 +212,7 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 - 搜索框根据标题和最近用户消息筛选当前项目的会话
 - 输入框输入：发送按钮由灰色禁用变为主题蓝；回车或点击“发送”调用 Codex CLI；
   运行期间按钮变红，点击可停止并清理子进程树
-- 点击左侧模型图标：管理 Provider/模型、导入 opencode 配置、设为当前模型并测试连接
+- 点击左侧栏左下角的设置图标：管理模型服务、获取并勾选要使用的模型
 - 工具栏图标：表情插入、剪切清空、文件/语音等提示反馈
 - 聊天区与文件预览：滚轮滚动；拖选/双击选词、`Ctrl+A` 全选、`Ctrl+C` 复制
 - 右上角：最小化、最大化、关闭（使用 AiPy 原生 Button role 与系统图标）
@@ -224,13 +231,25 @@ D:\Software\miniconda3\python.exe tests\check_agentclient.py --no-build
 
 - `models.json` 保存 Provider（名称、Base URL、API Key、wire API）与模型列表；
   启动时若没有配置会尝试导入本机 opencode 配置，但不会擅自覆盖当前模型
-- 选择当前模型后，聊天运行通过 `codex -c ... app-server --stdio` 的 `-c` 覆盖
-  注入 Provider 名称、Base URL、wire API、Bearer Token 与模型；不改本机配置、
-  不写临时 profile，`runs/` 目录在运行结束/停止/退出后清理
+- 启动时读取本机 `~/.codex/config.toml` 的 `model` / `model_provider`；当该选择
+  发生变化时同步为 Codev 当前模型（按 Base URL 与模型 ID 匹配已有 Provider），
+  之后在 Codev 内切换模型会持久化并写回 `~/.codex/config.toml`，不会被旧配置反复覆盖
+- 在 Codev 内切换模型后立即更新本机 `~/.codex/config.toml` 的顶层 `model`、
+  `model_provider` 与对应 `[model_providers.<id>]` 的 `name` / `base_url` /
+  `wire_api` / `requires_openai_auth` / `experimental_bearer_token`，保留文件中的
+  其他配置与注释；同时立即重建常驻 `app-server` 连接，不必等到发消息
+  （运行中的回合结束后再立即重建，避免打断当前回复）
+- Codex 的 `configWarning` 与已知本机诊断警告（如 `config.toml` 中已弃用配置项、
+  自定义模型缺少内置元数据）不进入运行警告，也不会在聊天完成后作为 toast 弹出
+- 聊天运行通过 `codex -c ... app-server --stdio` 的 `-c` 覆盖注入 Provider 名称、
+  Base URL、wire API、Bearer Token 与模型；除同步写入 `config.toml` 外，`-c`
+  覆盖仍保留，用于确保已有会话恢复和单次运行使用当前选择，不生成临时 profile，
+  `runs/` 目录在运行结束/停止/退出后清理
 - 聊天连接在 Codev 启动时建立并保持常驻：连续消息复用同一子进程，只按
   会话切换 `thread/resume` / `thread/start`；模型、Provider、Base URL/Token 或
-  项目目录变化时重建连接；停止当前回合通过 `turn/interrupt` 中断而不杀死进程；
-  模型连接测试使用独立的短生命周期进程，避免打断聊天连接；退出时终止常驻连接
+  项目目录变化时重建连接（界面切换模型会立即触发重建）；停止当前回合通过
+  `turn/interrupt` 中断而不杀死进程；模型连接测试使用独立的短生命周期进程，
+  避免打断聊天连接；退出时终止常驻连接
 - 已有 Codex 会话通过 `thread/resume` 恢复上下文，`modelProvider` 必须沿用该
   thread 原有的 provider（`session_meta.model_provider`），否则 Codex app-server
   会返回 `-32600 Cannot change this thread's model provider on resume`；模型本身

@@ -76,6 +76,7 @@ class ProjectState:
         self.app.live_items = []
         self.app.run_status_text = ""
         self.app.run_status_detail = ""
+        self.app.chat_error_text = ""
         self.app.chat_preview.text = ""
         self.app.chat_document = []
         self.app.win.invalidate()

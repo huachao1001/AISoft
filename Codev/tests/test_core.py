@@ -1,4 +1,4 @@
-﻿"""Codev 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
+"""Codev 核心逻辑单元测试（标准 Python + AiPy 运行时桩）。
 
 覆盖 codex_data / model_store / main 中不依赖窗口的真实逻辑：
 rollout 会话扫描、超长 session_meta、文件树压缩、Codex CLI 执行与停止、
@@ -336,6 +336,7 @@ import src.common as common  # noqa: E402
 import src.file_helpers as file_helpers  # noqa: E402
 import src.main as app_main  # noqa: E402
 import src.model_store as model_store  # noqa: E402
+import src.pages.model.model_geometry as model_geometry  # noqa: E402
 import src.source_control as source_control  # noqa: E402
 import src.theme as theme_mod  # noqa: E402
 
@@ -401,6 +402,11 @@ def _mount_components(app):
     app.project_menu_page = ProjectMenu(app)
     app.project_state = ProjectState(app)
     return app
+
+
+def read_text(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
 
 
 def write_text(path, text):
@@ -473,6 +479,9 @@ class PathOverrideTests(unittest.TestCase):
                          os.path.abspath("C:/tmp/ac-data"))
         self.assertEqual(model_store.opencode_candidates()[0],
                          os.path.abspath("C:/tmp/oc.json"))
+        self.assertEqual(model_store.codex_config_path(),
+                         os.path.join(os.path.abspath("C:/tmp/codex-home"),
+                                      "config.toml"))
         self.assertTrue(model_store.models_path().endswith("models.json"))
 
     def test_windows_fallbacks(self):
@@ -1098,6 +1107,7 @@ while True:
         "mode": run_mode,
         "cwd": os.getcwd(),
         "codex_home": codex_home,
+        "no_proxy": os.environ.get("NO_PROXY", ""),
         "args": args,
         "overrides": overrides,
         "thread_method": thread_method,
@@ -1106,6 +1116,20 @@ while True:
         "prompt": prompt.strip(),
     }
     log_entry(entry)
+    if mode == "retry":
+        for _ in range(4):
+            emit({"jsonrpc": "2.0", "method": "error",
+                  "params": {
+                      "error": {
+                          "message": "Reconnecting... waiting for network",
+                          "codexErrorInfo": {
+                              "responseStreamDisconnected": {
+                                  "httpStatusCode": None}}},
+                      "additionalDetails":
+                          "Connection failed: error sending request",
+                      "willRetry": True}})
+            time.sleep(0.15)
+        continue
     if mode == "fail":
         emit({"jsonrpc": "2.0", "method": "warning",
               "params": {"message": "bad key sk-client-secret-123"}})
@@ -1358,6 +1382,26 @@ class CodexClientTests(unittest.TestCase):
         self.assertEqual(codex_data._duration_ms({"durationMs": 4100}), 4100)
         self.assertEqual(codex_data._duration_ms({"started_at": 100, "completed_at": 161}), 61000)
 
+    def test_config_warning_not_added_to_run_warnings(self):
+        run = {"warnings": [], "retry_events": 0, "retry_started": 0.0}
+        self.client._apply_notification(run, "configWarning", {
+            "summary": "Codex is ignoring 1 unrecognized configuration setting. "
+                       "Check for typos or deprecated settings.\n"
+                       "  user (config.toml): `disable_response_storage` is ignored.",
+            "details": None,
+        })
+        self.client._apply_notification(run, "warning", {
+            "message": "Codex is ignoring 1 unrecognized configuration setting. "
+                       "`disable_response_storage` is ignored.",
+        })
+        self.client._apply_notification(run, "warning", {
+            "message": "Model metadata for `deepseek-v4.1-flash` not found. "
+                       "Defaulting to fallback metadata; this can degrade "
+                       "performance and cause issues.",
+        })
+        self.client._apply_notification(run, "warning", {"message": "warn-one"})
+        self.assertEqual(run["warnings"], ["warn-one"])
+
     def test_live_tool_script_and_completed_output_share_one_entry(self):
         run = {"activity": {"steps": []}, "activity_index": {}, "live_items": [],
                "live_index": {}, "messages": [], "tools": []}
@@ -1409,9 +1453,15 @@ class CodexClientTests(unittest.TestCase):
         self.assertEqual(params.get("modelProvider"), "p1")
         self.assertEqual(params.get("approvalPolicy"), "on-request")
         self.assertEqual(params.get("approvalsReviewer"), "auto_review")
-        self.assertEqual(params.get("sandbox"), "workspace-write")
+        self.assertEqual(params.get("permissions"), ":workspace")
+        self.assertNotIn("sandbox", params)
         self.assertNotIn("threadId", params)
         self.assertNotIn("ephemeral", params)
+        self.assertEqual(run["turn_params"].get("approvalPolicy"),
+                         "on-request")
+        self.assertEqual(run["turn_params"].get("approvalsReviewer"),
+                         "auto_review")
+        self.assertEqual(run["turn_params"].get("permissions"), ":workspace")
         self.assertFalse(os.path.isdir(run["dir"]))
         entries = self._wait_log_entries(1)
         self.assertEqual(len(entries), 1)
@@ -1442,6 +1492,73 @@ class CodexClientTests(unittest.TestCase):
             [n for n in os.listdir(self.codex_home)
              if n.startswith("agentclient-")], [])
         self.assertFalse(os.path.isdir(os.path.join(self.temp_dir, "runs")))
+
+    def test_permission_modes_forward_profile_reviewer_and_policy(self):
+        cases = [
+            ({"approval": "on-request", "reviewer": "user",
+              "permissions": ":workspace"},
+             ("on-request", "user", ":workspace")),
+            ({"approval": "on-request", "reviewer": "auto_review",
+              "permissions": ":workspace"},
+             ("on-request", "auto_review", ":workspace")),
+            ({"approval": "never", "reviewer": "user",
+              "permissions": ":danger-full-access"},
+             ("never", "user", ":danger-full-access")),
+        ]
+        for options, expected in cases:
+            run = self.client.start_run(
+                self.cwd, "FAKE_STREAM_PROMPT permission", "", self._choice(),
+                "run", "", options)
+            params = run["thread_params"]
+            self.assertEqual(params.get("approvalPolicy"), expected[0])
+            self.assertEqual(params.get("approvalsReviewer"), expected[1])
+            self.assertEqual(params.get("permissions"), expected[2])
+            self.assertNotIn("sandbox", params)
+            turn_params = run["turn_params"]
+            self.assertEqual(turn_params.get("approvalPolicy"), expected[0])
+            self.assertEqual(turn_params.get("approvalsReviewer"), expected[1])
+            self.assertEqual(turn_params.get("permissions"), expected[2])
+            run = self._watch_run(run)[0]
+            self.assertTrue(run["finished"])
+
+    def test_update_thread_permissions_uses_codex_settings_api(self):
+        written = []
+
+        class FakeProc:
+            def write(self, text):
+                written.append(text)
+
+        self.client.conn = {
+            "state": "ready", "proc": FakeProc(), "run": None,
+        }
+        ok = self.client.update_thread_permissions("sess-1", {
+            "approval": "never", "reviewer": "user",
+            "permissions": ":danger-full-access",
+        })
+        self.assertTrue(ok)
+        self.assertEqual(len(written), 1)
+        msg = json.loads(written[0])
+        self.assertEqual(msg.get("method"), "thread/settings/update")
+        params = msg.get("params", {})
+        self.assertEqual(params.get("threadId"), "sess-1")
+        self.assertEqual(params.get("approvalPolicy"), "never")
+        self.assertEqual(params.get("approvalsReviewer"), "user")
+        self.assertEqual(params.get("permissions"), ":danger-full-access")
+        self.assertNotIn("sandbox", params)
+
+        self.client.conn["run"] = {"finished": False}
+        self.assertFalse(self.client.update_thread_permissions("sess-1", {
+            "approval": "on-request", "reviewer": "user",
+            "permissions": ":workspace",
+        }))
+        self.assertEqual(len(written), 1)
+        self.client.conn["run"] = {"finished": True}
+        self.assertTrue(self.client.update_thread_permissions("sess-1", {
+            "approval": "on-request", "reviewer": "user",
+            "permissions": ":workspace",
+        }))
+        self.assertEqual(len(written), 2)
+        self.client.conn = None
 
     def test_resume_keeps_thread_provider(self):
         choice = self._choice("ls-token", "m2", "http://127.0.0.1:2/v1",
@@ -1502,6 +1619,47 @@ class CodexClientTests(unittest.TestCase):
         self.assertIn("••••••••", model_store.sanitize_text(
             run["warnings"][0], store))
 
+    def test_provider_host_bypasses_system_proxy(self):
+        saved = os.environ.get("NO_PROXY")
+        os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+        try:
+            choice = self._choice(
+                "ls-token", "gpt-6.3-astra",
+                "https://token.longshine.com/v1", "sk-proxy-test")
+            run = self.client.start_run(
+                self.cwd, "FAKE_STREAM_PROMPT hello", "", choice, "run", "")
+            run = self._watch_run(run)[0]
+            self.assertTrue(run["finished"])
+            entries = self._wait_log_entries(1)
+            no_proxy = str(entries[0].get("no_proxy", ""))
+            self.assertIn("token.longshine.com", no_proxy)
+            self.assertIn("127.0.0.1", no_proxy)
+            self.assertIn("localhost", no_proxy)
+            self.assertEqual(
+                codex_data._url_host("https://token.longshine.com/v1"),
+                "token.longshine.com")
+        finally:
+            if saved is None:
+                os.environ.pop("NO_PROXY", None)
+            else:
+                os.environ["NO_PROXY"] = saved
+
+    def test_repeated_retry_errors_fail_with_detail(self):
+        os.environ["FAKE_CODEX_MODE"] = "retry"
+        choice = self._choice()
+        run = self.client.start_run(
+            self.cwd, "retry please", "", choice, "run", "")
+        run, live, statuses = self._watch_run(run)
+        self.assertTrue(run["finished"])
+        self.assertEqual(run["exit_code"], -2)
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("Reconnecting... waiting for network",
+                      run["error_text"])
+        self.assertIn("Connection failed: error sending request",
+                      run["error_text"])
+        self.assertIn("连接异常，正在重试…", statuses)
+        self.assertIsNone(self.client.conn)
+
     def test_resume_provider_error_surface(self):
         os.environ["FAKE_CODEX_MODE"] = "resume_error"
         choice = self._choice("ls-token", "deepseek-v4.1-flash")
@@ -1550,6 +1708,7 @@ class CodexClientTests(unittest.TestCase):
         self.assertTrue(self._pid_alive(first_pid))
         run2 = self.client.start_run(self.cwd, "FAKE_STREAM_PROMPT two", "",
                                      choice, "run", "")
+        self.assertEqual(run2.get("status_text"), "正在思考…")
         run2 = self._watch_run(run2)[0]
         self.assertTrue(run2["finished"])
         self.assertEqual(run2["pid"], first_pid)
@@ -1646,8 +1805,11 @@ class ModelStoreTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="ac_model_")
         self._saved = {k: os.environ.get(k) for k in (
-            "CODEV_DATA_DIR", "CODEV_OPENCODE_CONFIG")}
+            "CODEV_DATA_DIR", "CODEV_OPENCODE_CONFIG", "CODEV_CODEX_HOME",
+            "AGENTCLIENT_CODEX_HOME")}
         os.environ["CODEV_DATA_DIR"] = os.path.join(self.root, "data")
+        os.environ.pop("CODEV_CODEX_HOME", None)
+        os.environ.pop("AGENTCLIENT_CODEX_HOME", None)
         self.opencode_path = os.path.join(self.root, "opencode.json")
         os.environ["CODEV_OPENCODE_CONFIG"] = self.opencode_path
 
@@ -1743,6 +1905,137 @@ class ModelStoreTests(unittest.TestCase):
         self.assertTrue(model_store.delete_provider(store, pid))
         self.assertEqual(len(model_store.load_store()["providers"]), 1)
 
+    def test_sync_codex_selection_tracks_config_changes_once(self):
+        codex_home = os.path.join(self.root, "codex")
+        os.makedirs(codex_home)
+        os.environ["CODEV_CODEX_HOME"] = codex_home
+        config_path = os.path.join(codex_home, "config.toml")
+        write_text(config_path, (
+            'model_provider = "custom"\n'
+            'model = "deepseek-v4.1-flash"\n'
+            '[model_providers."custom"]\n'
+            'base_url = "https://token.longshine.com/v1"\n'))
+        store = model_store.normalize_store({
+            "current_provider": "ls-token",
+            "current_model": "gpt-6.3-astra",
+            "providers": [
+                {
+                    "id": "ls-token", "name": "ls-token",
+                    "base_url": "https://token.longshine.com/v1/",
+                    "api_key": "sk-test", "models": [
+                        {"id": "gpt-6.3-astra", "name": "astra"},
+                        {"id": "deepseek-v4.1-flash", "name": "DeepSeek"},
+                    ],
+                },
+                {
+                    "id": "other", "name": "other",
+                    "base_url": "http://other.example/v1", "models": [
+                        {"id": "deepseek-v4.1-flash", "name": "Other DS"},
+                    ],
+                },
+            ],
+        })
+        self.assertTrue(model_store.sync_codex_selection(store))
+        self.assertEqual(store["current_provider"], "ls-token")
+        self.assertEqual(store["current_model"], "deepseek-v4.1-flash")
+        self.assertFalse(model_store.sync_codex_selection(store))
+        self.assertTrue(model_store.set_current(
+            store, "ls-token", "gpt-6.3-astra"))
+        self.assertFalse(model_store.sync_codex_selection(store))
+        self.assertEqual(store["current_model"], "gpt-6.3-astra")
+        write_text(config_path, (
+            'model_provider = "other"\n'
+            'model = "deepseek-v4.1-flash"\n'
+            '[model_providers.other]\n'
+            'base_url = "http://other.example/v1"\n'))
+        self.assertTrue(model_store.sync_codex_selection(store))
+        self.assertEqual(store["current_provider"], "other")
+        saved = model_store.load_store()
+        self.assertEqual(saved["current_provider"], "other")
+        self.assertEqual(saved["current_model"], "deepseek-v4.1-flash")
+
+    def test_write_codex_selection_updates_config_file(self):
+        codex_home = os.path.join(self.root, "codex")
+        os.makedirs(codex_home)
+        os.environ["CODEV_CODEX_HOME"] = codex_home
+        config_path = os.path.join(codex_home, "config.toml")
+        write_text(config_path, (
+            "# keep this comment\n"
+            'approval_policy = "on-request"\n'
+            'model = "old-model"\n'
+            'model_provider = "old-provider"\n'
+            "\n"
+            "[model_providers.old-provider]\n"
+            'base_url = "https://old.example/v1"\n'
+            "\n"
+            "[model_providers.keep]\n"
+            'base_url = "https://keep.example/v1"\n'))
+        store = model_store.normalize_store({
+            "providers": [{
+                "id": "custom", "name": "Custom",
+                "base_url": "https://api.example/v1",
+                "api_key": "sk-config-secret",
+                "wire_api": "chat",
+                "models": [{"id": "m1", "name": "Model One"},
+                           {"id": "m2", "name": "Model Two"}],
+            }],
+        })
+        self.assertTrue(model_store.set_current(store, "custom", "m1"))
+        self.assertTrue(model_store.write_codex_selection(store))
+        text = read_text(config_path)
+        config = model_store.parse_codex_config(text)
+        self.assertEqual(config["model"], "m1")
+        self.assertEqual(config["model_provider"], "custom")
+        provider = config["providers"]["custom"]
+        self.assertEqual(provider["name"], "Custom")
+        self.assertEqual(provider["base_url"], "https://api.example/v1")
+        self.assertEqual(provider["wire_api"], "chat")
+        self.assertEqual(provider["requires_openai_auth"], "false")
+        self.assertEqual(provider["experimental_bearer_token"],
+                         "sk-config-secret")
+        self.assertEqual(config["providers"]["old-provider"]["base_url"],
+                         "https://old.example/v1")
+        self.assertEqual(config["providers"]["keep"]["base_url"],
+                         "https://keep.example/v1")
+        self.assertIn("# keep this comment", text)
+        self.assertIn('approval_policy = "on-request"', text)
+        self.assertEqual(store["codex_sync"],
+                         "custom|https://api.example/v1|m1")
+        self.assertEqual(model_store.load_store()["codex_sync"],
+                         "custom|https://api.example/v1|m1")
+
+        store["providers"][0]["api_key"] = ""
+        self.assertTrue(model_store.write_codex_selection(store))
+        text = read_text(config_path)
+        config = model_store.parse_codex_config(text)
+        self.assertNotIn("experimental_bearer_token",
+                         config["providers"]["custom"])
+        self.assertEqual(text.count('model = "m1"'), 1)
+        self.assertEqual(text.count('model_provider = "custom"'), 1)
+
+        store["providers"][0]["id"] = "weird.id"
+        store["current_provider"] = "weird.id"
+        self.assertTrue(model_store.write_codex_selection(store))
+        text = read_text(config_path)
+        config = model_store.parse_codex_config(text)
+        self.assertEqual(config["model_provider"], "weird.id")
+        self.assertIn("weird.id", config["providers"])
+        self.assertEqual(config["providers"]["weird.id"]["base_url"],
+                         "https://api.example/v1")
+
+    def test_parse_codex_config_quoted_keys_and_comments(self):
+        config = model_store.parse_codex_config(
+            "# comment\n"
+            "model = 'deepseek-v4.1-flash'\n"
+            'model_provider = "custom"\n'
+            '[model_providers."custom"]\n'
+            'base_url = "https://token.longshine.com/v1" # inline\n')
+        self.assertEqual(config["model"], "deepseek-v4.1-flash")
+        self.assertEqual(config["model_provider"], "custom")
+        self.assertEqual(
+            config["providers"]["custom"]["base_url"],
+            "https://token.longshine.com/v1")
+
     def test_update_model_rename_and_conflicts(self):
         store = model_store.normalize_store({})
         pid = model_store.upsert_provider(
@@ -1771,6 +2064,25 @@ class ModelStoreTests(unittest.TestCase):
         self.assertEqual(again["current_model"], "model-a2")
         self.assertEqual(model_store.current_choice(again)["model_id"],
                          "model-a2")
+
+    def test_model_pick_candidates_merge(self):
+        existing = [{"id": "old", "name": "Old", "context": 64000,
+                     "output": 4096}]
+        fetched = [{"id": "new", "name": "New"},
+                   {"id": "old", "name": "Fetched Old"}]
+        models, checked = model_store.model_pick_candidates(existing, fetched)
+        self.assertEqual([m["id"] for m in models], ["new", "old"])
+        self.assertEqual(checked, [False, True])
+        self.assertEqual(models[1]["name"], "Old")
+        self.assertEqual(models[1]["context"], 64000)
+        models, checked = model_store.model_pick_candidates(
+            existing, [{"id": "new", "name": "New"}])
+        self.assertEqual([m["id"] for m in models], ["new", "old"])
+        self.assertEqual(checked, [False, True])
+        models, checked = model_store.model_pick_candidates(
+            [], [{"id": "a"}, {"id": "a"}, {"id": ""}, "bad", {"id": "b"}])
+        self.assertEqual([m["id"] for m in models], ["a", "b"])
+        self.assertEqual(checked, [True, True])
 
     def test_invalid_opencode(self):
         write_text(self.opencode_path, "{bad json")
@@ -1821,13 +2133,19 @@ class MainLogicTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="ac_theme_")
         self._saved_data = os.environ.get("CODEV_DATA_DIR")
+        self._saved_codex_home = os.environ.get("CODEV_CODEX_HOME")
         os.environ["CODEV_DATA_DIR"] = self.root
+        os.environ["CODEV_CODEX_HOME"] = os.path.join(self.root, "codex")
 
     def tearDown(self):
         if self._saved_data is None:
             os.environ.pop("CODEV_DATA_DIR", None)
         else:
             os.environ["CODEV_DATA_DIR"] = self._saved_data
+        if self._saved_codex_home is None:
+            os.environ.pop("CODEV_CODEX_HOME", None)
+        else:
+            os.environ["CODEV_CODEX_HOME"] = self._saved_codex_home
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_project_picker_cancel_and_add(self):
@@ -2105,6 +2423,362 @@ class MainLogicTests(unittest.TestCase):
         self.assertEqual(cleaned, "A\ufffdB\ufffdC\n\tD\ufffdE\ufffdF")
         self.assertEqual(file_helpers._sanitize_editor_text(None), "")
 
+    def _model_pick_app(self):
+        client = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(client)
+
+        class _PickListStub:
+            def __init__(self):
+                self.visible = False
+                self.x = 0
+                self.y = 0
+                self.width = 0
+                self.height = 0
+                self.row_height = 38
+                self.row_gap = 0
+                self.pad_x = 0
+                self.scroll = 0
+                self.selected = -1
+                self.notify_count = 0
+                self.row_factory = None
+                self.count_source = None
+                self.item_source = None
+                self.on_bind = None
+                self.on_select = None
+                self.on_activate = None
+
+            def count(self):
+                if self.count_source is None:
+                    return 0
+                return int(self.count_source())
+
+            def notify(self):
+                self.notify_count += 1
+                if self.selected >= self.count():
+                    self.selected = -1
+
+        client.win = types.SimpleNamespace(layout=lambda: None,
+                                            invalidate=lambda: None)
+        client.design_client_size = lambda: [1080, 760]
+        client.nav_mode = "model"
+        client.hover = ""
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "old", "Old", 64000, 4096)
+        client.model_store = store
+        client.model_selected_provider = 0
+        client.model_selected_model = 0
+        client.model_model_scroll = 0
+        client.model_modal = ""
+        client.model_modal_action = ""
+        client.model_modal_error = ""
+        client.model_edit_provider_id = ""
+        client.model_edit_model_id = ""
+        client.model_refresh_state = ""
+        client.model_refresh_message = ""
+        client.model_pick_provider_id = ""
+        client.model_pick_models = []
+        client.model_pick_checked = []
+        client.model_key_input = types.SimpleNamespace(password=True)
+        client.model_inputs = []
+        client.toasts = []
+        client.show_toast = lambda message: client.toasts.append(message)
+        client.model_pick_list = _PickListStub()
+        client.model_pick_list.row_factory = client.model_dialog.make_model_pick_row
+        client.model_pick_list.count_source = client.model_dialog.model_pick_count
+        client.model_pick_list.item_source = client.model_dialog.model_pick_item
+        client.model_pick_list.on_bind = client.model_dialog.bind_model_pick_row
+        client.model_pick_list.on_select = client.model_dialog.on_model_pick_select
+        client.model_pick_list.on_activate = client.model_dialog.on_model_pick_select
+        return client, pid
+
+    def test_model_page_has_single_fetch_button(self):
+        g = model_geometry._model_page_geometry(1360, 920, 317)
+        self.assertEqual([b["key"] for b in g["model_buttons"]],
+                         ["model_fetch"])
+        fetch = g["model_buttons"][0]
+        add = g["provider_buttons"][0]
+        self.assertEqual(fetch["y"], add["y"])
+        self.assertEqual(fetch["h"], add["h"])
+        self.assertEqual(fetch["w"], add["w"])
+        self.assertEqual(fetch["text"], "获取模型列表")
+
+    def test_model_pick_open_toggle_and_confirm(self):
+        client, pid = self._model_pick_app()
+        fetched = [{"id": "new", "name": "New", "context": 32000,
+                    "output": 2048},
+                   {"id": "old", "name": "Fetched Old"}]
+        self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+        self.assertEqual(client.model_modal, "pick_models")
+        self.assertEqual([m["id"] for m in client.model_pick_models],
+                         ["new", "old"])
+        self.assertEqual(client.model_pick_checked, [False, True])
+        self.assertEqual(client.model_pick_models[1]["name"], "Old")
+        width = 1080
+        height = 760
+        g = model_geometry._model_pick_geometry(
+            width, height, client._model_area_x())
+        pick_list = client.model_pick_list
+        self.assertTrue(pick_list.visible)
+        self.assertEqual(
+            (pick_list.x, pick_list.y, pick_list.width, pick_list.height),
+            (g["list_x"], g["list_y"], g["list_w"], g["list_h"]))
+        self.assertEqual(pick_list.row_height, model_geometry.MODEL_PICK_ROW_H)
+        self.assertEqual(pick_list.row_gap, 0)
+        self.assertEqual(pick_list.pad_x, 0)
+        self.assertEqual(pick_list.selected, -1)
+        self.assertEqual(pick_list.scroll, 0)
+        self.assertEqual(pick_list.count(), 2)
+        self.assertEqual(pick_list.item_source(1), "old")
+        client.model_dialog.on_model_pick_select(0)
+        self.assertEqual(client.model_pick_checked, [True, True])
+        self.assertEqual(pick_list.selected, -1)
+        client.model_interaction.handle_model_surface_click(
+            g["confirm_x"] + 10, g["button_y"] + 10, width, height)
+        provider = client.model_store["providers"][
+            model_store.find_provider(client.model_store, pid)]
+        self.assertEqual([m["id"] for m in provider["models"]],
+                         ["new", "old"])
+        self.assertEqual(provider["models"][1]["name"], "Old")
+        self.assertEqual(client.model_store["current_provider"], pid)
+        self.assertEqual(client.model_store["current_model"], "old")
+        self.assertEqual(client.model_modal, "")
+        self.assertFalse(pick_list.visible)
+        self.assertEqual(pick_list.selected, -1)
+        self.assertEqual(pick_list.scroll, 0)
+        self.assertEqual(client.model_refresh_state, "ok")
+        saved = model_store.load_store()
+        saved_provider = saved["providers"][model_store.find_provider(saved, pid)]
+        self.assertEqual([m["id"] for m in saved_provider["models"]],
+                         ["new", "old"])
+
+    def test_model_pick_empty_selection_cancel_and_scroll(self):
+        client, pid = self._model_pick_app()
+        fetched = [{"id": "m" + str(i), "name": "M" + str(i)}
+                   for i in range(20)]
+        self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+        self.assertEqual(len(client.model_pick_models), 21)
+        self.assertEqual(sum(client.model_pick_checked), 1)
+        pick_list = client.model_pick_list
+        self.assertTrue(pick_list.visible)
+        self.assertEqual(pick_list.count(), 21)
+        width = 1080
+        height = 760
+        g = model_geometry._model_pick_geometry(
+            width, height, client._model_area_x())
+        client.model_interaction.handle_model_surface_click(
+            g["controls_x"] + 10, g["controls_y"] + 10, width, height)
+        self.assertEqual(sum(client.model_pick_checked), 21)
+        client.model_interaction.handle_model_surface_click(
+            g["controls_x"] + 10, g["controls_y"] + 10, width, height)
+        self.assertEqual(sum(client.model_pick_checked), 0)
+        client.model_interaction.handle_model_surface_click(
+            g["confirm_x"] + 10, g["button_y"] + 10, width, height)
+        self.assertEqual(client.model_modal, "pick_models")
+        self.assertEqual(client.model_modal_error, "请至少选择一个模型")
+        pick_list.scroll = 76
+        client.model_interaction.handle_model_wheel(
+            -120, g["list_x"] + 20, g["list_y"] + 20, width, height)
+        self.assertEqual(pick_list.scroll, 76)
+        client.model_dialog.on_model_pick_select(0)
+        self.assertEqual(client.model_pick_checked[0], True)
+        self.assertEqual(pick_list.selected, -1)
+        self.assertEqual(pick_list.scroll, 76)
+        client.model_interaction.handle_model_surface_click(
+            g["cancel_x"] + 10, g["button_y"] + 10, width, height)
+        self.assertEqual(client.model_modal, "")
+        self.assertEqual(client.model_pick_models, [])
+        self.assertFalse(pick_list.visible)
+        self.assertEqual(pick_list.scroll, 0)
+        self.assertEqual(pick_list.selected, -1)
+        provider = client.model_store["providers"][
+            model_store.find_provider(client.model_store, pid)]
+        self.assertEqual([m["id"] for m in provider["models"]], ["old"])
+
+    def test_model_pick_row_binds_checkbox_and_labels(self):
+        client, pid = self._model_pick_app()
+        fetched = [{"id": "same"}, {"id": "id-two", "name": "Two"}]
+        self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+
+        class _Part:
+            def __init__(self):
+                self.text = ""
+                self.visible = True
+                self.background = ""
+                self.border_color = ""
+                self.foreground = ""
+                self.x = 0
+                self.y = 0
+                self.width = 0
+                self.height = 0
+
+        class _Row:
+            def __init__(self):
+                self.parts = {"pickCheck": _Part(), "pickName": _Part(),
+                              "pickId": _Part()}
+
+            def find(self, name):
+                return self.parts.get(name)
+
+        row = _Row()
+        client.model_dialog.bind_model_pick_row(row, 0, "same")
+        check = row.find("pickCheck")
+        title = row.find("pickName")
+        sub = row.find("pickId")
+        self.assertEqual(check.text, "")
+        self.assertEqual(check.background, "#FFFFFF")
+        self.assertEqual(check.border_color, "#C5CCD8")
+        self.assertEqual(title.text, "same")
+        self.assertFalse(sub.visible)
+        self.assertEqual(title.y, 9)
+        self.assertEqual(title.width, client.model_pick_list.width - 56)
+        client.model_dialog.on_model_pick_select(0)
+        client.model_dialog.bind_model_pick_row(row, 0, "same")
+        self.assertEqual(check.text, "✓")
+        self.assertEqual(check.background, common.PRIMARY)
+        self.assertEqual(check.border_color, common.PRIMARY)
+        client.model_dialog.bind_model_pick_row(row, 1, "id-two")
+        self.assertTrue(sub.visible)
+        self.assertEqual(sub.text, "id-two")
+        self.assertEqual(title.text, "Two")
+        self.assertEqual(title.y, 3)
+        self.assertEqual(sub.width, client.model_pick_list.width - 56)
+
+    def test_model_pick_all_toggle(self):
+        client, pid = self._model_pick_app()
+        fetched = [{"id": "a"}, {"id": "b"}]
+        self.assertTrue(client.model_dialog._open_model_pick(pid, fetched))
+        self.assertTrue(client.model_dialog._open_model_pick(
+            pid, [{"id": "a"}, {"id": "b"}]))
+        self.assertEqual(client.model_pick_checked, [False, False, True])
+        self.assertEqual(client.model_pick_list.selected, -1)
+        client.model_dialog._toggle_model_pick_all()
+        self.assertEqual(client.model_pick_checked, [True, True, True])
+        self.assertEqual(client.model_pick_list.selected, -1)
+        client.model_dialog._toggle_model_pick_all()
+        self.assertEqual(client.model_pick_checked, [False, False, False])
+        client.model_dialog._confirm_model_pick()
+        self.assertEqual(client.model_modal_error, "请至少选择一个模型")
+        self.assertTrue(client.model_pick_list.visible)
+
+    def test_model_page_wheel_direction(self):
+        client, pid = self._model_pick_app()
+        provider = client.model_store["providers"][
+            model_store.find_provider(client.model_store, pid)]
+        provider["models"] = [
+            {"id": "m" + str(i), "name": "M" + str(i), "context": 200000,
+             "output": 32000} for i in range(20)]
+        for i in range(20):
+            client.model_store["providers"].append(
+                {"id": "p" + str(i), "name": "P" + str(i),
+                 "base_url": "http://127.0.0.1:9000/v1", "api_key": "",
+                 "models": []})
+        client.model_provider_scroll = 0
+        client.model_model_scroll = 0
+        width = 1080
+        height = 760
+        g = model_geometry._model_page_geometry(
+            width, height, client._model_area_x())
+        my = g["list_y"] + 20
+        mx = g["m_x"] + 20
+        client.model_interaction.handle_model_wheel(
+            120, mx, my, width, height)
+        self.assertEqual(client.model_model_scroll, 0)
+        client.model_interaction.handle_model_wheel(
+            -120, mx, my, width, height)
+        self.assertEqual(client.model_model_scroll,
+                         model_geometry.MODEL_MODEL_ROW_H)
+        client.model_interaction.handle_model_wheel(
+            120, mx, my, width, height)
+        self.assertEqual(client.model_model_scroll, 0)
+        client.model_interaction.handle_model_wheel(
+            -120, g["p_x"] + 20, my, width, height)
+        self.assertEqual(client.model_provider_scroll,
+                         model_geometry.MODEL_PROVIDER_ROW_H)
+
+    def test_model_selector_closes_after_picking_model(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "m1", "Model One", 64000, 4096)
+        model_store.upsert_model(store, pid, "m2", "Model Two", 64000, 4096)
+        model_store.set_current(store, pid, "m1")
+        app.model_store = store
+        app.model_selector_open = True
+        app.model_popup_provider = 0
+        app.reason_slider_drag = False
+        app.model_popup_hover_side = ""
+        app.model_popup_hover_row = -1
+        app.reasoning_hover = -1
+        app.reasoning_labels = []
+        app.reasoning_index = 0
+        app.access_labels = ["请求批准", "帮我批准", "完全访问权限"]
+        app.access_index = 1
+        app.composer_box_x = 328
+        app.win = types.SimpleNamespace(invalidate=lambda: None)
+        app.design_client_size = lambda: [1080, 760]
+        app.design_pos = lambda ev: [ev[0], ev[1]]
+        app.model_popup_view = types.SimpleNamespace(visible=True)
+        app.project = {"path": self.root}
+        app.current_session = None
+        app.home = self.root
+        app.active_run = None
+        connections = []
+        app.codex = types.SimpleNamespace(
+            start_connection=lambda choice, cwd: connections.append(
+                [choice, cwd]))
+        picked = []
+        app.model_state = types.SimpleNamespace(
+            _model_label=lambda: "Model One",
+            _select_model_by_ids=lambda provider_id, model_id: picked.append(
+                [provider_id, model_id]))
+        g = app.chat_model_picker._model_popup_geometry(1080, 760)
+        x = g["mx"] + 10
+        y = g["list_y"] + g["row_h"] + 8
+        app.chat_model_picker.on_model_selector_popup_click([x, y])
+        self.assertEqual(picked, [[pid, "m2"]])
+        self.assertEqual(store.get("current_provider"), pid)
+        self.assertEqual(store.get("current_model"), "m2")
+        self.assertFalse(app.model_selector_open)
+        self.assertFalse(app.model_popup_view.visible)
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(connections[0][0]["provider_id"], pid)
+        self.assertEqual(connections[0][0]["model_id"], "m2")
+        self.assertEqual(connections[0][1], self.root)
+        selection = model_store.read_codex_selection()
+        self.assertEqual(selection["provider"], pid)
+        self.assertEqual(selection["model"], "m2")
+
+    def test_model_switch_defers_reconnect_during_active_run(self):
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        store = model_store.normalize_store({})
+        pid = model_store.upsert_provider(
+            store, "", "Local", "http://127.0.0.1:9000/v1", "sk-local")
+        model_store.upsert_model(store, pid, "m1", "Model One", 64000, 4096)
+        model_store.set_current(store, pid, "m1")
+        app.model_store = store
+        app.project = {"path": self.root}
+        app.current_session = None
+        app.home = self.root
+        app.active_run = {"finished": False}
+        connections = []
+        app.codex = types.SimpleNamespace(
+            start_connection=lambda choice, cwd: connections.append(
+                [choice, cwd]))
+        app.chat_model_picker._sync_codex_model_change()
+        self.assertEqual(len(connections), 0)
+        self.assertTrue(app.codex_reconnect_pending)
+        self.assertEqual(model_store.read_codex_selection()["model"], "m1")
+        app.active_run = None
+        app.chat_model_picker._flush_pending_codex_reconnect()
+        self.assertFalse(app.codex_reconnect_pending)
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(connections[0][0]["model_id"], "m1")
+
     def test_geometry_helpers(self):
         self.assertEqual(common._input_top(760), 568)
         self.assertEqual(common._send_x(1080), 324 + (1080 - 336) - 60)
@@ -2160,14 +2834,14 @@ class ChatPreviewTests(unittest.TestCase):
         parts = chat_render._chat_parts(messages, "下一条", live, "运行中", "执行测试", None, {})
         self.assertEqual(parts, [
             ["user", "## 标题\n\n- 列表"], ["assistant", "**回复**"], ["user", "下一条"],
-            ["assistant", "~~~py\n    print(1)"], ["status", "运行中"], ["detail", "执行测试"]])
+            ["assistant", "~~~py\n    print(1)"]])
         self.assertEqual(len(messages), 2)
         self.assertEqual(messages[0]["text"], "## 标题\n\n- 列表")
 
     def test_marker_collision(self):
         raw = "~~~\r\n:::\r\n:::assistant\r::::\r\n~~~"
         parts = chat_render._chat_parts([], raw, [], "状态", "", None, {})
-        self.assertEqual(parts, [["user", "~~~\n:::\n:::assistant\n::::\n~~~"], ["status", "状态"]])
+        self.assertEqual(parts, [["user", "~~~\n:::\n:::assistant\n::::\n~~~"]])
 
     def test_all_loaded_messages_keep_their_full_text(self):
         messages = [{"role": "assistant", "text": "past-" + str(i)} for i in range(51)]
@@ -2223,11 +2897,13 @@ class ChatPreviewTests(unittest.TestCase):
         app.closing = False
         app.entry_icons = {}
         app.chat_document = []
+        app.activity_links = {}
         app.pending_text = ""
         app.nav_mode = "chat"
         app.messages = [{"role": "user", "text": "First"}]
         app.live_items = []
         app.run_status_text = app.run_status_detail = ""
+        app.chat_error_text = ""
         _mount_components(app)
         self.app = app
 
@@ -2323,7 +2999,9 @@ class ChatPreviewTests(unittest.TestCase):
         before = self.view.text
         self.assertIn("[›]", before)
         self.assertNotIn("展开", before)
-        self.assertNotIn("# END", before)
+        # 命令行预览保留完整单行文本，由原生单行块按宽度补省略号；折叠时不包含代码块正文。
+        self.assertIn("print('\\`\\`\\`') # END", before)
+        self.assertNotIn("\n````\n", before)
         link = next(url for url in self.app.activity_links if "/command/" in url)
         _click(self.app, link, "command_expanded")
         self.assertIn("\n````\n" + command + "\n````\n", self.view.text)
@@ -2445,44 +3123,118 @@ class ChatPreviewTests(unittest.TestCase):
         self.assertEqual(len(app.chat_image_paths), 2)
         self.assertIn("结论", self.view.text)
 
-    def test_first_summary_makes_live_title_clickable(self):
+    def test_running_status_stays_out_of_chat_until_finished(self):
         app = self.app
         app.closing = False
         app.model_test_run = None
         app.pending_text = "检查进度"
         app.live_has_activity = False
         step = {"kind": "summary", "text": ""}
-        run = {"status": "thinking", "status_text": "正在思考…",
+        run = {"status": "thinking", "status_text": "正在思考…", "finished": False,
                "activity": {"steps": [step]}}
         app.active_run = run
         app.chat_run._on_codex_run_event(run)
-        self.assertEqual(self.view.text.count("正在思考"), 2)
+        self.assertNotIn("正在思考", self.view.text)
+        self.assertNotIn("思考过程", self.view.text)
         self.assertEqual(app.activity_links, {})
         step["text"] = "摘要"
         app.chat_run._on_codex_run_event(run)
-        link, = app.activity_links
         updates = self.view.text_updates
         step["text"] += "追加"
         app.chat_run._on_codex_run_event(run)
         self.assertEqual(self.view.text_updates, updates)
         self.assertNotIn("摘要", self.view.text)
-        _click(app, link)
-        self.assertIn("摘要追加", self.view.text)
-        self.assertEqual(self.view.scroll, self.view.max_scroll)
-        step["text"] += "完成"
-        app.chat_run._on_codex_run_event(run)
-        self.assertIn("摘要追加完成", self.view.text)
-        self.assertEqual(self.view.scroll, self.view.max_scroll)
-        self.view.scroll = 10
+        self.assertEqual(app.activity_links, {})
         run.update(status="replying", status_text="正在生成回复…",
                    live_items=[{"text": "正文"}])
         app.chat_run._on_codex_run_event(run)
-        self.assertNotIn("正在思考", self.view.text)
-        self.assertIn("思考过程", self.view.text)
-        _click(app, link)
         self.assertIn("正文", self.view.text)
-        self.assertNotIn("摘要", self.view.text)
-        self.assertEqual(self.view.scroll, 10)
+        self.assertNotIn("思考过程", self.view.text)
+        self.assertNotIn("正在思考", self.view.text)
+
+        # 执行完成后，渲染的聊天记录可以展示思考过程与耗时。
+        app.active_run = None
+        app.pending_text = ""
+        app.live_items = []
+        app.messages = [{"role": "user", "text": "检查进度",
+                         "activity": {"steps": [dict(step)],
+                                      "duration_ms": 4200}}]
+        app.chat_history._sync_chat_preview(1080, 760, True)
+        self.assertIn("用时 4 秒", self.view.text)
+        link, = app.activity_links
+        _click(app, link)
+        self.assertIn("摘要追加", self.view.text)
+
+    def test_status_tick_does_not_rebuild_chat_document(self):
+        app = self.app
+        app.status_timer_on = True
+        app.status_frame = 0
+        app.running_session_id = ""
+        app.chat_list = types.SimpleNamespace(notify=lambda: None)
+        scheduled = []
+        invalidated = []
+        app.win = types.SimpleNamespace(
+            layout=lambda: None,
+            invalidate=lambda: invalidated.append(1),
+            after=lambda delay, callback: scheduled.append((delay, callback)))
+        synced = []
+        original = app.chat_history._sync_chat_preview
+        app.chat_history._sync_chat_preview = lambda *args: synced.append(args)
+        app.active_run = {"status": "replying", "finished": False,
+                          "activity": {"steps": []}, "thread_id": "t1"}
+        try:
+            app.chat_run._status_tick(None)
+        finally:
+            app.chat_history._sync_chat_preview = original
+        self.assertEqual(synced, [])
+        self.assertEqual(app.status_frame, 1)
+        self.assertEqual(app.running_session_id, "t1")
+        self.assertEqual(len(invalidated), 1)
+        self.assertEqual(scheduled[0][0], 120)
+        app.active_run = None
+
+    def test_stream_updates_are_coalesced_per_frame(self):
+        from src.pages.chat.run_status import STREAM_PREVIEW_MS
+
+        app = self.app
+        app.closing = False
+        app.model_test_run = None
+        app.status_timer_on = True
+        app.status_frame = 0
+        app.live_has_activity = False
+        app.pending_text = "问题"
+        scheduled = []
+        invalidated = []
+        app.win = types.SimpleNamespace(
+            layout=lambda: None,
+            invalidate=lambda: invalidated.append(1),
+            after=lambda delay, callback: scheduled.append((delay, callback)))
+        run = {"status": "replying", "status_text": "正在生成回复…",
+               "finished": False, "activity": {"steps": []},
+               "live_items": [{"text": "第一段"}]}
+        app.active_run = run
+        app.chat_run._on_codex_run_event(run)
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][0], STREAM_PREVIEW_MS)
+        self.assertEqual(self.view.text_updates, 0)
+
+        run["live_items"] = [{"text": "第一段第二段"}]
+        app.chat_run._on_codex_run_event(run)
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(self.view.text_updates, 0)
+
+        supplied = scheduled[0][1]
+        supplied(None)
+        self.assertEqual(self.view.text_updates, 1)
+        self.assertIn("第一段第二段", self.view.text)
+
+        # 仅状态文案变化只重绘窗口，不重排聊天正文。
+        updates = self.view.text_updates
+        run["status_text"] = "正在执行命令…"
+        app.chat_run._on_codex_run_event(run)
+        self.assertEqual(self.view.text_updates, updates)
+        self.assertEqual(len(scheduled), 1)
+        self.assertGreaterEqual(len(invalidated), 1)
 
     def test_duration_without_steps_and_live_activity(self):
         links = {}
@@ -2491,19 +3243,309 @@ class ChatPreviewTests(unittest.TestCase):
             "", [], "", "", None, links)
         self.assertIn(["fold", "用时 2 秒", "", "", False], parts)
         self.assertEqual(links, {})
-        run = {"status": "tool", "activity": {"steps": [{"kind": "command"}]}}
+        run = {"status": "tool", "finished": False,
+               "activity": {"steps": [{"kind": "command"}]}}
         parts = chat_render._chat_parts([], "U", [], "执行命令", "隐藏的输出", run, links)
         doc = _block_text(parts)
-        self.assertIn("正在思考", doc)
-        self.assertIn("隐藏的输出", doc)
-        self.assertEqual(len(links), 1)
+        self.assertNotIn("正在思考", doc)
+        self.assertNotIn("思考过程", doc)
+        self.assertNotIn("隐藏的输出", doc)
+        self.assertFalse(links)
+
+    def test_run_status_is_fixed_above_composer(self):
+        app = self.app
+        app.composer_box_x = 324
+        app.composer_box_width = 736
+        app.status_frame = 2
+        app.run_status_text = "正在执行命令…"
+        app.run_status_detail = "输出：构建通过"
+        app.active_run = {"status": "tool", "finished": False,
+                          "activity": {"steps": []},
+                          "status_text": "正在执行命令…"}
+        app.chat_history._sync_chat_preview(1080, 760, True)
+        self.assertNotIn("正在执行命令", self.view.text)
+        self.assertNotIn("输出：构建通过", self.view.text)
+        self.assertEqual(self.view.height, common._input_top(760) - 80 -
+                         common.CHAT_STATUS_HEIGHT)
+
+        class Painter:
+            def __init__(self):
+                self.calls = []
+
+            def text(self, value, x, y, w, h, size, color, align):
+                self.calls.append((value, x, y, w, h, size, color, align))
+
+        p = Painter()
+        app.chat_composer.paint_run_status(p, 1080, 760)
+        self.assertEqual(len(p.calls), 2)
+        self.assertEqual(p.calls[0][0], "◑  正在执行命令…")
+        self.assertEqual(p.calls[0][6], common.PRIMARY)
+        self.assertEqual(p.calls[1][0], "输出：构建通过")
+        self.assertEqual(p.calls[1][6], common.CHAT_HINT)
+        input_top = common._input_top(760)
+        for call in p.calls:
+            self.assertLessEqual(call[2] + call[4], input_top)
+            self.assertGreaterEqual(call[1], app.composer_box_x)
+        self.view.scroll = 0
+        scrolled = Painter()
+        app.chat_composer.paint_run_status(scrolled, 1080, 760)
+        self.assertEqual(scrolled.calls, p.calls)
+        app.active_run = None
+        stopped = Painter()
+        app.chat_composer.paint_run_status(stopped, 1080, 760)
+        self.assertEqual(stopped.calls, [])
+
+    def test_error_bubble_stays_above_composer_and_hides_while_running(self):
+        app = self.app
+        app.composer_box_x = 324
+        app.composer_box_width = 736
+        app.chat_error_text = "执行失败：连接被重置"
+
+        class BubblePainter:
+            def __init__(self):
+                self.rects = []
+                self.strokes = []
+                self.texts = []
+
+            def fill_round_rect(self, x, y, w, h, radius, color):
+                self.rects.append((x, y, w, h, radius, color))
+
+            def stroke_round_rect(self, x, y, w, h, radius, width, color):
+                self.strokes.append((x, y, w, h, radius, width, color))
+
+            def text(self, value, x, y, w, h, size, color, align):
+                self.texts.append((value, x, y, w, h, size, color, align))
+
+        p = BubblePainter()
+        app.chat_composer.paint_error_bubble(p, 1080, 760)
+        self.assertEqual(len(p.rects), 1)
+        self.assertEqual(p.rects[0][5], "#FDECEC")
+        self.assertEqual(p.strokes[0][6], "#F0B8B8")
+        self.assertEqual(len(p.texts), 1)
+        self.assertIn("执行失败：连接被重置", p.texts[0][0])
+        self.assertEqual(p.texts[0][6], "#C0392B")
+        top = common._input_top(760) - common.CHAT_STATUS_HEIGHT
+        self.assertEqual(p.rects[0][1], top)
+        self.assertEqual(p.rects[0][0], app.composer_box_x + 8)
+        self.assertLessEqual(p.rects[0][1] + p.rects[0][3], common._input_top(760))
+        self.assertLessEqual(p.texts[0][2] + p.texts[0][4], common._input_top(760))
+
+        # 运行期间只显示上方的动画状态，不显示错误气泡。
+        app.active_run = {"status": "retrying", "finished": False,
+                          "activity": {"steps": []}}
+        running = BubblePainter()
+        app.chat_composer.paint_error_bubble(running, 1080, 760)
+        self.assertEqual(running.rects, [])
+        self.assertEqual(running.texts, [])
+
+        # 切换会话或新建会话会清空错误气泡。
+        app.active_run = None
+        app.win = types.SimpleNamespace(layout=lambda: None,
+                                        invalidate=lambda: None,
+                                        after=lambda *args: None)
+        app.composer_input = types.SimpleNamespace(text="")
+        app.chat_list = types.SimpleNamespace(selected=-1, notify=lambda: None)
+        app.chat_preview.text = "x"
+        app.sessions = [{"id": "s1", "title": "", "preview": "", "path": ""}]
+        app.filtered = [0]
+        app.unread_sessions = {}
+        app.query = ""
+        app.current = 0
+        app.chat_sessions._new_codex_session()
+        self.assertEqual(app.chat_error_text, "")
+        app.chat_error_text = "执行失败：旧错误"
+        app.chat_sessions.on_list_select(0)
+        self.assertEqual(app.chat_error_text, "")
+
+    def test_error_bubble_set_on_failure_and_cleared_on_success(self):
+        app = self.app
+        app.model_store = {}
+        app.new_session = True
+        app.current_session = None
+        app.reasoning_index = 0
+        app.access_index = 0
+        app.reasoning_values = ["medium"]
+        app.access_policies = ["never"]
+        app.access_reviewers = ["user"]
+        app.access_permissions = [":workspace"]
+        app.hover = ""
+        app.status_frame = 0
+        app.composer_input = types.SimpleNamespace(text="")
+        app.chat_list = types.SimpleNamespace(notify=lambda: None)
+        app.show_toast = lambda message: None
+        app.design_client_size = lambda: [1080, 760]
+        app.chat_history._sync_chat_preview = lambda *args: None
+        app.chat_run._start_status_timer = lambda: None
+        app.project_state._current_project_cwd = lambda: "C:/项目"
+
+        def failing_start(*args):
+            raise RuntimeError("连接失败")
+
+        app.codex = types.SimpleNamespace(
+            start_run=failing_start, cleanup_run=lambda run: None)
+        app.chat_composer.on_composer_submit("你好")
+        self.assertEqual(app.chat_error_text, "启动失败：连接失败")
+
+        app.codex = types.SimpleNamespace(
+            start_run=lambda *args: {"finished": True, "error_text": "无法启动"},
+            cleanup_run=lambda run: None)
+        app.chat_composer.on_composer_submit("你好")
+        self.assertEqual(app.chat_error_text, "启动失败：无法启动")
+
+        run = {"finished": False, "status_text": "正在思考…",
+               "status_detail": "", "activity": {"steps": []}}
+        app.codex = types.SimpleNamespace(
+            start_run=lambda *args: run, cleanup_run=lambda item: None)
+        app.chat_composer.on_composer_submit("你好")
+        self.assertEqual(app.chat_error_text, "")
+        self.assertIs(app.active_run, run)
+        app.active_run = None
+
+    def test_chatgpt_permission_modes_and_composer_options(self):
+        self.assertEqual(app_base.ACCESS_LABELS,
+                         ["请求批准", "帮我批准", "完全访问权限"])
+        self.assertEqual(app_base.ACCESS_DESCRIPTIONS, [
+            "编辑外部文件和使用互联网时始终询问",
+            "仅对检测到的风险操作请求批准",
+            "可不受限制地访问互联网和你电脑上的任何文件",
+        ])
+        self.assertEqual(app_base.ACCESS_POLICIES,
+                         ["on-request", "on-request", "never"])
+        self.assertEqual(app_base.ACCESS_REVIEWERS,
+                         ["user", "auto_review", "user"])
+        self.assertEqual(app_base.ACCESS_PERMISSIONS,
+                         [":workspace", ":workspace", ":danger-full-access"])
+        self.assertEqual(app_base.ACCESS_DEFAULT_INDEX, 1)
+
+        app = app_main.AgentClientApp.__new__(app_main.AgentClientApp)
+        _mount_components(app)
+        app.access_labels = list(app_base.ACCESS_LABELS)
+        app.access_descriptions = list(app_base.ACCESS_DESCRIPTIONS)
+        app.access_policies = list(app_base.ACCESS_POLICIES)
+        app.access_reviewers = list(app_base.ACCESS_REVIEWERS)
+        app.access_permissions = list(app_base.ACCESS_PERMISSIONS)
+        app.access_index = app_base.ACCESS_DEFAULT_INDEX
+        app.access_open = False
+        app.access_hover = -1
+        app.access_popup_view = types.SimpleNamespace(visible=True)
+        app.composer_box_x = 328
+        app.win = types.SimpleNamespace(invalidate=lambda: None)
+        app.design_client_size = lambda: [1080, 760]
+        app.design_pos = lambda ev: [ev[0], ev[1]]
+        app.show_toast = lambda message: None
+        app.model_store = {}
+        app.model_state = types.SimpleNamespace(
+            _model_label=lambda: "Model One")
+        app.reasoning_labels = ["默认"]
+        app.reasoning_descriptions = []
+        app.new_session = True
+        app.current_session = None
+        app.active_run = None
+        app.reasoning_index = 0
+        app.reasoning_values = ["medium"]
+        app.hover = ""
+        app.status_frame = 0
+        app.composer_input = types.SimpleNamespace(text="")
+        app.chat_list = types.SimpleNamespace(notify=lambda: None)
+        app.chat_history._sync_chat_preview = lambda *args: None
+        app.chat_run._start_status_timer = lambda: None
+        app.project_state._current_project_cwd = lambda: "C:/项目"
+
+        g = app.chat_access._access_popup_geometry(1080, 760)
+        self.assertEqual(g["w"], 340)
+        self.assertEqual(g["h"], 40 + g["row_h"] * 3)
+        app.access_open = True
+        app.chat_access.on_access_popup_click(
+            [g["x"] + 40, g["rows_y"] + g["row_h"] * 2 + 12])
+        self.assertEqual(app.access_index, 2)
+        self.assertFalse(app.access_open)
+
+        captured = []
+
+        def fake_start_run(cwd, msg, session_id, choice, kind,
+                           session_provider, options):
+            captured.append(options)
+            return {
+                "finished": False, "status_text": "", "status_detail": "",
+                "thread_id": "", "activity": {"steps": []},
+            }
+
+        app.codex = types.SimpleNamespace(
+            start_run=fake_start_run, cleanup_run=lambda run: None)
+        app.access_index = 0
+        app.chat_composer.on_composer_submit("你好")
+        app.active_run = None
+        app.access_index = 1
+        app.chat_composer.on_composer_submit("你好")
+        app.active_run = None
+        app.access_index = 2
+        app.chat_composer.on_composer_submit("你好")
+        app.active_run = None
+        self.assertEqual(captured[0].get("approval"), "on-request")
+        self.assertEqual(captured[0].get("reviewer"), "user")
+        self.assertEqual(captured[0].get("permissions"), ":workspace")
+        self.assertEqual(captured[1].get("approval"), "on-request")
+        self.assertEqual(captured[1].get("reviewer"), "auto_review")
+        self.assertEqual(captured[1].get("permissions"), ":workspace")
+        self.assertEqual(captured[2].get("approval"), "never")
+        self.assertEqual(captured[2].get("reviewer"), "user")
+        self.assertEqual(captured[2].get("permissions"), ":danger-full-access")
+
+        updates = []
+        app.new_session = False
+        app.current_session = {"id": "tid-1"}
+        app.active_run = None
+        app.codex = types.SimpleNamespace(
+            update_thread_permissions=lambda tid, opts: updates.append(
+                [tid, opts]))
+        app.access_open = True
+        app.access_index = 1
+        app.chat_access.on_access_popup_click(
+            [g["x"] + 40, g["rows_y"] + g["row_h"] * 2 + 12])
+        self.assertEqual(app.access_index, 2)
+        self.assertFalse(app.access_open)
+        self.assertEqual(updates, [["tid-1", {
+            "approval": "never",
+            "reviewer": "user",
+            "permissions": ":danger-full-access",
+        }]])
+
+    def test_finish_active_run_error_bubble(self):
+        app = self.app
+        app.model_store = {}
+        app.model_test_run = None
+        app.status_timer_on = False
+        app.pending_text = ""
+        app.new_session = True
+        app.current_session = None
+        app.unread_sessions = {}
+        app.running_session_id = ""
+        app.chat_list = types.SimpleNamespace(notify=lambda: None)
+        app.chat_sessions._refresh_sessions = lambda *args: None
+        app.chat_sessions._refresh_filtered = lambda: None
+        app.show_toast = lambda message: None
+        run = {"finished": True, "cancelled": False, "error_text": "连接被重置",
+               "activity": {"steps": []}, "cwd": "", "messages": [],
+               "exit_code": -2, "thread_id": ""}
+        app.active_run = run
+        app.chat_run._finish_active_run(run)
+        self.assertEqual(app.chat_error_text, "执行失败：连接被重置")
+        self.assertIsNone(app.active_run)
+
+        app.chat_error_text = "执行失败：旧错误"
+        ok_run = {"finished": True, "cancelled": False, "error_text": "",
+                  "activity": {"steps": []}, "cwd": "", "messages": [],
+                  "exit_code": 0, "thread_id": ""}
+        app.active_run = ok_run
+        app.chat_run._finish_active_run(ok_run)
+        self.assertEqual(app.chat_error_text, "")
 
     def test_first_layout_and_resize(self):
         self.app.chat_history._sync_chat_preview(1080, 760, False)
-        self.assertEqual((self.view.width, self.view.height), (759, 488))
+        self.assertEqual((self.view.width, self.view.height), (759, 454))
         self.assertEqual(self.view.scroll, self.view.max_scroll)
         self.app.chat_history._sync_chat_preview(980, 700, False)
-        self.assertEqual((self.view.width, self.view.height), (659, 428))
+        self.assertEqual((self.view.width, self.view.height), (659, 394))
         self.assertEqual(self.view.text_updates, 1)
         self.assertIs(self.app.chat_preview, self.view)
 

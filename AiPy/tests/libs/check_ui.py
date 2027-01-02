@@ -1278,6 +1278,44 @@ md.text = "A | B\\n--- | ---:\\nx \\\\| y | 42"
 print("escaped_table:" + str(md.tables[0][5] == 2 and "x | y" in md.plain_text))
 md.text = "&lt;x&gt; &amp; &#9733; &#x1F30A; `&amp;`"
 print("entities:" + md.plain_text)
+
+# 单行自定义块按原生宽度裁剪并补省略号，保留链接、尾随图标和选区文本。
+md.reset_style()
+md.width = 230
+win.layout()
+md.set_style({"custom_formats": [
+    {"scope": "line", "regex": "^@row (.+)$", "group": 1,
+     "markdown": True, "single_line": True, "font_size": 13,
+     "color": "#6E6E76", "pad_x": 7, "pad_y": 0}
+]})
+md.text = ("@row 开头 [链接](https://example.com) " +
+           "很长的标题文字" * 18 +
+           " [![›](sunset.png)](agent:open)")
+rows = md.layout_lines
+single = rows[0]
+md.select_all()
+selected = md.selected
+slinks = md.links
+print("single_line:" + str(
+    len(rows) == 1 and "…" in single[0] and single[0].endswith("›") and
+    single[1] + single[2] <= md.width and "链接" in single[0] and
+    "…" in selected and selected.endswith("›") and
+    len(slinks) >= 2 and slinks[-1][4] == "agent:open"))
+md.width = 190
+win.layout()
+narrow = md.layout_lines
+print("single_line_narrow:" + str(
+    len(narrow) == 1 and "…" in narrow[0][0] and narrow[0][0].endswith("›") and
+    narrow[0][1] + narrow[0][2] <= md.width and
+    len(narrow[0][0]) < len(single[0])))
+md.width = 380
+win.layout()
+wide = md.layout_lines
+print("single_line_wide:" + str(
+    len(wide) == 1 and "…" in wide[0][0] and wide[0][0].endswith("›") and
+    wide[0][1] + wide[0][2] <= md.width and
+    len(wide[0][0]) > len(narrow[0][0])))
+
 '''
 
 # CodeView 通过同一个容器切换显示模式，联动由对应的渲染视图实现。
@@ -4415,7 +4453,10 @@ def main(argv):
             'indent_block:if ok:|    run()||# literal|正文\n'
             'quote_depth:True\n'
             'escaped_table:True\n'
-            'entities:<x> & ★ 🌊 &amp;\n',
+            'entities:<x> & ★ 🌊 &amp;\n'
+            'single_line:True\n'
+            'single_line_narrow:True\n'
+            'single_line_wide:True\n',
             build_dir, lib_dir)
         if exe is not None:
             libtest.check_linked(pcc, 'MarkdownPreview 用例', exe, [

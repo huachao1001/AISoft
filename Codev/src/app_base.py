@@ -46,6 +46,15 @@ from src.theme import _load_project_settings, _load_view_modes
 from src.ui_controls import DialogPresenter, PopupController
 from src.ui_utils import paint_nav_glow
 
+ACCESS_LABELS = ["请求批准", "帮我批准", "完全访问权限"]
+ACCESS_DESCRIPTIONS = ["编辑外部文件和使用互联网时始终询问",
+                       "仅对检测到的风险操作请求批准",
+                       "可不受限制地访问互联网和你电脑上的任何文件"]
+ACCESS_POLICIES = ["on-request", "on-request", "never"]
+ACCESS_REVIEWERS = ["user", "auto_review", "user"]
+ACCESS_PERMISSIONS = [":workspace", ":workspace", ":danger-full-access"]
+ACCESS_DEFAULT_INDEX = 1
+
 
 class AgentClientBase(common._AgentClientGeometry):
     def __init__(self):
@@ -107,6 +116,7 @@ class AgentClientBase(common._AgentClientGeometry):
 
         self.surface = self.root.find("surface")
         self.chat_list = self.root.find("chatList")
+        self.model_pick_list = self.root.find("modelPickList")
         self.file_tree = agentui.file_tree()
         self.file_tree.background = "transparent"
         self.file_tree.border_width = 0
@@ -306,6 +316,10 @@ class AgentClientBase(common._AgentClientGeometry):
         except Exception:
             pass
         self.model_store = model_store.load_store()
+        try:
+            model_store.sync_codex_selection(self.model_store)
+        except Exception:
+            pass
 
         try:
             self.all_sessions = self.codex.scan_sessions()
@@ -338,6 +352,7 @@ class AgentClientBase(common._AgentClientGeometry):
         self.live_items = []
         self.run_status_text = ""
         self.run_status_detail = ""
+        self.chat_error_text = ""
         if self.current_session is not None:
             self.chat_sessions._load_current_messages()
 
@@ -371,6 +386,7 @@ class AgentClientBase(common._AgentClientGeometry):
         self.file_read_inflight = 0
         self.file_read_polling = False
         self.active_run = None
+        self.codex_reconnect_pending = False
         self.closing = False
 
         self.model_selected_provider = -1
@@ -395,6 +411,9 @@ class AgentClientBase(common._AgentClientGeometry):
         self.model_refresh_error = ""
         self.model_refresh_provider_id = ""
         self.model_refresh_key = ""
+        self.model_pick_provider_id = ""
+        self.model_pick_models = []
+        self.model_pick_checked = []
         self.model_selector_open = False
         self.reason_slider_drag = False
         self.model_popup_provider = 0
@@ -408,13 +427,13 @@ class AgentClientBase(common._AgentClientGeometry):
                                        "深入思考，适合复杂任务"]
         self.reasoning_values = ["default", "low", "medium", "high"]
         self.reasoning_index = 0
-        self.access_labels = ["只读", "工作区", "完全访问"]
-        self.access_descriptions = ["仅查看文件，不修改项目内容",
-                                    "可读写当前项目工作区文件",
-                                    "可读写任意文件并执行命令"]
-        self.access_policies = ["never", "on-request", "never"]
-        self.access_sandboxes = ["read-only", "workspace-write", "danger-full-access"]
-        self.access_index = 1
+        # 对齐 ChatGPT 桌面应用的权限模式：请求批准 / 帮我批准 / 完全访问权限。
+        self.access_labels = list(ACCESS_LABELS)
+        self.access_descriptions = list(ACCESS_DESCRIPTIONS)
+        self.access_policies = list(ACCESS_POLICIES)
+        self.access_reviewers = list(ACCESS_REVIEWERS)
+        self.access_permissions = list(ACCESS_PERMISSIONS)
+        self.access_index = ACCESS_DEFAULT_INDEX
         self.access_open = False
         self.access_hover = -1
         self.unread_sessions = {}
@@ -430,6 +449,15 @@ class AgentClientBase(common._AgentClientGeometry):
         self.chat_list.on_bind = self.chat_sessions.bind_list_row
         self.chat_list.on_select = self.chat_sessions.on_list_select
         self.chat_list.selected = -1
+
+        self.model_pick_list.row_factory = self.model_dialog.make_model_pick_row
+        self.model_pick_list.count_source = self.model_dialog.model_pick_count
+        self.model_pick_list.item_source = self.model_dialog.model_pick_item
+        self.model_pick_list.on_bind = self.model_dialog.bind_model_pick_row
+        self.model_pick_list.on_select = self.model_dialog.on_model_pick_select
+        self.model_pick_list.on_activate = self.model_dialog.on_model_pick_select
+        self.model_pick_list.selected = -1
+        self.model_pick_list.visible = False
 
         self.file_tree.on_select = self.file_tree_panel.on_file_tree_select
         self.file_tree.on_expand = self.file_tree_panel.on_file_tree_expand
@@ -684,6 +712,12 @@ class AgentClientBase(common._AgentClientGeometry):
     def on_window_key(self, ev):
         if self.model_provider_menu.visible and ev[0] == "Escape":
             self.model_menu_actions.close_model_provider_menu(ev)
+        elif self.model_modal != "" and ev[0] == "Escape":
+            self.model_dialog._close_model_modal()
+            size = self.design_client_size()
+            self.model_dialog._sync_model_inputs(size[0], size[1])
+            self.win.layout()
+            self.win.invalidate()
         elif self.access_open and ev[0] == "Escape":
             self.chat_access._close_access_popup()
         elif self.model_selector_open and ev[0] == "Escape":

@@ -1,7 +1,8 @@
 """模型服务页悬停、点击与滚轮交互。"""
 
 from src.common import _clamp, _in_rect
-from src.model_geometry import MODEL_MODEL_ROW_H, MODEL_PROVIDER_ROW_H, _model_page_geometry
+from src.pages.model.model_geometry import MODEL_MODEL_ROW_H, MODEL_PROVIDER_ROW_H
+from src.pages.model.model_geometry import _model_page_geometry
 
 
 
@@ -44,11 +45,16 @@ class ModelInteraction:
         if self.app.model_modal != "":
             key = self.app.model_dialog._model_modal_button_at(x, y, width, height)
             if key == "modal_cancel":
+                if self.app.model_modal == "pick_models":
+                    self.app.model_refresh_state = ""
+                    self.app.model_refresh_message = ""
                 self.app.model_dialog._close_model_modal()
                 self.app.model_dialog._sync_model_inputs(width, height)
                 self.app.win.layout()
             elif key == "modal_confirm":
-                if (self.app.model_modal == "confirm_provider" or
+                if self.app.model_modal == "pick_models":
+                    self.app.model_dialog._confirm_model_pick()
+                elif (self.app.model_modal == "confirm_provider" or
                         self.app.model_modal == "confirm_model"):
                     self.app.model_dialog._delete_model_entity()
                 else:
@@ -58,6 +64,8 @@ class ModelInteraction:
             elif key == "modal_key_eye":
                 self.app.model_dialog._toggle_model_key_visibility()
                 self.app.win.layout()
+            elif key == "pick_all":
+                self.app.model_dialog._toggle_model_pick_all()
             self.app.win.invalidate()
             return
         key = self._model_page_button_at(x, y, width, height)
@@ -84,18 +92,20 @@ class ModelInteraction:
             return
 
     def handle_model_wheel(self, delta, x, y, width, height):
-        if self.app.model_modal != "" or delta == 0:
+        if delta == 0:
+            return
+        if self.app.model_modal != "":
             return
         if x < self.app._model_area_x() or x >= width - 4 or y < 80 or y >= height - 4:
             return
-        step = int(delta * 0.5)
-        if delta > 0 and step <= 0:
-            step = 1
-        if delta < 0 and step >= 0:
-            step = -1
         g = _model_page_geometry(width, height, self.app._model_area_x())
         changed = False
         if x >= g["p_x"] and x < g["p_x"] + g["col_w"]:
+            step = abs(delta) * MODEL_PROVIDER_ROW_H // 120
+            if step < 1:
+                step = 1
+            if delta > 0:
+                step = -step
             before = self.app.model_provider_scroll
             providers = self.app.model_store.get("providers", [])
             max_scroll = len(providers) * MODEL_PROVIDER_ROW_H - g["list_h"]
@@ -104,6 +114,11 @@ class ModelInteraction:
             self.app.model_provider_scroll = _clamp(before + step, 0, max_scroll)
             changed = self.app.model_provider_scroll != before
         elif x >= g["m_x"] and x < g["m_x"] + g["col_w"]:
+            step = abs(delta) * MODEL_MODEL_ROW_H // 120
+            if step < 1:
+                step = 1
+            if delta > 0:
+                step = -step
             provider = self.app.model_state._provider_at_selection()
             count = 0
             if provider is not None:
